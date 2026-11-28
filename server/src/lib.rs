@@ -235,6 +235,24 @@ async fn run() -> Result<()> {
     } else {
         state.cull.status.write().phase = "off".into();
     }
+    {
+        // After a burst of work (a first scan, its thumbnails) the allocator keeps what was
+        // freed: 2 GB held for hours on a 100,000-photo library. Handed back to the system
+        // when things are quiet.
+        let st = state.clone();
+        std::thread::Builder::new()
+            .name("trim".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(300));
+                    let quiet = !st.images.busy() && st.images.thumbs_queued() == 0 && st.progress.read().phase == "idle";
+                    if quiet {
+                        telemetry::system::trim();
+                    }
+                }
+            })
+            .expect("spawn trim");
+    }
     if !state.trigram_ready() {
         // An index from before substring search: fill the trigram index in the background.
         let st = state.clone();

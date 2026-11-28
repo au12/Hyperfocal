@@ -63,7 +63,7 @@ impl Search {
             }
             let mut sess = self.vision.lock();
             let input = TensorRef::from_array_view(([part.len(), 3, SIZE, SIZE], x.as_slice())).map_err(oe)?;
-            let outs = sess.run(ort::inputs![input]).map_err(oe)?;
+            let outs = super::run(&mut sess, ort::inputs![input]).map_err(oe)?;
             let (_, e) = outs[self.vision_out].try_extract_tensor::<f32>().map_err(oe)?;
             out.extend(super::rows(e, DIM).into_iter().take(part.len()));
         }
@@ -106,7 +106,7 @@ impl Search {
         let mut sess = sess.lock();
         let idx = sess.outputs().iter().position(|o| o.name() == "pooler_output").unwrap_or(sess.outputs().len().saturating_sub(1));
         let input = TensorRef::from_array_view(([texts.len(), TOKENS], ids.as_slice())).map_err(oe)?;
-        let outs = sess.run(ort::inputs![input]).map_err(oe)?;
+        let outs = super::run(&mut sess, ort::inputs![input]).map_err(oe)?;
         let (_, e) = outs[idx].try_extract_tensor::<f32>().map_err(oe)?;
         let out = super::rows(e, DIM);
         if out.len() != texts.len() {

@@ -418,6 +418,9 @@ class Store {
   /** Counts list and detail reads, to tell whether a read started after an edit was saved. */
   private readSeq = 0;
   index = new Map<number, number>();
+  /** Whether the list now shown replaced one at the same place (a reload that keeps the
+   * position, photos dropped or rearranged): the grid then keeps what was on screen. */
+  listKept = false;
 
   /** Bumped when an edit reflows the grid (a reject, a restore): tiles glide into place. */
   reflow = $state(0);
@@ -784,13 +787,19 @@ class Store {
   runningJobs = (): JobStatus[] => Object.values(this.jobs).filter((j) => !j.finished);
 
   private treeTimer: ReturnType<typeof setTimeout> | null = null;
+  private treeAt = 0;
+  /** The folder tree, the timeline and the collections' counts again, 1.5 s after a
+   * change; while the library is being indexed, at most every 10 s. */
   private scheduleTree() {
-    if (this.treeTimer) clearTimeout(this.treeTimer);
+    if (this.treeTimer) return;
+    const wait = Math.max(1500, this.treeAt + (this.scanning() ? 10_000 : 1500) - Date.now());
     this.treeTimer = setTimeout(() => {
+      this.treeTimer = null;
+      this.treeAt = Date.now();
       this.loadTree();
       this.loadTimeline();
       this.refreshCounts();
-    }, 1500);
+    }, wait);
   }
 
   private timelineTimer: ReturnType<typeof setTimeout> | null = null;
@@ -820,9 +829,22 @@ class Store {
     return false;
   }
 
+  /** Whether the library is being indexed: folder events come by the second then. */
+  private scanning = () => ['walking', 'indexing'].includes(this.status?.progress?.phase ?? '');
+  private reloadedAt = 0;
+
+  /** Reads the list again soon, keeping the position: 400 ms after a change, and while
+   * the library is being indexed at most every 5 s (a whole library is 100,000 photos
+   * and more, and every folder the scan finishes would read it again). A burst of
+   * changes waits for one read, never for the burst to end. */
   scheduleReload = () => {
-    if (this.reloadTimer) clearTimeout(this.reloadTimer);
-    this.reloadTimer = setTimeout(() => this.reload(true), 400);
+    if (this.reloadTimer) return;
+    const wait = Math.max(400, this.reloadedAt + (this.scanning() ? 5000 : 400) - Date.now());
+    this.reloadTimer = setTimeout(() => {
+      this.reloadTimer = null;
+      this.reloadedAt = Date.now();
+      this.reload(true);
+    }, wait);
   };
 
   // ------------------------------------------------------------ tree
@@ -1313,6 +1335,7 @@ class Store {
       const idx = new Map<number, number>();
       list.id.forEach((id, i) => idx.set(id, i));
       this.overlayPending(list, idx, seq);
+      this.listKept = keepPosition;
       this.list = list;
       this.index = idx;
       for (const s of [...this.selected]) if (!idx.has(s)) this.selected.delete(s);
@@ -1907,6 +1930,7 @@ class Store {
     cull.rekey(next, out);
     const oldCurrent = this.current;
     const oldCursor = this.cursor;
+    this.listKept = true;
     this.list = next;
     const idx = new Map<number, number>();
     next.id.forEach((id, i) => idx.set(id, i));
@@ -1937,6 +1961,7 @@ class Store {
     for (const c of Object.keys(L) as (keyof PhotoList)[]) (next as any)[c] = pos.map((i) => (L as any)[c][i]);
     const cur = L.id[this.current];
     const cursor = L.id[this.cursor];
+    this.listKept = true;
     this.list = next;
     const idx = new Map<number, number>();
     next.id.forEach((id, i) => idx.set(id, i));

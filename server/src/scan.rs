@@ -392,6 +392,14 @@ fn scan_folder_inner(state: &AppState, folder_id: i64, force: bool) -> Result<Fo
     Ok(FolderScan { changed, removed: removed.len(), total })
 }
 
+/// Whether an error is SQLite's "busy" (the index was locked by another writer).
+fn is_busy(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        c.downcast_ref::<rusqlite::Error>()
+            .is_some_and(|r| matches!(r.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)))
+    })
+}
+
 fn full_scan(state: &AppState, rx: &std::sync::mpsc::Receiver<ScanMsg>) -> Result<()> {
     let _t = crate::tel_op!("scan.full", 3_600_000);
     let started = Instant::now();
@@ -449,7 +457,14 @@ fn full_scan(state: &AppState, rx: &std::sync::mpsc::Receiver<ScanMsg>) -> Resul
             p.current = Some(path.clone());
             p.folders_done = i;
         }
-        match scan_folder(state, *id, false) {
+        let mut res = scan_folder(state, *id, false);
+        // A write that waited too long for the index (a long write elsewhere): once
+        // more after a pause, rather than leaving the folder for the next full scan.
+        if res.as_ref().is_err_and(is_busy) {
+            std::thread::sleep(Duration::from_secs(3));
+            res = scan_folder(state, *id, false);
+        }
+        match res {
             Ok(r) => {
                 photos += r.total;
                 changed += r.changed;

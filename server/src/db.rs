@@ -20,17 +20,30 @@ pub fn open(path: &Path) -> Result<Pool> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
+    // WAL is a property of the file: set once here, before the pool opens its
+    // connections all at once (each switching it themselves raced for the lock, and
+    // lost with "database is locked" on a fresh index).
+    {
+        let c = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        c.busy_timeout(std::time::Duration::from_secs(15))?;
+        c.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
+    }
     let manager = SqliteConnectionManager::file(path).with_init(|c| {
+        // The busy timeout first: every statement after it may wait for a writer.
         c.execute_batch(
-            "PRAGMA journal_mode=WAL;
+            "PRAGMA busy_timeout=15000;
              PRAGMA synchronous=NORMAL;
              PRAGMA foreign_keys=ON;
-             PRAGMA busy_timeout=15000;
              PRAGMA temp_store=MEMORY;
              PRAGMA cache_size=-32768;
              PRAGMA mmap_size=268435456;
              PRAGMA analysis_limit=2000;",
         )?;
+        // Every transaction here writes. Begun deferred, one that read first could not
+        // take the write lock when another connection held it or had written meanwhile:
+        // SQLite fails that at once ("database is locked", "cannot promote read
+        // transaction") instead of waiting. Begun immediate, it waits its turn.
+        c.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         // Debug mode: every statement's time and full-scan steps.
         crate::telemetry::sql::install(c);
         Ok(())
@@ -219,6 +232,34 @@ fn migrate(c: &Connection) -> Result<()> {
             params![SCHEMA_VERSION.to_string()],
         )?;
     }
+    if get_meta(c, "camera_names").as_deref() != Some("1") {
+        canonical_cameras(c)?;
+        set_meta(c, "camera_names", "1")?;
+    }
+    Ok(())
+}
+
+/// JPEGs, TIFFs, PNGs and HEICs indexed before their cameras were named as FlashRaw names
+/// RAW files (`meta::camera_names`): "Canon EOS R6" becomes "EOS R6", the camera of the
+/// same body's CR3 files. A few distinct cameras, so a few statements.
+fn canonical_cameras(c: &Connection) -> Result<()> {
+    let pairs: Vec<(Option<String>, Option<String>)> = {
+        let mut st = c.prepare("SELECT DISTINCT make, model FROM photos WHERE kind != 1 AND model IS NOT NULL")?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+    };
+    let mut n = 0usize;
+    for (make, model) in pairs {
+        let (to_make, to_model) = crate::meta::camera_names(make.as_deref(), model.as_deref());
+        if (to_make.as_deref(), to_model.as_deref()) != (make.as_deref(), model.as_deref()) {
+            n += c.execute(
+                "UPDATE photos SET make = ?1, model = ?2 WHERE kind != 1 AND make IS ?3 AND model IS ?4",
+                params![to_make, to_model, make, model],
+            )?;
+        }
+    }
+    if n > 0 {
+        tracing::info!("camera names: {n} JPEG, TIFF and HEIC files now under the names of their cameras' RAW files");
+    }
     Ok(())
 }
 
@@ -386,6 +427,38 @@ mod tests {
         drop(pool);
         let pool = open(&p).unwrap();
         assert!(trigram_ready(&pool.get().unwrap()));
+    }
+
+    /// What the people workers and the scanner hit on a first scan: a transaction that
+    /// reads, then writes, while another connection writes. Begun deferred, SQLite failed
+    /// it at once ("database is locked" / "cannot promote read transaction"); begun
+    /// immediate, it waits for the other writer and goes through.
+    #[test]
+    fn writers_wait_for_each_other() {
+        let t = tempfile::tempdir().unwrap();
+        let pool = open(&t.path().join("w.db")).unwrap();
+        pool.get().unwrap().execute_batch("CREATE TABLE n(v INTEGER); INSERT INTO n VALUES(0);").unwrap();
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let pool = pool.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..25 {
+                        let mut c = pool.get().unwrap();
+                        let tx = c.transaction().unwrap();
+                        let v: i64 = tx.query_row("SELECT v FROM n", [], |r| r.get(0)).unwrap();
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                        tx.execute("UPDATE n SET v = ?1", [v + 1]).unwrap();
+                        tx.commit().unwrap();
+                    }
+                })
+            })
+            .collect();
+        for th in threads {
+            th.join().unwrap();
+        }
+        // No update lost either.
+        let v: i64 = pool.get().unwrap().query_row("SELECT v FROM n", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, 100);
     }
 
     #[test]

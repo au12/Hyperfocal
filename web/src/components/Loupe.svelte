@@ -743,8 +743,17 @@
   const pointers = new Map<number, { x: number; y: number }>();
   let dragStart: { x: number; y: number; cx: number; cy: number; t: number } | null = null;
   let pinch: { d: number; s: number; mx: number; my: number } | null = null;
+  /** When the last tap (a touch that did not move) ended, while its single-tap action
+   * waits to see whether a second tap follows; 0 when none waits. */
   let lastTap = 0;
+  /** This touch began soon enough after a tap to make a double tap. */
+  let secondTap = false;
+  /** When a finger last left the photo: the browser's own dblclick that follows a double
+   * tap is not a mouse's. */
+  let touchUpAt = 0;
   let moved = false;
+  /** A double tap: the second touch begins within this long of the first one's end. */
+  const DOUBLE_TAP_MS = 300;
 
   function devXY(e: PointerEvent | WheelEvent | MouseEvent): [number, number] {
     const r = canvas!.getBoundingClientRect();
@@ -758,6 +767,9 @@
     pointers.set(e.pointerId, { x, y });
     moved = false;
     if (pointers.size === 1) {
+      // A second touch soon after a tap: the single tap's action waits no longer.
+      secondTap = e.pointerType !== 'mouse' && lastTap > 0 && performance.now() - lastTap < DOUBLE_TAP_MS;
+      if (secondTap) lastTap = 0;
       if (fit) {
         cx = dispW / 2;
         cy = dispH / 2;
@@ -784,7 +796,10 @@
     if (dragStart) {
       const dx = x - dragStart.x;
       const dy = y - dragStart.y;
-      if (Math.abs(dx) + Math.abs(dy) > 6) moved = true;
+      // Device pixels: a finger wobbles by a few CSS pixels in a tap (on a phone at 3x,
+      // 6 device pixels are 2 CSS pixels, and taps counted as drags).
+      const slop = e.pointerType === 'mouse' ? 6 : 10 * (window.devicePixelRatio || 1);
+      if (Math.abs(dx) + Math.abs(dy) > slop) moved = true;
       if (!fit) {
         cx = dragStart.cx - dx / curScale;
         cy = dragStart.cy - dy / curScale;
@@ -796,6 +811,7 @@
   function onPointerUp(e: PointerEvent) {
     const [x, y] = devXY(e);
     pointers.delete(e.pointerId);
+    if (e.pointerType !== 'mouse') touchUpAt = performance.now();
     if (pointers.size < 2) pinch = null;
     if (dragStart && pointers.size === 0) {
       const dx = x - dragStart.x;
@@ -804,20 +820,21 @@
       const dpr = window.devicePixelRatio || 1;
       if (fit && e.pointerType !== 'mouse' && Math.abs(dx) > 50 * dpr && Math.abs(dx) > Math.abs(dy) * 1.5 && dt < 700) {
         store.go(dx < 0 ? 1 : -1);
-      } else if (!moved && e.pointerType !== 'mouse') {
+      } else if (!moved && e.pointerType !== 'mouse' && e.type !== 'pointercancel') {
         const now = performance.now();
-        if (now - lastTap < 300) {
+        if (secondTap) {
           zoomToggle([x, y]);
-          lastTap = 0;
         } else {
           lastTap = now;
           setTimeout(() => {
             if (lastTap !== now) return;
+            lastTap = 0;
             if (sheet === 'tools') sheet = null;
             else chrome = !chrome;
-          }, 310);
+          }, DOUBLE_TAP_MS + 10);
         }
       }
+      secondTap = false;
       dragStart = null;
     }
   }
@@ -844,6 +861,9 @@
   }
 
   function onDbl(e: MouseEvent) {
+    // After a double tap a phone's browser can send a dblclick too (the mouse events it
+    // makes up for taps): the taps already zoomed, and a second toggle would undo it.
+    if (performance.now() - touchUpAt < 800) return;
     zoomToggle(devXY(e));
   }
 

@@ -54,7 +54,7 @@ impl Faces {
         }
         let mut sess = self.det.lock();
         let input = TensorRef::from_array_view(([1usize, 3, ph, pw], blob.as_slice())).map_err(oe)?;
-        let outs = sess.run(ort::inputs![input]).map_err(oe)?;
+        let outs = super::run(&mut sess, ort::inputs![input]).map_err(oe)?;
         let get = |name: &str| -> Result<&[f32]> {
             Ok(outs.get(name).ok_or_else(|| anyhow!("YuNet has no output {name}"))?.try_extract_tensor::<f32>().map_err(oe)?.1)
         };
@@ -143,7 +143,7 @@ impl Faces {
                 chw(f, 112, 112, &mut x, |_, v| (v as f32 - 127.5) / 127.5);
             }
             let input = TensorRef::from_array_view(([part.len(), 3, 112, 112], x.as_slice())).map_err(oe)?;
-            let outs = sess.run(ort::inputs![input]).map_err(oe)?;
+            let outs = super::run(&mut sess, ort::inputs![input]).map_err(oe)?;
             let (_, e) = outs[0].try_extract_tensor::<f32>().map_err(oe)?;
             for row in e.chunks_exact(512).take(part.len()) {
                 let mut v = row.to_vec();

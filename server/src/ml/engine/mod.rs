@@ -139,9 +139,41 @@ pub(crate) fn oe<R>(e: ort::Error<R>) -> anyhow::Error {
     anyhow!("{e}")
 }
 
+/// The options of every model run on the GPU: each session's memory arena gives back what
+/// the run no longer holds when it ends. Arenas otherwise keep their largest run's
+/// memory for good, and the ones of every model add up: on a 4 GB card in use by the
+/// people pass, 3.6 GB of it were taken, and culling and search starting next to it ran
+/// it out of memory (every request failed from then on, for hours).
+static GPU_RUN: std::sync::OnceLock<ort::session::RunOptions> = std::sync::OnceLock::new();
+/// Set when ONNX Runtime refused to shrink an arena (found while warming up the models).
+static NO_SHRINK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Runs a model (on the GPU, with [`GPU_RUN`]'s options).
+pub(crate) fn run<'s, 'i, 'v: 'i, const N: usize>(
+    sess: &'s mut Session,
+    inputs: impl Into<ort::session::SessionInputs<'i, 'v, N>>,
+) -> ort::Result<ort::session::SessionOutputs<'s>> {
+    match GPU_RUN.get().filter(|_| !NO_SHRINK.load(Ordering::Relaxed)) {
+        Some(o) => sess.run_with_options(inputs, o),
+        None => sess.run(inputs),
+    }
+}
+
+/// ONNX Runtime's answer when a session has no arena to shrink.
+fn shrink_refused(e: &anyhow::Error) -> bool {
+    let m = format!("{e:#}");
+    m.contains("memory arena shrink") || m.contains("arena based allocator")
+}
+
 impl Runtime {
     pub fn new(cfg: &EngineConfig) -> Result<Runtime> {
-        Ok(Runtime { env: environment(&cfg.ort_lib)?, device: cfg.device, cfg: cfg.clone() })
+        let env = environment(&cfg.ort_lib)?;
+        if cfg.device == Device::Cuda && GPU_RUN.get().is_none() {
+            let mut o = ort::session::RunOptions::new().map_err(oe)?;
+            o.set("memory.enable_memory_arena_shrinkage", format!("gpu:{}", cfg.gpu)).map_err(oe)?;
+            let _ = GPU_RUN.set(o);
+        }
+        Ok(Runtime { env, device: cfg.device, cfg: cfg.clone() })
     }
 
     pub fn session(&self, path: &Path) -> Result<Session> {
@@ -167,7 +199,10 @@ impl Runtime {
                 .with_arena_extend_strategy(ort::ep::ArenaExtendStrategy::SameAsRequested)
                 // The face detector sees a few image shapes: a heuristic algorithm choice
                 // avoids a slow cuDNN benchmark for each new one.
-                .with_conv_algorithm_search(ort::ep::cuda::ConvAlgorithmSearch::Heuristic);
+                .with_conv_algorithm_search(ort::ep::cuda::ConvAlgorithmSearch::Heuristic)
+                // cuDNN may otherwise take as much workspace as its fastest algorithm
+                // wants, per convolution: memory a small card does not have to spare.
+                .with_conv_max_workspace(false);
             if self.cfg.gpu_mem_mb > 0 {
                 cuda = cuda.with_memory_limit((self.cfg.gpu_mem_mb as usize) << 20);
             }
@@ -255,7 +290,14 @@ impl Engine {
             analyzed: AtomicU64::new(0),
             busy_us: AtomicU64::new(0),
         };
-        e.warm()?;
+        if let Err(err) = e.warm() {
+            if !shrink_refused(&err) {
+                return Err(err);
+            }
+            tracing::warn!("AI engine: ONNX Runtime cannot give GPU memory back after each run ({err:#}); running without");
+            NO_SHRINK.store(true, Ordering::Relaxed);
+            e.warm()?;
+        }
         tracing::info!("AI engine: models ready on the {} in {:.1}s", if e.device == Device::Cuda { "GPU" } else { "CPU" }, t.elapsed().as_secs_f64());
         Ok(e)
     }

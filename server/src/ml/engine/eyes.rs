@@ -123,7 +123,7 @@ impl Eyes {
         let x: Vec<f32> = crop.iter().map(|&v| v as f32 * k).collect();
         let mut sess = self.mesh.lock();
         let input = TensorRef::from_array_view(([1usize, SIZE, SIZE, 3], x.as_slice())).map_err(oe)?;
-        let outs = sess.run(ort::inputs![input]).map_err(oe)?;
+        let outs = super::run(&mut sess, ort::inputs![input]).map_err(oe)?;
         let (_, lm) = outs[0].try_extract_tensor::<f32>().map_err(oe)?;
         let (_, logit) = outs[1].try_extract_tensor::<f32>().map_err(oe)?;
         if lm.len() < 478 * 3 || logit.is_empty() {
@@ -158,7 +158,7 @@ impl Eyes {
         let shapes = {
             let mut sess = self.shapes.lock();
             let input = TensorRef::from_array_view(([1usize, SUBSET.len(), 2], sub.as_slice())).map_err(oe)?;
-            let outs = sess.run(ort::inputs![input]).map_err(oe)?;
+            let outs = super::run(&mut sess, ort::inputs![input]).map_err(oe)?;
             let (_, s) = outs[0].try_extract_tensor::<f32>().map_err(oe)?;
             s.to_vec()
         };

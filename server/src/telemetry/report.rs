@@ -39,7 +39,7 @@ pub fn config_json(c: &Config) -> Value {
         "photos_root": c.photos_root, "config_dir": c.config_dir, "cache_dir": c.cache_dir, "web_dir": c.web_dir, "port": c.port,
         "readonly": c.readonly, "reject_dir": c.reject_dir, "rescan_minutes": c.rescan_minutes,
         "pregen_thumbs": c.pregen_thumbs, "pregen_previews": c.pregen_previews, "pregen_days": c.pregen_days,
-        "raw_cache_mb": c.raw_cache_mb, "preview_cache_mb": c.preview_cache_mb, "index_threads": c.index_threads, "decode_concurrency": c.decode_concurrency,
+        "raw_cache_mb": c.raw_cache_mb, "preview_cache_mb": c.preview_cache_mb, "index_threads": c.index_threads, "thumb_threads": c.thumb_threads, "decode_concurrency": c.decode_concurrency,
         "password": c.password.is_some(), "exiftool": c.exiftool, "rename_sidecars": c.rename_sidecars, "raw_decoder": if c.raw_decoder_libraw { "libraw" } else { "auto" },
         "integrity": c.integrity, "cull": c.cull, "verify_days": c.verify_days, "verify_hour": c.verify_hour, "verify_minutes": c.verify_minutes, "hash_mbps": c.hash_mbps,
         "alert_url": c.alert_url.as_deref().map(redact_url), "alert_format": c.alert_format, "alert_token": c.alert_token.is_some(),

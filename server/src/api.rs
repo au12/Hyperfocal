@@ -714,6 +714,9 @@ fn json_response(body: String) -> Response {
     resp
 }
 
+/// The most photos one list answers with (a few MB of JSON, compressed, at that size).
+const MAX_LIST: usize = 1_000_000;
+
 async fn list_photos(State(state): St, Query(q): Query<ListQuery>) -> ApiResult<Response> {
     let count_only = q.count.unwrap_or(0) == 1;
     // First visit to a folder: index it right away; later visits re-check in the background.
@@ -745,7 +748,9 @@ async fn list_photos(State(state): St, Query(q): Query<ListQuery>) -> ApiResult<
             )?;
             return Ok(format!("{{\"count\":{n}}}"));
         }
-        let limit = q.limit.unwrap_or(100_000).min(250_000);
+        // The whole library by default: the grid shows (and counts) what it gets, and a
+        // cap of 100,000 had cut a 105,000-photo library short, oldest photos unreachable.
+        let limit = q.limit.unwrap_or(MAX_LIST).min(MAX_LIST);
         let cull = q.cull == Some(1);
         let stack = q.stack == Some(1) && !weak;
         let series = stack || weak;

@@ -485,6 +485,7 @@ Full screen works like a desktop app: `Esc` keeps its usual meaning and does not
 | `HYPERFOCAL_RAW_CACHE_MB` | `1536` | RAM for developed RAW data |
 | `HYPERFOCAL_PREVIEW_CACHE_MB` | `4096` | Disk budget for screen-size previews |
 | `HYPERFOCAL_INDEX_THREADS` | cores, 2–8 | Parallel metadata readers |
+| `HYPERFOCAL_THUMB_THREADS` | cores ÷ 8, 1–4 | Thumbnails built at once in the background (they always give way to the viewer) |
 | `HYPERFOCAL_DECODE_CONCURRENCY` | cores ÷ 4, 1–4 | RAW files developed at once |
 | `HYPERFOCAL_RAW_DECODER` | `auto` | `auto`: FlashRaw, with LibRaw when FlashRaw cannot read a file. `libraw`: LibRaw for every RAW file. |
 | `HYPERFOCAL_INTEGRITY` | `true` | Archive integrity monitor: hash every original and verify it again over time |

@@ -331,13 +331,36 @@ fn load_display_rgb_inner(path: &Path, kind: Kind, min_long: usize) -> Result<Rg
             let data = std::fs::read(path)?;
             jpeg::decode_scaled(&data, min_long)
         }
-        Kind::Tiff | Kind::Png => {
-            let img = image::ImageReader::open(path)?.with_guessed_format()?.decode()?.to_rgb8();
-            let (w, h) = (img.width() as usize, img.height() as usize);
-            Ok(Rgb { w, h, px: img.into_raw() })
-        }
+        Kind::Tiff | Kind::Png => decode_container(path),
         // An embedded thumbnail when it is big enough, else the primary image.
         Kind::Heic => Ok(native::heic_thumb(path, min_long, 0)?.0),
+    }
+}
+
+/// The most a TIFF or PNG may take to decode (a stitched panorama, a gigapixel scan).
+const BIG_IMAGE_BYTES: u64 = 4 << 30;
+
+/// A TIFF or PNG, decoded. Past the image crate's usual 512 MB (stitched panoramas,
+/// "Enhanced" super-resolution files), one at a time, up to [`BIG_IMAGE_BYTES`]: those
+/// failed with "Memory limit exceeded" and had no thumbnail.
+fn decode_container(path: &Path) -> Result<Rgb> {
+    let rgb = |img: image::DynamicImage| {
+        let img = img.into_rgb8();
+        let (w, h) = (img.width() as usize, img.height() as usize);
+        Rgb { w, h, px: img.into_raw() }
+    };
+    match image::ImageReader::open(path)?.with_guessed_format()?.decode() {
+        Ok(img) => Ok(rgb(img)),
+        Err(image::ImageError::Limits(_)) => {
+            static BIG: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+            let _one = BIG.lock();
+            let mut r = image::ImageReader::open(path)?.with_guessed_format()?;
+            let mut lim = image::Limits::default();
+            lim.max_alloc = Some(BIG_IMAGE_BYTES);
+            r.limits(lim);
+            Ok(rgb(r.decode()?))
+        }
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -639,7 +662,7 @@ impl Images {
             q.0.remove(i);
             q.0.push_front(id);
         }
-        self.queue_cv.notify_one();
+        self.queue_cv.notify_all();
     }
 
     /// The preview size viewers ask for most (2048 until anyone has asked).
@@ -1022,55 +1045,60 @@ impl Images {
                 q.0.push_back(id);
             }
         }
-        self.queue_cv.notify_one();
+        self.queue_cv.notify_all();
     }
 
-    /// Background thumbnail builder: one thread, yields to interactive requests.
+    /// Background thumbnail builders (`HYPERFOCAL_THUMB_THREADS` of them), yielding to
+    /// interactive requests. One thread took close to three hours for the thumbnails of a
+    /// first scan of 100,000 photos; reading the files is most of it, and a few readers
+    /// at once keep the disks busy.
     pub fn spawn_workers(state: Arc<AppState>) {
-        let st = state.clone();
-        std::thread::Builder::new()
-            .name("thumbs".into())
-            .spawn(move || {
-                // Drafts replaced, told to viewers in batches.
-                let mut replaced: Vec<i64> = Vec::new();
-                let mut told = Instant::now();
-                loop {
-                    let flush = |replaced: &mut Vec<i64>, told: &mut Instant| {
-                        if !replaced.is_empty() {
-                            st.emit(crate::state::Event::Thumbs { ids: std::mem::take(replaced) });
-                            *told = Instant::now();
-                        }
-                    };
-                    if told.elapsed() > Duration::from_millis(500) {
-                        flush(&mut replaced, &mut told);
-                    }
-                    let id = {
-                        let mut q = st.images.queue.lock();
-                        if q.0.is_empty() && !replaced.is_empty() {
-                            drop(q);
+        for n in 0..state.cfg.thumb_threads.max(1) {
+            let st = state.clone();
+            std::thread::Builder::new()
+                .name(if n == 0 { "thumbs".into() } else { format!("thumbs-{n}") })
+                .spawn(move || {
+                    // Drafts replaced, told to viewers in batches.
+                    let mut replaced: Vec<i64> = Vec::new();
+                    let mut told = Instant::now();
+                    loop {
+                        let flush = |replaced: &mut Vec<i64>, told: &mut Instant| {
+                            if !replaced.is_empty() {
+                                st.emit(crate::state::Event::Thumbs { ids: std::mem::take(replaced) });
+                                *told = Instant::now();
+                            }
+                        };
+                        if told.elapsed() > Duration::from_millis(500) {
                             flush(&mut replaced, &mut told);
-                            q = st.images.queue.lock();
                         }
-                        while q.0.is_empty() {
-                            st.images.queue_cv.wait_for(&mut q, Duration::from_secs(30));
+                        let id = {
+                            let mut q = st.images.queue.lock();
+                            if q.0.is_empty() && !replaced.is_empty() {
+                                drop(q);
+                                flush(&mut replaced, &mut told);
+                                q = st.images.queue.lock();
+                            }
+                            while q.0.is_empty() {
+                                st.images.queue_cv.wait_for(&mut q, Duration::from_secs(30));
+                            }
+                            let id = q.0.pop_front();
+                            if let Some(id) = id {
+                                q.1.remove(&id);
+                            }
+                            st.progress.write().thumbs_pending = q.0.len();
+                            id
+                        };
+                        let Some(id) = id else { continue };
+                        while st.images.interactive.load(Ordering::SeqCst) > 0 {
+                            std::thread::sleep(Duration::from_millis(40));
                         }
-                        let id = q.0.pop_front();
-                        if let Some(id) = id {
-                            q.1.remove(&id);
+                        if build_thumb(&st, id) {
+                            replaced.push(id);
                         }
-                        st.progress.write().thumbs_pending = q.0.len();
-                        id
-                    };
-                    let Some(id) = id else { continue };
-                    while st.images.interactive.load(Ordering::SeqCst) > 0 {
-                        std::thread::sleep(Duration::from_millis(40));
                     }
-                    if build_thumb(&st, id) {
-                        replaced.push(id);
-                    }
-                }
-            })
-            .expect("spawn thumbs");
+                })
+                .expect("spawn thumbs");
+        }
 
         if state.cfg.pregen_previews {
             let st = state.clone();

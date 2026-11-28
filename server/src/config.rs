@@ -31,6 +31,8 @@ pub struct Config {
     pub preview_cache_mb: usize,
     /// Parallel metadata readers while indexing.
     pub index_threads: usize,
+    /// Thumbnails built at once in the background.
+    pub thumb_threads: usize,
     /// Parallel RAW developments (each one is multi-threaded itself).
     pub decode_concurrency: usize,
     /// Optional single password protecting the UI.
@@ -116,6 +118,7 @@ impl Config {
             raw_cache_mb: 16,
             preview_cache_mb: 16,
             index_threads: 2,
+            thumb_threads: 1,
             decode_concurrency: 1,
             password: None,
             exiftool: "exiftool".into(),
@@ -170,6 +173,7 @@ impl Config {
             raw_cache_mb: env_num("HYPERFOCAL_RAW_CACHE_MB", 1536),
             preview_cache_mb: env_num("HYPERFOCAL_PREVIEW_CACHE_MB", 4096),
             index_threads: env_num("HYPERFOCAL_INDEX_THREADS", cores.clamp(2, 8)),
+            thumb_threads: env_num("HYPERFOCAL_THUMB_THREADS", (cores / 8).clamp(1, 4)).clamp(1, 16),
             decode_concurrency: env_num("HYPERFOCAL_DECODE_CONCURRENCY", (cores / 4).clamp(1, 4)),
             password: env_str("HYPERFOCAL_PASSWORD"),
             exiftool: env_str("HYPERFOCAL_EXIFTOOL").unwrap_or_else(|| "exiftool".into()),

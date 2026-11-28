@@ -46,6 +46,19 @@ fn clean(s: &str) -> Option<String> {
     if t.is_empty() { None } else { Some(t.to_string()) }
 }
 
+/// A camera's make and model as FlashRaw names them for its RAW files ("Canon",
+/// "EOS R6"), from what EXIF says ("Canon", "Canon EOS R6"; "RICOH IMAGING COMPANY,
+/// LTD.", "RICOH GR III"): a body's JPEGs, TIFFs and HEICs are then the same camera as
+/// its RAW files, in the camera filter and for series.
+pub fn camera_names(make: Option<&str>, model: Option<&str>) -> (Option<String>, Option<String>) {
+    let Some(model) = model.and_then(clean) else { return (make.and_then(clean), None) };
+    let mut m = flashraw_core::RawMetadata::default();
+    m.make = make.unwrap_or("").to_string();
+    m.model = model.clone();
+    flashraw_formats::common::db_lookup(&mut m, "");
+    (clean(&m.canonical_make).or_else(|| make.and_then(clean)), clean(&m.canonical_model).or(Some(model)))
+}
+
 /// Read the metadata embedded in a file (EXIF + embedded XMP).
 pub fn read_file_meta(path: &Path, kind: Kind) -> Result<FileMeta, String> {
     match kind {
@@ -283,11 +296,7 @@ fn apply_exif(e: &exif::Exif, out: &mut FileMeta) {
     };
     out.make = ascii(Tag::Make).or(out.make.take());
     out.model = ascii(Tag::Model).or(out.model.take());
-    if let (Some(make), Some(model)) = (&out.make, &out.model) {
-        if !model.to_lowercase().starts_with(&make.split_whitespace().next().unwrap_or("").to_lowercase()) {
-            out.model = Some(format!("{make} {model}"));
-        }
-    }
+    (out.make, out.model) = camera_names(out.make.as_deref(), out.model.as_deref());
     out.lens = ascii(Tag::LensModel).or(out.lens.take());
     out.focal = num(Tag::FocalLength).or(out.focal);
     out.fnum = num(Tag::FNumber).or(out.fnum);
@@ -458,4 +467,33 @@ pub fn read_sidecar(path: &Path) -> Option<Xmp> {
         return None;
     }
     Some(Xmp::parse(&data))
+}
+
+#[cfg(test)]
+mod camera_tests {
+    use super::camera_names;
+
+    fn names(make: &str, model: &str) -> (String, String) {
+        let (a, b) = camera_names(Some(make), Some(model));
+        (a.unwrap_or_default(), b.unwrap_or_default())
+    }
+
+    /// The cameras of a real library (the debug report of 2026-11-28): the JPEGs and TIFFs
+    /// of a body listed apart from its RAW files ("Canon EOS R6" next to "EOS R6").
+    #[test]
+    fn exif_cameras_take_the_names_of_their_raw_files() {
+        let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(names("Canon", "Canon EOS R6"), s("Canon", "EOS R6"));
+        assert_eq!(names("Canon", "Canon EOS 5D Mark IV"), s("Canon", "EOS 5D Mark IV"));
+        assert_eq!(names("RICOH IMAGING COMPANY, LTD.", "RICOH GR III"), s("Ricoh", "GR III"));
+        assert_eq!(names("Apple", "iPhone 5s"), s("Apple", "iPhone 5s"));
+        // What older versions stored (the make put in front): named the same way.
+        assert_eq!(names("Apple", "Apple iPhone 5s"), s("Apple", "iPhone 5s"));
+        assert_eq!(names("DJI", "DJI FC8482").1, "FC8482");
+        // Named twice gives the same names.
+        let (a, b) = names("Canon", "Canon EOS R6");
+        assert_eq!(names(&a, &b), s("Canon", "EOS R6"));
+        assert_eq!(camera_names(None, None), (None, None));
+        assert_eq!(camera_names(Some("Canon"), None), (Some("Canon".into()), None));
+    }
 }

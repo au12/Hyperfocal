@@ -62,6 +62,10 @@ fn run(state: &Arc<AppState>) {
     let mut fetch_failures = 0u32;
     let mut cpu_only: Option<String> = None;
     let mut cleaned = false;
+    // When the engine stopped because the GPU ran out of memory or failed.
+    let mut gpu_resets: Vec<Instant> = Vec::new();
+    // After repeated GPU failures: one request at a time, for the rest of this run.
+    let mut lean = false;
     loop {
         // CPU or GPU.
         let (device, gpu, note) = choose_device(&cfg, cpu_only.as_deref());
@@ -78,7 +82,12 @@ fn run(state: &Arc<AppState>) {
             b.iter().map(|x| format!("{x:02x}")).collect::<String>()
         };
         let plan = match manifest::plan(&cfg, device, &token) {
-            Ok(p) => p,
+            Ok(mut p) => {
+                if lean && device == Device::Cuda {
+                    p.engine.workers = 1;
+                }
+                p
+            }
             Err(e) => {
                 tracing::error!("AI features: {e:#}");
                 set(state, |s| {
@@ -178,6 +187,29 @@ fn run(state: &Arc<AppState>) {
                 };
                 drop(stdin);
                 state.ml.set_endpoint(None);
+                if matches!(&status, Ok(s) if s.code() == Some(super::engine::serve::GPU_RESET_EXIT as i32)) {
+                    // The GPU ran out of memory (or failed): a new engine gets it all back.
+                    // Started again at once, on the GPU; when that keeps happening, with one
+                    // request at a time, and only then on the CPU.
+                    crate::tel_count!("ml.engine.gpu_resets");
+                    let now = Instant::now();
+                    gpu_resets.retain(|t| now.duration_since(*t) < Duration::from_secs(3600));
+                    gpu_resets.push(now);
+                    let n = gpu_resets.len();
+                    if n >= 3 && !lean {
+                        lean = true;
+                        tracing::warn!("AI engine: the GPU ran out of memory {n} times within the hour: one request at a time from now on");
+                    } else if n >= 6 && cpu_only.is_none() {
+                        cpu_only = Some("The GPU kept running out of memory: the AI features run on the CPU until Hyperfocal restarts.".into());
+                    }
+                    tracing::warn!("AI engine: restarting it to free the GPU's memory");
+                    set(state, |s| {
+                        s.phase = "waiting".into();
+                        s.error = Some("The GPU ran out of memory (or failed): the AI engine is restarting.".into());
+                    });
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
                 let why = match status {
                     Ok(s) => describe_exit(s),
                     Err(e) => e.to_string(),

@@ -155,8 +155,60 @@ async fn info(State(e): St, h: HeaderMap) -> Response {
     answer(StatusCode::OK, e.info())
 }
 
+/// The engine exits with this code when the GPU failed in a way it does not recover from
+/// (out of memory, a CUDA error): the server starts it again at once, with the GPU's
+/// memory back.
+pub const GPU_RESET_EXIT: u8 = 75;
+
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, Response> {
     tokio::task::spawn_blocking(f).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, format!("the engine failed: {e}")))
+}
+
+/// Whether a model's error means the GPU itself failed (out of memory, a CUDA error),
+/// after which ONNX Runtime keeps failing until the process starts afresh.
+pub fn gpu_failed(msg: &str) -> bool {
+    const SIGNS: [&str; 9] = [
+        "CUDA failure",
+        "CUBLAS failure",
+        "CUDNN failure",
+        "CUDNN_STATUS_",
+        "cudaError",
+        "CUBLAS_STATUS_",
+        "out of memory",
+        "Failed to allocate memory",
+        "resource allocation failed",
+    ];
+    SIGNS.iter().any(|s| msg.contains(s))
+}
+
+/// The answer for a model that failed. When the GPU failed, the engine stops right after
+/// answering (503), and the server starts it again with the GPU's memory freed; the
+/// photo is tried again then.
+fn model_error(e: &Engine, what: &str, err: &anyhow::Error) -> Response {
+    let msg = format!("{err:#}");
+    if e.device == super::Device::Cuda && gpu_failed(&msg) {
+        tracing::error!("AI engine: {what} failed on the GPU ({}): restarting to free its memory", short(&msg));
+        // Let the answers in flight go out first.
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::process::exit(GPU_RESET_EXIT as i32);
+        });
+        return error(StatusCode::SERVICE_UNAVAILABLE, format!("the GPU failed ({}): the AI engine is restarting", short(&msg)));
+    }
+    tracing::error!("AI engine: {what} failed: {msg}");
+    error(StatusCode::INTERNAL_SERVER_ERROR, format!("{what} failed: {msg}"))
+}
+
+/// The gist of ONNX Runtime's long CUDA messages: the failure, not the C++ signature.
+fn short(msg: &str) -> String {
+    for key in ["CUBLAS failure", "CUDNN failure", "CUDA failure", "out of memory", "Failed to allocate memory"] {
+        if let Some(i) = msg.find(key) {
+            let rest = &msg[i..];
+            let end = rest.find(" ; ").or_else(|| rest.find('\n')).unwrap_or(rest.len());
+            return rest[..end].trim().chars().take(160).collect();
+        }
+    }
+    msg.chars().take(160).collect()
 }
 
 async fn analyze(State(e): St, h: HeaderMap, Query(q): Query<HashMap<String, String>>, body: Bytes) -> Response {
@@ -176,10 +228,7 @@ async fn analyze(State(e): St, h: HeaderMap, Query(q): Query<HashMap<String, Str
     match blocking(move || eng.analyze(&body, faces, animals, ft, at)).await {
         Ok(Ok(v)) => answer(StatusCode::OK, v),
         Ok(Err(AnalyzeError::Image(m))) => error(StatusCode::UNPROCESSABLE_ENTITY, m),
-        Ok(Err(AnalyzeError::Model(err))) => {
-            tracing::error!("AI engine: analysis failed: {err:#}");
-            error(StatusCode::INTERNAL_SERVER_ERROR, format!("analysis failed: {err:#}"))
-        }
+        Ok(Err(AnalyzeError::Model(err))) => model_error(&e, "analysis", &err),
         Err(r) => r,
     }
 }
@@ -245,10 +294,7 @@ async fn embed(State(e): St, h: HeaderMap, body: Bytes) -> Response {
     .await;
     match res {
         Ok(Ok(embs)) => answer(StatusCode::OK, json!({ "embs": embs, "ms": super::round_to(t.elapsed().as_secs_f64() * 1000.0, 1) })),
-        Ok(Err(err)) => {
-            tracing::error!("AI engine: embedding failed: {err:#}");
-            error(StatusCode::INTERNAL_SERVER_ERROR, format!("embedding failed: {err:#}"))
-        }
+        Ok(Err(err)) => model_error(&e, "embedding", &err),
         Err(r) => r,
     }
 }
@@ -276,10 +322,7 @@ async fn text(State(e): St, h: HeaderMap, body: Bytes) -> Response {
             let embs: Vec<String> = embs.iter().map(|v| super::b64_f16(v)).collect();
             answer(StatusCode::OK, json!({ "embs": embs, "ms": super::round_to(t.elapsed().as_secs_f64() * 1000.0, 1) }))
         }
-        Ok(Err(err)) => {
-            tracing::error!("AI engine: text embedding failed: {err:#}");
-            error(StatusCode::INTERNAL_SERVER_ERROR, format!("embedding failed: {err:#}"))
-        }
+        Ok(Err(err)) => model_error(&e, "text embedding", &err),
         Err(r) => r,
     }
 }
@@ -306,10 +349,7 @@ async fn eyes(State(e): St, h: HeaderMap, body: Bytes) -> Response {
     .await;
     match res {
         Ok(Ok(list)) => answer(StatusCode::OK, json!({ "eyes": list, "ms": super::round_to(t.elapsed().as_secs_f64() * 1000.0, 1) })),
-        Ok(Err(err)) => {
-            tracing::error!("AI engine: eye check failed: {err:#}");
-            error(StatusCode::INTERNAL_SERVER_ERROR, format!("eye check failed: {err:#}"))
-        }
+        Ok(Err(err)) => model_error(&e, "eye check", &err),
         Err(r) => r,
     }
 }
@@ -347,10 +387,7 @@ async fn pets(State(e): St, h: HeaderMap, body: Bytes) -> Response {
     .await;
     match res {
         Ok(Ok(embs)) => answer(StatusCode::OK, json!({ "embs": embs, "ms": super::round_to(t.elapsed().as_secs_f64() * 1000.0, 1) })),
-        Ok(Err(err)) => {
-            tracing::error!("AI engine: pet embedding failed: {err:#}");
-            error(StatusCode::INTERNAL_SERVER_ERROR, format!("embedding failed: {err:#}"))
-        }
+        Ok(Err(err)) => model_error(&e, "pet embedding", &err),
         Err(r) => r,
     }
 }
@@ -404,7 +441,18 @@ fn selftest(dir: Option<std::path::PathBuf>) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::split_batch;
+    use super::{gpu_failed, short, split_batch};
+
+    #[test]
+    fn gpu_failures_are_told_from_other_errors() {
+        // What ONNX Runtime said when a 4 GB card ran out (the debug report of 2026-11-28).
+        let oom = "eye check failed: /onnxruntime_src/onnxruntime/core/providers/cuda/cuda_call.cc:154 std::conditional_t<THRW, void, onnxruntime::common::Status> onnxruntime::CudaCall(ERRTYPE, const char*, const char*, SUCCTYPE, const char*, const char*, int) [with ERRTYPE = cublasStatus_t; bool THRW = true] CUBLAS failure 3: the resource allocation failed ; GPU=0 ; hostname=68a43c92026d ; file=/onnxruntime_src/onnxruntime/core/providers/cuda/cuda_execution_provider.cc ; line=235 ; expr=cublasCreate(&cublas_handle_); ";
+        assert!(gpu_failed(oom));
+        assert_eq!(short(oom), "CUBLAS failure 3: the resource allocation failed");
+        assert!(gpu_failed("Failed to allocate memory for requested buffer of size 123456"));
+        assert!(!gpu_failed("not a decodable image (send a JPEG or PNG)"));
+        assert!(!gpu_failed("Got invalid dimensions for input: pixel_values"));
+    }
 
     #[test]
     fn batches_split_into_their_images() {

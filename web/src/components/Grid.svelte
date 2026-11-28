@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { store } from '../lib/store.svelte';
   import { urls } from '../lib/api';
   import { aspectOf, justify, rowAt } from '../lib/layout';
@@ -219,11 +219,66 @@
     else if (top + r.height > scroller.scrollTop + viewH) scroller.scrollTop = top + r.height - viewH + 8;
   }
 
-  // Keep the keyboard cursor in view, and land on the photo the single view was showing.
+  // Keep the keyboard cursor in view when it moves to another photo, and land on the photo
+  // the single view was showing. Not when the grid is only laid out again (a list
+  // reloaded because the scan changed a folder, a resize): that pulled you back to the
+  // cursor whenever you had scrolled away from it.
+  let shownId: number | undefined;
+  let wasLoupe = false;
   $effect(() => {
     const c = store.cursor;
-    void layout;
-    if (!store.loupe) queueMicrotask(() => reveal(c));
+    const loupe = store.loupe;
+    const rows = layout.rows;
+    const id = store.list.id[c];
+    untrack(() => {
+      const back = wasLoupe && !loupe;
+      wasLoupe = loupe;
+      // Not laid out yet (no width): once it is.
+      if (loupe || !rows.length) return;
+      if (id !== shownId || back) {
+        shownId = id;
+        queueMicrotask(() => reveal(c));
+      }
+    });
+  });
+
+  // What is on screen stays on screen when the grid is laid out again: the first photo
+  // at the top and how far it is from the top, kept as you scroll, and put back after a
+  // resize or a reload that keeps the position (photos added or gone above it).
+  let anchor: { id: number; off: number } | null = null;
+  function noteAnchor() {
+    const rows = layout.rows;
+    if (!rows.length) return;
+    const row = rows[rowAt(rows, Math.max(0, scrollTop - pad))];
+    if (!row) return;
+    anchor = { id: store.list.id[row.start], off: row.top + pad - scrollTop };
+  }
+  let laid: typeof layout | null = null;
+  let laidList: typeof store.list | null = null;
+  $effect(() => {
+    const L = layout;
+    const list = store.list;
+    untrack(() => {
+      const prev = laid;
+      const sameList = list === laidList;
+      laid = L;
+      laidList = list;
+      if (!prev || !prev.rows.length || !L.rows.length || !scroller || store.loupe) return;
+      if (!sameList && !store.listKept) {
+        anchor = null;
+        return;
+      }
+      const a = anchor;
+      const i = a ? store.index.get(a.id) : undefined;
+      if (!a || i == null) return;
+      const row = L.rows[L.rowOf[i]];
+      if (!row) return;
+      const top = Math.max(0, row.top + pad - a.off);
+      if (Math.abs(top - scroller.scrollTop) > 1) {
+        scroller.scrollTop = top;
+        scrollTop = scroller.scrollTop;
+      }
+    });
   });
 
   // Scroll to top on folder change.
@@ -234,6 +289,7 @@
     if (f !== lastFolder && scroller) {
       scroller.scrollTop = 0;
       scrollTop = 0;
+      anchor = null;
     }
     lastFolder = f;
   });
@@ -778,6 +834,7 @@
   bind:this={scroller}
   onscroll={() => {
     scrollTop = scroller?.scrollTop ?? 0;
+    noteAnchor();
     onScrollSpeed(scrollTop);
     updateBand();
     updatePress();

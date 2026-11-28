@@ -54,7 +54,7 @@ impl Pets {
         chw(&px, n, n, &mut x, |c, v| (v as f32 / 255.0 - MEAN[c]) / STD[c]);
         let mut sess = self.det.lock();
         let input = TensorRef::from_array_view(([1usize, 3, n, n], x.as_slice())).map_err(oe)?;
-        let outs = sess.run(ort::inputs![input]).map_err(oe)?;
+        let outs = super::run(&mut sess, ort::inputs![input]).map_err(oe)?;
         let (s0, d0) = outs[0].try_extract_tensor::<f32>().map_err(oe)?;
         let (_, d1) = outs[1].try_extract_tensor::<f32>().map_err(oe)?;
         let (boxes, logits) = if s0.last() == Some(&4) { (d0, d1) } else { (d1, d0) };
@@ -108,7 +108,7 @@ impl Pets {
                 chw(&px, 224, 224, &mut x, |c, v| (v as f32 / 255.0 - MEAN[c]) / STD[c]);
             }
             let input = TensorRef::from_array_view(([part.len(), 3, 224, 224], x.as_slice())).map_err(oe)?;
-            let outs = sess.run(ort::inputs![input]).map_err(oe)?;
+            let outs = super::run(&mut sess, ort::inputs![input]).map_err(oe)?;
             let (shape, e) = outs[0].try_extract_tensor::<f32>().map_err(oe)?;
             let dim = shape.last().copied().unwrap_or(512).max(1) as usize;
             out.extend(super::rows(e, dim).into_iter().take(part.len()));

@@ -75,7 +75,7 @@
       }
     }
     // How many of the targets already have a position.
-    api.photos({ ...store.params(), gps: 1, limit: 100000 }).then((l) => {
+    api.photos({ ...store.params(), gps: 1 }).then((l) => {
       const s = new Set(l.id);
       existing = store.locationTargets.filter((id) => s.has(id)).length;
     }).catch(() => {});
