@@ -67,6 +67,8 @@ do {
     expect(failed("hyperfocal://reveal?root=/a&" + many) == .tooMany(maxPaths + 1), "too many photos")
 }
 
+expect(OpenerError.notMounted(volume: "a", root: "b").kind == "notMounted" && OpenerError.declined.kind == "declined", "error kinds")
+
 // MARK: Folders
 
 expect(normalizedRoot("/", home: "/Users/adam") == "/", "root of the disk stays /")

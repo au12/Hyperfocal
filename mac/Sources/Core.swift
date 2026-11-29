@@ -41,6 +41,26 @@ enum OpenerError: Error, Equatable, CustomStringConvertible {
     case appNotFound(String)
     case declined
 
+    /// The case's name, for --check and tests.
+    var kind: String {
+        switch self {
+        case .notOurLink: return "notOurLink"
+        case .unknownAction: return "unknownAction"
+        case .newerLink: return "newerLink"
+        case .missingRoot: return "missingRoot"
+        case .relativeRoot: return "relativeRoot"
+        case .missingApp: return "missingApp"
+        case .badPath: return "badPath"
+        case .tooMany: return "tooMany"
+        case .rootMissing: return "rootMissing"
+        case .notMounted: return "notMounted"
+        case .notAFolder: return "notAFolder"
+        case .tooBroad: return "tooBroad"
+        case .appNotFound: return "appNotFound"
+        case .declined: return "declined"
+        }
+    }
+
     var description: String {
         switch self {
         case .notOurLink: return "This isn’t a Hyperfocal link."

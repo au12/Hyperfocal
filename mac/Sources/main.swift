@@ -173,7 +173,7 @@ func check(_ link: String) -> Int32 {
         out["refused"] = f.refused
     } catch {
         out["error"] = (error as? OpenerError)?.description ?? error.localizedDescription
-        out["errorKind"] = String(describing: error).components(separatedBy: "(").first ?? ""
+        out["errorKind"] = (error as? OpenerError)?.kind ?? "other"
         code = 1
     }
     if let data = try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys]) {
