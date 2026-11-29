@@ -124,6 +124,29 @@ expect(pickApp("Photo", from: apps) == nil, "no loose matches")
 expect(pickApp("DxO", from: apps) == nil, "a brand alone matches nothing")
 expect(pickApp("  ", from: apps) == nil, "blank")
 expect(pickApp("Preview", from: apps)?.path == "/System/Applications/Preview.app", "system app")
+
+// DxO installs `DXOPhotoLab10.app`, which Finder shows as “DxO PhotoLab 10” (Nov 2026:
+// the opener only knew the file name, so no name the user could type matched).
+let dxo10 = AppCandidate(name: "DXOPhotoLab10", version: "10.3.1", path: "/Applications/DXOPhotoLab10.app",
+                         aliases: ["DxO PhotoLab 10", "DXOPhotoLab10"], bundleID: "com.dxo.PhotoLab10")
+let withDxo = apps + [dxo10]
+expect(pickApp("DxO PhotoLab", from: withDxo)?.path == dxo10.path, "DxO PhotoLab → DXOPhotoLab10.app")
+expect(pickApp("DxO PhotoLab 10", from: withDxo)?.path == dxo10.path, "the Finder name with its version")
+expect(pickApp("DxO PhotoLab 10.app", from: withDxo)?.path == dxo10.path, "the Finder name with .app")
+expect(pickApp("DXOPhotoLab10.app", from: withDxo)?.path == dxo10.path, "the file name")
+expect(pickApp("dxophotolab", from: withDxo)?.path == dxo10.path, "no spaces")
+expect(pickApp("com.dxo.PhotoLab", from: withDxo)?.path == dxo10.path, "bundle id prefix + version")
+expect(pickApp("com.dxo.PhotoLab10", from: withDxo)?.path == dxo10.path, "exact bundle id")
+expect(pickApp("DxO PhotoLab 1", from: withDxo) == nil, "PhotoLab 1 isn't PhotoLab 10")
+expect(pickApp("DxO PhotoLab 7", from: withDxo)?.name == "DxO PhotoLab 7", "an older one by exact name")
+let finderOnly = AppCandidate(name: "XYZ", version: "1.0", path: "/Applications/XYZ.app", aliases: ["Pretty Editor"])
+expect(pickApp("Pretty Editor", from: [finderOnly])?.path == finderOnly.path, "Finder name only")
+expect(compactName(" Dx\u{00D3}-PhotoLab 10.app ") == "dxophotolab10", "compact name folds case, accents, punctuation")
+let near = similarApps("DxO PhotoLab", from: withDxo)
+expect(near.contains("DxO PhotoLab 10 (DXOPhotoLab10.app)") && near.contains("DxO PureRAW 4") && !near.contains("Preview"), "similar names for the error: \(near)")
+expect(similarApps("Zzz", from: withDxo).isEmpty, "nothing similar")
+expect(OpenerError.appNotFound("A", near: ["B"]).description.contains("B"), "the error lists similar apps")
+
 expect(looksLikeBundleID("com.dxo.PhotoLab8"), "bundle id")
 expect(!looksLikeBundleID("DxO PhotoLab"), "name isn't a bundle id")
 expect(!looksLikeBundleID("Photomator"), "single word isn't a bundle id")

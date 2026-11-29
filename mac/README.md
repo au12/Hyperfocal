@@ -33,10 +33,12 @@ macOS 12 or later, Apple Silicon or Intel.
    `/Volumes/Photo/Library`. The line under it shows how a photo's path maps, so you can
    check it. It's kept per browser, since each computer can mount the share somewhere else.
 3. **Test** shows that folder in Finder through the opener.
-4. **Editors**: app names as in Applications. A name without a version opens the newest
-   version installed: `DxO PhotoLab` opens `DxO PhotoLab 8` (and `DxO PhotoLab 9` once you
-   upgrade). A bundle identifier (`com.adobe.Photoshop`) or a full path to an `.app` also
-   works. The first is the default.
+4. **Editors**: app names as Finder shows them; capitals, spaces and punctuation don't
+   matter, and the bundle's own file name works too (DxO installs `DXOPhotoLab10.app`, which
+   Finder shows as *DxO PhotoLab 10*). A name without a version opens the newest version
+   installed: `DxO PhotoLab` opens `DxO PhotoLab 10` (and 11 once you upgrade). A bundle
+   identifier (`com.adobe.Photoshop`, or `com.dxo.PhotoLab` for the newest PhotoLab) or a
+   full path to an `.app` also works. The first is the default.
 
 The first time, the browser asks whether to open Hyperfocal Opener (in Chrome, Edge and
 Arc, tick **Always allow**; Safari may ask each time), and the opener asks you to allow
@@ -92,6 +94,13 @@ To see what a link would do without opening anything:
 
 ```sh
 ~/Applications/Hyperfocal\ Opener.app/Contents/MacOS/HyperfocalOpener --check 'hyperfocal://open?v=1&root=…&app=DxO%20PhotoLab&p=…'
+```
+
+To see every app it finds and the names each one answers to (give a photo to include the
+apps that can open it, wherever they're installed):
+
+```sh
+~/Applications/Hyperfocal\ Opener.app/Contents/MacOS/HyperfocalOpener --apps /Volumes/Photo/Library/2025/IMG_1.CR3
 ```
 
 ## Uninstall

@@ -94,7 +94,7 @@
 </div>
 
 <h3>Editors</h3>
-<p class="note dim">App names as they appear in Applications, or a bundle identifier. A name without a version opens the newest version installed (<i>DxO PhotoLab</i> opens <i>DxO PhotoLab 8</i>). The first is the default{key ? ` (${key})` : ''}.</p>
+<p class="note dim">App names as Finder shows them (spaces and capitals don’t matter), a bundle identifier, or the path to the app. A name without a version opens the newest version installed (<i>DxO PhotoLab</i> opens <i>DxO PhotoLab 10</i>). The first is the default{key ? ` (${key})` : ''}.</p>
 <datalist id="openin-apps">{#each SUGGEST as a}<option value={a}></option>{/each}</datalist>
 <ul class="eds">
   {#each editors as _, i (i)}

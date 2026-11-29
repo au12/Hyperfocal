@@ -15,6 +15,7 @@
 // it shows what it is and what has been allowed. For tests:
 //
 //   HyperfocalOpener --check 'hyperfocal://…'   prints what a link would do, as JSON
+//   HyperfocalOpener --apps [photo]              lists the apps it finds and their names
 
 import AppKit
 
@@ -104,22 +105,41 @@ func appInfo(_ url: URL) -> ResolvedApp? {
         ?? (b.infoDictionary?["CFBundleName"] as? String)
         ?? url.deletingPathExtension().lastPathComponent
     let fileName = url.deletingPathExtension().lastPathComponent
-    return ResolvedApp(url: url, name: fileName.count >= name.count ? fileName : name, key: b.bundleIdentifier ?? url.path)
+    let finder = finderName(url)
+    let shown = finder != fileName ? finder : (fileName.count >= name.count ? fileName : name)
+    return ResolvedApp(url: url, name: shown, key: b.bundleIdentifier ?? url.path)
+}
+
+/// What a bundle at `path` goes by: its file name, the name Finder shows (which can
+/// differ: DxO's `DXOPhotoLab10.app` shows as “DxO PhotoLab 10”), its bundle names.
+func candidate(_ path: String) -> AppCandidate {
+    let url = URL(fileURLWithPath: path)
+    let file = url.deletingPathExtension().lastPathComponent
+    let info = Bundle(url: url)?.infoDictionary ?? [:]
+    var finder = FileManager.default.displayName(atPath: path)
+    if finder.lowercased().hasSuffix(".app") { finder = String(finder.dropLast(4)) }
+    var aliases: [String] = []
+    for n in [finder, info["CFBundleDisplayName"] as? String, info["CFBundleName"] as? String].compactMap({ $0 }) {
+        let t = n.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.isEmpty, t != file, !aliases.contains(t) { aliases.append(t) }
+    }
+    return AppCandidate(name: file, version: info["CFBundleShortVersionString"] as? String ?? "", path: path,
+                        aliases: aliases, bundleID: info["CFBundleIdentifier"] as? String ?? "")
 }
 
 /// The apps in the usual Applications folders, one folder deep (Adobe puts
-/// `Adobe Photoshop 2026.app` inside `Adobe Photoshop 2026/`).
-func installedApps() -> [AppCandidate] {
+/// `Adobe Photoshop 2026.app` inside `Adobe Photoshop 2026/`), plus, given a photo, every
+/// app Launch Services knows can open it, wherever it is installed.
+func installedApps(opening sample: URL? = nil) -> [AppCandidate] {
     let fm = FileManager.default
     let dirs = ["/Applications", home + "/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities", "/Applications/Setapp"]
     var out: [AppCandidate] = []
     var seen = Set<String>()
     func add(_ path: String) {
+        let path = (path as NSString).standardizingPath
         guard path.hasSuffix(".app"), !seen.contains(path) else { return }
         seen.insert(path)
-        let url = URL(fileURLWithPath: path)
-        let version = Bundle(url: url)?.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
-        out.append(AppCandidate(name: url.deletingPathExtension().lastPathComponent, version: version, path: path))
+        out.append(candidate(path))
     }
     for d in dirs {
         guard let items = try? fm.contentsOfDirectory(atPath: d) else { continue }
@@ -130,21 +150,47 @@ func installedApps() -> [AppCandidate] {
             for i in inner where i.hasSuffix(".app") { add(p + "/" + i) }
         }
     }
+    // Launch Services rather than NSWorkspace, so this stays off the main actor (--check).
+    if let sample, let list = LSCopyApplicationURLsForURL(sample as CFURL, .all)?.takeRetainedValue() as? [URL] {
+        for u in list { add(u.path) }
+    }
     return out
 }
 
-/// An app by bundle identifier, through Launch Services (no AppKit, so --check can use it).
+/// An app by bundle identifier, through Launch Services.
 func appURL(bundleID: String) -> URL? {
     guard let list = LSCopyApplicationURLsForBundleIdentifier(bundleID as CFString, nil)?.takeRetainedValue() as? [URL] else { return nil }
     return list.first
 }
 
-func resolveApp(_ query: String) throws -> ResolvedApp {
+/// The name Finder shows for an app.
+func finderName(_ url: URL) -> String {
+    let n = FileManager.default.displayName(atPath: url.path)
+    return n.lowercased().hasSuffix(".app") ? String(n.dropLast(4)) : n
+}
+
+/// The editor a link names: a path to an .app, a bundle identifier, or a name (any name
+/// the app goes by, with or without its version). `sample` is one of the photos, so apps
+/// installed outside Applications that open it are found too.
+func resolveApp(_ query: String, sample: URL? = nil) throws -> ResolvedApp {
     let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
     if q.hasPrefix("/") && q.hasSuffix(".app") && isDirectory(q), let a = appInfo(URL(fileURLWithPath: q)) { return a }
     if looksLikeBundleID(q), let url = appURL(bundleID: q), let a = appInfo(url) { return a }
-    if let c = pickApp(q, from: installedApps()), let a = appInfo(URL(fileURLWithPath: c.path)) { return a }
-    throw OpenerError.appNotFound(q)
+    let apps = installedApps(opening: sample)
+    if let c = pickApp(q, from: apps), let a = appInfo(URL(fileURLWithPath: c.path)) { return a }
+    throw OpenerError.appNotFound(q, near: similarApps(q, from: apps))
+}
+
+/// `--apps [photo]`: every app the opener can find and the names it answers to, as JSON.
+func listApps(_ sample: String?) -> Int32 {
+    let list = installedApps(opening: sample.map { URL(fileURLWithPath: $0) }).map { a -> [String: Any] in
+        ["name": a.name, "aliases": a.aliases, "bundleID": a.bundleID, "version": a.version, "path": a.path]
+    }
+    if let data = try? JSONSerialization.data(withJSONObject: list, options: [.prettyPrinted, .sortedKeys]) {
+        FileHandle.standardOutput.write(data)
+        FileHandle.standardOutput.write("\n".data(using: .utf8)!)
+    }
+    return 0
 }
 
 func listed(_ rels: [String]) -> String {
@@ -163,11 +209,11 @@ func check(_ link: String) -> Int32 {
         let root = try resolveRoot(req.root)
         out["root"] = root
         out["rootAllowed"] = Allowed.roots.contains(root)
+        let f = resolveFiles(req.paths, root: root)
         if let q = req.app {
-            let app = try resolveApp(q)
+            let app = try resolveApp(q, sample: f.ok.first)
             out["app"] = ["name": app.name, "path": app.url.path, "key": app.key, "allowed": Allowed.apps.contains(app.key)] as [String: Any]
         }
-        let f = resolveFiles(req.paths, root: root)
         out["files"] = f.ok.map(\.path)
         out["missing"] = f.missing
         out["refused"] = f.refused
@@ -262,14 +308,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         do {
             let req = try parseRequest(url, home: home)
             let root = try resolveRoot(req.root)
-            let app = try req.app.map(resolveApp)
+            let files = resolveFiles(req.paths, root: root)
+            let app = try req.app.map { try resolveApp($0, sample: files.ok.first) }
             try ensureAllowed(root: root, app: app)
             if req.paths.isEmpty {
                 // Show the folder itself (Settings → Open in → Test).
                 _ = NSWorkspace.shared.open(URL(fileURLWithPath: root, isDirectory: true))
                 return
             }
-            let files = resolveFiles(req.paths, root: root)
             if !files.ok.isEmpty {
                 switch req.action {
                 case .reveal:
@@ -333,7 +379,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var text = "Opens photos from Hyperfocal in your editor, or shows them in Finder, straight from your library share. Set it up in Hyperfocal: Settings → Open in. It runs only when Hyperfocal asks, and quits on its own."
         text += "\n\nAllowed folders:\n" + (roots.isEmpty ? "none yet" : roots.joined(separator: "\n"))
         text += "\n\nAllowed apps:\n" + (apps.isEmpty ? "none yet" : apps.map { k in
-            appURL(bundleID: k).map { $0.deletingPathExtension().lastPathComponent } ?? k
+            appURL(bundleID: k).map(finderName) ?? k
         }.joined(separator: "\n"))
         bringForward()
         let a = NSAlert()
@@ -351,6 +397,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 let args = CommandLine.arguments
 if let i = args.firstIndex(of: "--check"), i + 1 < args.count {
     exit(check(args[i + 1]))
+}
+if let i = args.firstIndex(of: "--apps") {
+    exit(listApps(i + 1 < args.count ? args[i + 1] : nil))
 }
 if args.contains("--version") {
     print(appVersion)

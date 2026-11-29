@@ -74,4 +74,37 @@ o = json.loads(sys.argv[1]); assert o["action"] == "reveal" and len(o["files"]) 
 PY
 echo "::endgroup::"
 
+echo "::group::an app whose file name isn't its name (DxO's DXOPhotoLab10.app is “DxO PhotoLab 10”)"
+FAKE="$HOME/Applications/HFCheckEditor9.app"
+mkdir -p "$FAKE/Contents"
+trap 'rm -rf "$T" "$FAKE"' EXIT
+cat > "$FAKE/Contents/Info.plist" <<'PL'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.au12.hf-check-editor9</string>
+<key>CFBundleName</key><string>HF Check Editor 9</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>9.1</string>
+</dict></plist>
+PL
+for q in "HF Check Editor" "HF Check Editor 9" "HF Check Editor 9.app" "HFCheckEditor9" "com.au12.hf-check-editor"; do
+  out=$(run "hyperfocal://open?v=1&root=$R&app=$(enc "$q")&p=$(enc '2019/Trip/IMG 1.CR3')")
+  python3 - "$out" "$FAKE" "$q" <<'PY'
+import json, sys
+o = json.loads(sys.argv[1]); assert o.get("app", {}).get("path") == sys.argv[2], (sys.argv[3], o)
+PY
+done
+out=$(run "hyperfocal://open?v=1&root=$R&app=$(enc "HF Check Editr")&p=$(enc '2019/Trip/IMG 1.CR3')")
+python3 - "$out" <<'PY'
+import json, sys
+o = json.loads(sys.argv[1]); assert o["errorKind"] == "appNotFound" and "HFCheckEditor9" in o["error"], o
+PY
+"$BIN" --apps "$LIB/2019/Trip/IMG 1.CR3" | python3 -c '
+import json, sys
+apps = json.load(sys.stdin)
+assert any(a["name"] == "HFCheckEditor9" and "HF Check Editor 9" in a["aliases"] for a in apps), apps
+assert any(a["bundleID"] == "com.apple.Preview" for a in apps)'
+echo "::endgroup::"
+
 echo "✓ check.sh passed"

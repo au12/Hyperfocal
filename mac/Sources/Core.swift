@@ -38,7 +38,7 @@ enum OpenerError: Error, Equatable, CustomStringConvertible {
     case notMounted(volume: String, root: String)
     case notAFolder(String)
     case tooBroad(String)
-    case appNotFound(String)
+    case appNotFound(String, near: [String])
     case declined
 
     /// The case's name, for --check and tests.
@@ -75,7 +75,10 @@ enum OpenerError: Error, Equatable, CustomStringConvertible {
         case .notMounted(let v, let r): return "The share “\(v)” isn’t mounted, so “\(r)” isn’t there. Connect to it in Finder (Go ▸ Connect to Server…) and try again."
         case .notAFolder(let r): return "“\(r)” is a file, not a folder. Set the library folder in Hyperfocal (Settings → Open in)."
         case .tooBroad(let r): return "“\(r)” is too broad a folder to allow. Set the library folder itself in Hyperfocal (Settings → Open in), for example /Volumes/Photo/Library."
-        case .appNotFound(let a): return "No app named “\(a)” was found in Applications. Check the editor’s name in Hyperfocal (Settings → Open in): it should match the app’s name in Applications, with or without its version number."
+        case .appNotFound(let a, let near):
+            var t = "No app named “\(a)” was found. Check the editor’s name in Hyperfocal (Settings → Open in): the app’s name as Finder shows it, with or without its version number, its bundle identifier, or the full path to the .app."
+            if !near.isEmpty { t += "\n\nApps with a similar name on this Mac:\n" + near.joined(separator: "\n") }
+            return t
         case .declined: return "Not allowed."
         }
     }
@@ -193,11 +196,21 @@ func isImage(_ path: String) -> Bool {
 // MARK: - Picking an app
 
 struct AppCandidate: Equatable {
-    /// The bundle's name without `.app` (`DxO PhotoLab 8`).
+    /// The bundle's file name without `.app` (`DXOPhotoLab10`).
     let name: String
     /// CFBundleShortVersionString, or "".
     let version: String
     let path: String
+    /// Other names the app goes by: the name Finder shows (`DxO PhotoLab 10`, which can
+    /// differ from the file name), CFBundleDisplayName, CFBundleName.
+    var aliases: [String] = []
+    /// CFBundleIdentifier, or "".
+    var bundleID: String = ""
+
+    /// Every name, the Finder one first when there is one.
+    var names: [String] { aliases + [name] }
+    /// The name to show a person.
+    var displayName: String { aliases.first ?? name }
 }
 
 /// A query that is a bundle identifier (`com.adobe.Photoshop`) rather than a name.
@@ -225,30 +238,86 @@ func olderVersion(_ a: [Int], _ b: [Int]) -> Bool {
     return false
 }
 
-/// The app a name means. An exact name wins (the newest version if several share it);
-/// else the name followed by a version number (`DxO PhotoLab` → `DxO PhotoLab 8`,
-/// `Adobe Photoshop` → `Adobe Photoshop 2026`), newest first. `Adobe Lightroom` doesn't
-/// match `Adobe Lightroom Classic`: a different app, not a version.
+/// A name folded for comparing: lower case, no accents, letters and digits only, so
+/// `DxO PhotoLab 10`, `DXOPhotoLab10` and `dxo-photolab 10` are all `dxophotolab10`.
+func compactName(_ s: String) -> String {
+    var t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+    if t.lowercased().hasSuffix(".app") { t = String(t.dropLast(4)) }
+    t = t.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+    return String(t.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(Character.init)).lowercased()
+}
+
+/// How `name` matches the (compacted) query: nil for no match, [] for the exact name,
+/// else the version numbers that follow the query (`dxophotolab` in `dxophotolab10` → [10]).
+/// Only a version may follow: `Adobe Lightroom` doesn't match `Adobe Lightroom Classic`,
+/// and `DxO PhotoLab 1` doesn't match `DxO PhotoLab 10`.
+func nameMatch(_ cq: String, _ name: String) -> [Int]? {
+    let cn = compactName(name)
+    if cn == cq { return [] }
+    guard cn.hasPrefix(cq) else { return nil }
+    var rest = Substring(cn.dropFirst(cq.count))
+    if rest.hasPrefix("v") { rest = rest.dropFirst() }
+    guard let first = rest.first, first.isASCII, first.isNumber else { return nil }
+    if let last = cq.last, last.isNumber, cn.dropFirst(cq.count).first?.isNumber == true { return nil }
+    let v = versionNumbers(String(rest))
+    return v.isEmpty ? nil : v
+}
+
+/// The app a name means, by any name it goes by (file name, Finder name, bundle name),
+/// ignoring case, spaces and punctuation. An exact name wins (the newest version if
+/// several share it); else the name followed by a version number (`DxO PhotoLab` →
+/// `DxO PhotoLab 10`, `Adobe Photoshop` → `Adobe Photoshop 2026`), newest first. A bundle
+/// identifier matches exactly, or followed by a version (`com.dxo.PhotoLab` →
+/// `com.dxo.PhotoLab10`).
 func pickApp(_ query: String, from apps: [AppCandidate]) -> AppCandidate? {
-    var q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    if q.lowercased().hasSuffix(".app") { q = String(q.dropLast(4)) }
-    let lq = q.lowercased()
-    guard !lq.isEmpty else { return nil }
-    func newest(_ list: [AppCandidate]) -> AppCandidate? {
-        list.max { a, b in
-            let na = versionNumbers(String(a.name.dropFirst(q.count))), nb = versionNumbers(String(b.name.dropFirst(q.count)))
-            if na != nb { return olderVersion(na, nb) }
-            return olderVersion(versionNumbers(a.version), versionNumbers(b.version))
+    let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !q.isEmpty else { return nil }
+    var exact: [(AppCandidate, [Int])] = []
+    var versioned: [(AppCandidate, [Int])] = []
+    if looksLikeBundleID(q) {
+        let lq = q.lowercased()
+        for a in apps where !a.bundleID.isEmpty {
+            let b = a.bundleID.lowercased()
+            if b == lq { exact.append((a, [])); continue }
+            if b.hasPrefix(lq), let c = b.dropFirst(lq.count).first, c.isASCII, c.isNumber {
+                versioned.append((a, versionNumbers(String(b.dropFirst(lq.count)))))
+            }
         }
     }
-    let exact = apps.filter { $0.name.lowercased() == lq }
-    if !exact.isEmpty { return newest(exact) }
-    let versioned = apps.filter { a in
-        let n = a.name.lowercased()
-        guard n.hasPrefix(lq + " ") else { return false }
-        var rest = n.dropFirst(lq.count + 1)
-        if rest.hasPrefix("v") { rest = rest.dropFirst() }
-        return rest.first?.isNumber == true
+    let cq = compactName(q)
+    if !cq.isEmpty {
+        for a in apps {
+            // The best of the app's names: an exact one, else the highest version.
+            var best: [Int]?
+            for n in a.names {
+                guard let m = nameMatch(cq, n) else { continue }
+                if m.isEmpty { best = []; break }
+                if best == nil || olderVersion(best!, m) { best = m }
+            }
+            guard let b = best else { continue }
+            if b.isEmpty { exact.append((a, [])) } else { versioned.append((a, b)) }
+        }
     }
-    return newest(versioned)
+    func newest(_ list: [(AppCandidate, [Int])]) -> AppCandidate? {
+        list.max { x, y in
+            if x.1 != y.1 { return olderVersion(x.1, y.1) }
+            return olderVersion(versionNumbers(x.0.version), versionNumbers(y.0.version))
+        }?.0
+    }
+    return newest(exact) ?? newest(versioned)
+}
+
+/// Apps whose names share a word with the query, for the "not found" message
+/// (`DxO PhotoLab` → `DxO PhotoLab 10`, `DxO PureRAW 4`).
+func similarApps(_ query: String, from apps: [AppCandidate], limit: Int = 6) -> [String] {
+    let words = query.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map { compactName(String($0)) }.filter { $0.count >= 3 }
+    guard !words.isEmpty else { return [] }
+    var out: [String] = []
+    for a in apps {
+        let all = a.names.map(compactName)
+        guard words.contains(where: { w in all.contains { $0.contains(w) } }) else { continue }
+        let shown = a.displayName == a.name ? a.name : "\(a.displayName) (\(a.name).app)"
+        if !out.contains(shown) { out.append(shown) }
+    }
+    return Array(out.sorted().prefix(limit))
 }
