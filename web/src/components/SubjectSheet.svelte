@@ -5,6 +5,8 @@
   import { notWord, people, subjectLabel } from '../lib/people.svelte';
   import { store } from '../lib/store.svelte';
   import { rise, segmented } from '../lib/motion';
+  import { hitTest, indexAt, rowsOfChildren, type LRow } from '../lib/layout';
+  import { RangeSelect, type MarqueeMode } from '../lib/rangeSelect.svelte';
   import DetMenu from './DetMenu.svelte';
   import Icon from './Icon.svelte';
   import NameInput from './NameInput.svelte';
@@ -24,6 +26,8 @@
   const sel = new SvelteSet<number>();
   let anchor = -1;
   let ctl: AbortController | null = null;
+  let body = $state<HTMLElement>();
+  let faces = $state<HTMLElement>();
 
   const named = $derived(!!subject?.name);
   const kind = $derived(subject?.kind ?? 'person');
@@ -138,7 +142,104 @@
     if (ok && !wasNamed && next != null) people.open = next;
   }
 
+  // ------------------------------------------------------------ selecting ranges
+  // The same gestures as the photo grid (rangeSelect.svelte.ts): hold a face and slide to
+  // select a run of them, hold a second face to fill the gap from the first, drag a
+  // rectangle with the mouse (Shift adds, Ctrl/Cmd toggles).
+
+  /** Where the tiles are (relative to the tile grid), measured once per layout. */
+  let rows: LRow[] | null = null;
+  const tileRows = () => (rows ??= faces ? rowsOfChildren(faces) : []);
+  $effect(() => {
+    void dets;
+    rows = null;
+  });
+
+  /** Makes the selection exactly `next`. */
+  function setSel(next: Set<number>) {
+    for (const k of [...sel]) if (!next.has(k)) sel.delete(k);
+    for (const k of next) sel.add(k);
+  }
+
+  const BAND_PAD = 12; // how far past the tiles the band may reach (about the padding)
+  const ranges = new RangeSelect<number>({
+    scroller: () => body,
+    toContent: (cx, cy) => {
+      const r = faces?.getBoundingClientRect();
+      return r ? { x: cx - r.left, y: cy - r.top } : { x: cx, y: cy };
+    },
+    clamp: (x, y) => {
+      const w = faces?.offsetWidth ?? 0;
+      const h = faces?.offsetHeight ?? 0;
+      return [Math.max(-BAND_PAD, Math.min(w + BAND_PAD, x)), Math.max(-BAND_PAD, Math.min(h + BAND_PAD, y))];
+    },
+    indexAt: (x, y) => indexAt(tileRows(), x, y),
+    hitTest: (x0, y0, x1, y1) => hitTest(tileRows(), x0, y0, x1, y1),
+    selected: () => sel,
+    keyAt: (i) => dets[i]?.id,
+    indexOf: (key) => {
+      const i = dets.findIndex((d) => d.id === key);
+      return i < 0 ? undefined : i;
+    },
+    pressRange: (a, to, base, remove) => {
+      if (!dets[a] || !dets[to]) return;
+      const [lo, hi] = a < to ? [a, to] : [to, a];
+      const next = new Set(base);
+      for (let k = lo; k <= hi; k++) {
+        if (remove) next.delete(dets[k].id);
+        else next.add(dets[k].id);
+      }
+      setSel(next);
+      anchor = to;
+    },
+    held: (i) => (anchor = i),
+    marqueeBase: () => new Set(sel),
+    marquee: (hits: number[], mode: MarqueeMode, base: Set<number>) => {
+      const next = mode === 'replace' ? new Set<number>() : new Set(base);
+      for (const i of hits) {
+        const key = dets[i]?.id;
+        if (key == null) continue;
+        if (mode === 'toggle' && base.has(key)) next.delete(key);
+        else next.add(key);
+      }
+      setSel(next);
+    },
+    marqueeEnd: (i) => {
+      if (i != null) anchor = i;
+    },
+  });
+
+  $effect(() => {
+    const b = body;
+    const f = faces;
+    if (!b || !f) return;
+    const detach = ranges.attach(b);
+    // New columns (a resize) or more tiles: measure again.
+    const ro = new ResizeObserver(() => (rows = null));
+    ro.observe(f);
+    return () => {
+      ro.disconnect();
+      detach();
+    };
+  });
+
+  function onBodyDown(e: PointerEvent) {
+    ranges.viewDown(e);
+    // The tiles' own buttons (✓, ✕, ⋯, Show more) are just buttons.
+    const btn = (e.target as HTMLElement).closest('button');
+    if (btn && !btn.classList.contains('pick')) return;
+    if (!ranges.mousePress(e)) return;
+    ranges.startBand(e);
+  }
+
+  /** A long press on a touch screen selects (the ⋯ button has the menu there). */
+  function onContext(d: Detection, e: MouseEvent) {
+    if (ranges.lastWasTouch) e.preventDefault();
+    else openMenu(d, e);
+  }
+
   function click(d: Detection, i: number, e: MouseEvent) {
+    if (ranges.consumeLongPress()) return;
     if (e.shiftKey && anchor >= 0) {
       const [a, b] = anchor < i ? [anchor, i] : [i, anchor];
       for (let k = a; k <= b; k++) sel.add(dets[k].id);
@@ -295,18 +396,20 @@
       </div>
     {/if}
 
-    <div class="body" class:selecting={sel.size > 0}>
-      <div class="faces">
+    <div class="body" class:selecting={sel.size > 0} bind:this={body} onpointerdown={onBodyDown} onclickcapture={ranges.clickCapture} onscroll={() => ranges.refresh()} role="presentation">
+      <div class="facewrap">
+      <div class="faces" bind:this={faces}>
         {#each dets as d, i (d.id)}
           {@const s = sel.has(d.id)}
           <div class="tile" class:sel={s} class:pet={isPet} class:menu={menu?.det.id === d.id}>
             <button
               class="pick"
               onclick={(e) => click(d, i, e)}
+              onpointerdown={(e) => ranges.tileDown(i, e)}
               ondblclick={() => subject && people.openPhoto(subject, d)}
-              oncontextmenu={(e) => openMenu(d, e)}
+              oncontextmenu={(e) => onContext(d, e)}
               aria-pressed={s}
-              title={`${d.file ?? ''}${d.taken ? ' · ' + when(d.taken) : ''}${d.sim != null ? ` · ${Math.round(d.sim * 100)}% alike` : ''}\nClick to select · double-click to open the photo`}
+              title={`${d.file ?? ''}${d.taken ? ' · ' + when(d.taken) : ''}${d.sim != null ? ` · ${Math.round(d.sim * 100)}% alike` : ''}\n${store.mobile ? 'Tap to select · hold and slide to select several' : 'Click to select · drag across faces or Shift-click to select several · double-click to open the photo'}`}
             >
               <img src={urls.crop(d)} alt="" loading="lazy" draggable="false" />
             </button>
@@ -322,6 +425,11 @@
             {/if}
           </div>
         {/each}
+      </div>
+      {#if ranges.band}
+        {@const band = ranges.band}
+        <div class="band" style:left={`${band.x}px`} style:top={`${band.y}px`} style:width={`${band.w}px`} style:height={`${band.h}px`}></div>
+      {/if}
       </div>
       {#if loading && !dets.length}<div class="spinner center"></div>{/if}
       {#if !loading && !dets.length}
@@ -544,13 +652,27 @@
     min-height: 0;
     padding: 1rem 1.25rem 5.5rem;
   }
+  .facewrap {
+    position: relative;
+  }
   .faces {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(7.25rem, 1fr));
     gap: 0.625rem;
   }
+  .band {
+    position: absolute;
+    border: 1px solid var(--accent-strong);
+    background: rgba(0, 112, 242, 0.15);
+    border-radius: 2px;
+    pointer-events: none;
+    z-index: 2;
+  }
   .tile {
     position: relative;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
     aspect-ratio: 1;
     border-radius: var(--r-lg);
     overflow: hidden;

@@ -69,3 +69,69 @@ export function rowAt(rows: LRow[], y: number): number {
   }
   return lo;
 }
+
+/** The item under (or nearest to) a point in layout coordinates: between items in a row
+ * the one before, between rows the row below, above the layout the first item, below it
+ * the last. */
+export function indexAt(rows: LRow[], x: number, y: number): number | null {
+  if (!rows.length) return null;
+  if (y < 0) return 0;
+  const row = rows[rowAt(rows, y)];
+  if (y > row.top + row.height && row === rows[rows.length - 1]) return row.end - 1;
+  let k = 0;
+  while (k + 1 < row.end - row.start && row.x[k + 1] <= x) k++;
+  return row.start + k;
+}
+
+/** The items a rectangle (layout coordinates, corners in any order) touches, in order. */
+export function hitTest(rows: LRow[], x0: number, y0: number, x1: number, y1: number): number[] {
+  const out: number[] = [];
+  if (!rows.length) return out;
+  const [xa, xb] = x0 < x1 ? [x0, x1] : [x1, x0];
+  const [ya, yb] = y0 < y1 ? [y0, y1] : [y1, y0];
+  for (let r = rowAt(rows, ya); r < rows.length && rows[r].top <= yb; r++) {
+    const row = rows[r];
+    if (row.top + row.height < ya) continue;
+    for (let k = 0; k < row.end - row.start; k++) {
+      if (row.x[k] <= xb && row.x[k] + row.w[k] >= xa) out.push(row.start + k);
+    }
+  }
+  return out;
+}
+
+/** Rows of a laid-out container's children (a CSS grid or flex wrap), in the same shape
+ * as `justify`'s, measured relative to the container's top left. Children in DOM order
+ * are items 0, 1, 2… */
+export function rowsOfChildren(el: HTMLElement): LRow[] {
+  const box = el.getBoundingClientRect();
+  const kids = el.children;
+  const rows: LRow[] = [];
+  let start = 0;
+  let xs: number[] = [];
+  let ws: number[] = [];
+  let top = 0;
+  let bottom = 0;
+  const flush = (end: number) => {
+    if (end > start) rows.push({ top, height: bottom - top, start, end, x: Float32Array.from(xs), w: Float32Array.from(ws) });
+  };
+  for (let i = 0; i < kids.length; i++) {
+    const r = kids[i].getBoundingClientRect();
+    const t = r.top - box.top;
+    // A new row: this child starts below the middle of the current row.
+    if (i === start || t >= (top + bottom) / 2) {
+      if (i !== start) {
+        flush(i);
+        start = i;
+      }
+      xs = [];
+      ws = [];
+      top = t;
+      bottom = t + r.height;
+    }
+    xs.push(r.left - box.left);
+    ws.push(r.width);
+    bottom = Math.max(bottom, t + r.height);
+  }
+  flush(kids.length);
+  return rows;
+}

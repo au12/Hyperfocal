@@ -2,7 +2,8 @@
   import { onMount, untrack } from 'svelte';
   import { store } from '../lib/store.svelte';
   import { urls } from '../lib/api';
-  import { aspectOf, justify, rowAt } from '../lib/layout';
+  import { aspectOf, hitTest, indexAt, justify, rowAt } from '../lib/layout';
+  import { RangeSelect } from '../lib/rangeSelect.svelte';
   import { gridCtl } from '../lib/ctl';
   import { thumb, thumbs } from '../lib/thumbs';
   import { bump, reduced } from '../lib/motion';
@@ -145,11 +146,7 @@
     });
     if (scroller) ro.observe(scroller);
     // While a hold-and-slide selection is on, the finger selects instead of scrolling.
-    // This has to be a non-passive listener that exists before the touch starts.
-    const noPan = (e: TouchEvent) => {
-      if (press?.held && e.cancelable) e.preventDefault();
-    };
-    scroller?.addEventListener('touchmove', noPan, { passive: false });
+    const detachRanges = scroller ? ranges.attach(scroller) : () => {};
     gridCtl.rowNeighbor = (i: number, d: number) => {
       const r = layout.rowOf[i] ?? 0;
       const row = layout.rows[r];
@@ -203,8 +200,7 @@
     return () => {
       ro.disconnect();
       clearTimeout(relayout);
-      scroller?.removeEventListener('touchmove', noPan);
-      endPress();
+      detachRanges();
       thumbs.ahead([]);
       if (thumbs.rank === rank) thumbs.rank = (i) => i;
     };
@@ -294,185 +290,30 @@
     lastFolder = f;
   });
 
-  // ------------------------------------------------------------ touch selection
-  // Hold a photo to select it. Keep holding and slide: everything from that photo to the
-  // one under the finger is selected, in grid order (sliding back shrinks it), and the
-  // grid scrolls near the top and bottom edges. Starting on a selected photo deselects
-  // instead. A new hold keeps what was already selected, so separate ranges add up.
-  // When exactly one photo is selected, holding another and letting go without sliding
-  // also selects everything between the two; sliding instead starts a separate range.
-  // Taps still add or remove single photos.
-
-  const HOLD_MS = 450;
-  const SLOP = 10; // px the finger may wander before the hold counts as a scroll
-  const TOUCH_EDGE = 52;
-
-  type Press = {
-    pointer: number;
-    i: number;
-    sx: number;
-    sy: number;
-    cx: number;
-    cy: number;
-    timer: ReturnType<typeof setTimeout>;
-    held: boolean;
-    anchor: number;
-    to: number;
-    base: Set<number>;
-    remove: boolean;
-    /** The one photo selected before this hold: letting go without sliding fills the
-     * gap from it. Cleared as soon as the finger slides onto another photo. */
-    fill: number | null;
-    raf: number;
-  };
-  let press: Press | null = null;
-  let longPressed = false;
-
-  function onDown(i: number, e: PointerEvent) {
-    if (e.pointerType === 'mouse') return;
-    longPressed = false;
-    // A second finger (a pinch) ends a hold that hasn't fired yet.
-    if (press) {
-      if (!press.held) endPress();
-      return;
-    }
-    press = {
-      pointer: e.pointerId,
-      i,
-      sx: e.clientX,
-      sy: e.clientY,
-      cx: e.clientX,
-      cy: e.clientY,
-      timer: setTimeout(onHold, HOLD_MS),
-      held: false,
-      anchor: i,
-      to: i,
-      base: new Set(),
-      remove: false,
-      fill: null,
-      raf: 0,
-    };
-    window.addEventListener('pointermove', onPressMove);
-    window.addEventListener('pointerup', onPressUp);
-    window.addEventListener('pointercancel', onPressUp);
-    window.addEventListener('blur', endPress);
-  }
-
-  function onHold() {
-    const p = press;
-    if (!p) return;
-    const L = store.list;
-    const id = L.id[p.i];
-    if (id == null) return endPress();
-    p.held = true;
-    longPressed = true;
-    const sel = store.selected;
-    const only = sel.size === 1 ? [...sel][0] : null;
-    const from = only != null && only !== id ? store.index.get(only) : undefined;
-    p.fill = from ?? null;
-    p.anchor = p.i;
-    p.base = new Set(sel);
-    p.remove = sel.has(id);
-    p.to = p.i;
-    navigator.vibrate?.(15);
-    store.pressRange(p.anchor, p.to, p.base, p.remove);
-    store.cursor = p.i;
-    document.body.classList.add('no-select');
-  }
-
-  function onPressMove(e: PointerEvent) {
-    const p = press;
-    if (!p || e.pointerId !== p.pointer) return;
-    p.cx = e.clientX;
-    p.cy = e.clientY;
-    if (!p.held) {
-      // Moved before the hold fired: it's a scroll, not a selection.
-      if (Math.hypot(p.cx - p.sx, p.cy - p.sy) > SLOP) endPress();
-      return;
-    }
-    updatePress();
-    pressScroll();
-  }
-
-  function onPressUp(e: PointerEvent) {
-    const p = press;
-    if (!p || e.pointerId !== p.pointer) return;
-    // Held a second photo and let go without sliding: fill the gap from the first.
-    if (e.type === 'pointerup' && p.held && p.fill != null && p.to === p.i) {
-      store.pressRange(p.fill, p.i, new Set(), false);
-      navigator.vibrate?.([12, 40, 12]);
-    }
-    endPress();
-  }
-
-  function endPress() {
-    window.removeEventListener('pointermove', onPressMove);
-    window.removeEventListener('pointerup', onPressUp);
-    window.removeEventListener('pointercancel', onPressUp);
-    window.removeEventListener('blur', endPress);
-    if (press) {
-      clearTimeout(press.timer);
-      if (press.raf) cancelAnimationFrame(press.raf);
-      if (press.held) document.body.classList.remove('no-select');
-    }
-    press = null;
-  }
-
-  /** The photo under (or nearest to) a point in layout coordinates: between photos in a
-   * row the one before, between rows the row below, above the grid the first photo,
-   * below it the last. */
-  function indexAt(x: number, y: number): number | null {
-    const rows = layout.rows;
-    if (!rows.length) return null;
-    if (y < 0) return 0;
-    const row = rows[rowAt(rows, y)];
-    if (y > row.top + row.height && row === rows[rows.length - 1]) return row.end - 1;
-    let k = 0;
-    while (k + 1 < row.end - row.start && row.x[k + 1] <= x) k++;
-    return row.start + k;
-  }
-
-  function updatePress() {
-    const p = press;
-    if (!p?.held || !scroller) return;
-    const at = toLayout(p.cx, p.cy);
-    const to = indexAt(at.x, at.y);
-    if (to == null || to === p.to) return;
-    p.to = to;
-    p.fill = null;
-    store.pressRange(p.anchor, to, p.base, p.remove);
-  }
-
-  /** Scrolls while the finger is near (or past) the top or bottom edge, faster the
-   * closer it gets. */
-  function pressScroll() {
-    const p = press;
-    if (!p || !scroller || p.raf) return;
-    const tick = () => {
-      const q = press;
-      if (!q || !scroller) return;
-      q.raf = 0;
-      const r = scroller.getBoundingClientRect();
-      let v = 0;
-      if (q.cy < r.top + TOUCH_EDGE) v = -Math.min(TOUCH_EDGE, r.top + TOUCH_EDGE - q.cy);
-      else if (q.cy > r.bottom - TOUCH_EDGE) v = Math.min(TOUCH_EDGE, q.cy - (r.bottom - TOUCH_EDGE));
-      if (!v) return;
-      const before = scroller.scrollTop;
-      scroller.scrollTop += v * 0.35;
-      if (scroller.scrollTop !== before) {
-        scrollTop = scroller.scrollTop;
-        updatePress();
-        q.raf = requestAnimationFrame(tick);
-      }
-    };
-    p.raf = requestAnimationFrame(tick);
-  }
+  // ------------------------------------------------------------ selecting ranges
+  // Hold and slide with a finger, a rubber band with the mouse: see rangeSelect.svelte.ts
+  // (the face sheets share it).
+  const ranges = new RangeSelect<number>({
+    scroller: () => scroller,
+    toContent: (cx, cy) => toLayout(cx, cy),
+    clamp: (x, y) => [Math.max(-pad, Math.min(Math.max(0, width - pad * 2) + pad, x)), Math.max(-pad, Math.min(layout.height + pad, y))],
+    indexAt: (x, y) => indexAt(layout.rows, x, y),
+    hitTest: (x0, y0, x1, y1) => hitTest(layout.rows, x0, y0, x1, y1),
+    scrolled: () => {
+      if (scroller) scrollTop = scroller.scrollTop;
+    },
+    selected: () => store.selected,
+    keyAt: (i) => store.list.id[i],
+    indexOf: (id) => store.index.get(id),
+    pressRange: (a, to, base, remove) => store.pressRange(a, to, base, remove),
+    held: (i) => (store.cursor = i),
+    marqueeBase: () => store.marqueeBase(),
+    marquee: (hits, mode, base) => store.marquee(hits, mode, base),
+    marqueeEnd: (i) => store.marqueeEnd(i),
+  });
 
   function onClick(i: number, e: MouseEvent) {
-    if (longPressed) {
-      longPressed = false;
-      return;
-    }
+    if (ranges.consumeLongPress()) return;
     if (store.mobile) {
       if (store.selected.size > 0) store.select(i, 'toggle');
       else store.openLoupe(i);
@@ -485,49 +326,12 @@
     else store.clickSelect(i);
   }
 
-  // ------------------------------------------------------------ rubber band
-  // Dragging with the mouse (from a photo or the gaps between them) draws a selection
-  // rectangle. Plain: just the photos it touches. Shift: added to the selection.
-  // Ctrl/Cmd: toggled. Near the top or bottom edge the grid scrolls.
-
-  type Drag = {
-    x0: number;
-    y0: number;
-    cx: number;
-    cy: number;
-    sx: number;
-    sy: number;
-    mode: 'replace' | 'add' | 'toggle';
-    base: Set<number>;
-    active: boolean;
-    raf: number;
-    last: number[];
-  };
-  let drag: Drag | null = null;
-  let band = $state<{ x: number; y: number; w: number; h: number } | null>(null);
-  let swallowClick = false;
   const EDGE = 48;
 
   /** Client coordinates to layout coordinates (row.x / row.top space). */
   function toLayout(cx: number, cy: number) {
     const r = scroller!.getBoundingClientRect();
     return { x: cx - r.left - pad + scroller!.scrollLeft, y: cy - r.top - pad + scroller!.scrollTop };
-  }
-
-  function hitTest(x0: number, y0: number, x1: number, y1: number): number[] {
-    const rows = layout.rows;
-    const out: number[] = [];
-    if (!rows.length) return out;
-    const [xa, xb] = x0 < x1 ? [x0, x1] : [x1, x0];
-    const [ya, yb] = y0 < y1 ? [y0, y1] : [y1, y0];
-    for (let r = rowAt(rows, ya); r < rows.length && rows[r].top <= yb; r++) {
-      const row = rows[r];
-      if (row.top + row.height < ya) continue;
-      for (let k = 0; k < row.end - row.start; k++) {
-        if (row.x[k] <= xb && row.x[k] + row.w[k] >= xa) out.push(row.start + k);
-      }
-    }
-    return out;
   }
 
   // ------------------------------------------------------------ arranging an album
@@ -668,7 +472,7 @@
   function onArrangeUp() {
     const a = endArrange();
     if (!a?.active) return;
-    swallowClick = true;
+    ranges.swallowNextClick();
     const g = a.ghost;
     if (a.before !== undefined) {
       // A drop just before one of the photos moved means "before the next one that stays".
@@ -694,15 +498,8 @@
   }
 
   function onGridDown(e: PointerEvent) {
-    swallowClick = false;
-    if (store.mobile || e.pointerType !== 'mouse' || e.button !== 0 || !scroller) return;
-    const r = scroller.getBoundingClientRect();
-    if (e.clientX >= r.left + scroller.clientWidth) return; // the scrollbar
-    // No text selection while shift-clicking or dragging; leave any text field so the
-    // arrow keys drive the grid again.
-    e.preventDefault();
-    const ae = document.activeElement as HTMLElement | null;
-    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)) ae.blur();
+    ranges.viewDown(e);
+    if (store.mobile || !ranges.mousePress(e)) return;
     // An album in its own order: a photo pressed (without Shift or Ctrl) can be dragged
     // into place; the gaps still start a selection band.
     const tileEl = (e.target as HTMLElement).closest<HTMLElement>('.tile');
@@ -710,101 +507,7 @@
       startArrange(e, Number(tileEl.dataset.id));
       return;
     }
-    const p = toLayout(e.clientX, e.clientY);
-    const mode = e.ctrlKey || e.metaKey ? 'toggle' : e.shiftKey ? 'add' : 'replace';
-    drag = { x0: p.x, y0: p.y, cx: e.clientX, cy: e.clientY, sx: e.clientX, sy: e.clientY, mode, base: new Set(), active: false, raf: 0, last: [] };
-    window.addEventListener('pointermove', onDragMove);
-    window.addEventListener('pointerup', onDragUp);
-    window.addEventListener('pointercancel', onDragUp);
-    window.addEventListener('blur', cancelDrag);
-  }
-
-  function onDragMove(e: PointerEvent) {
-    if (!drag) return;
-    drag.cx = e.clientX;
-    drag.cy = e.clientY;
-    if (!drag.active) {
-      if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 5) return;
-      drag.active = true;
-      drag.base = drag.mode === 'replace' ? new Set() : store.marqueeBase();
-      document.body.classList.add('no-select');
-    }
-    updateBand();
-    autoScroll();
-  }
-
-  function updateBand() {
-    if (!drag || !drag.active || !scroller) return;
-    const p = toLayout(drag.cx, drag.cy);
-    const maxX = Math.max(0, width - pad * 2);
-    const x1 = Math.max(-pad, Math.min(maxX + pad, p.x));
-    const y1 = Math.max(-pad, Math.min(layout.height + pad, p.y));
-    band = { x: Math.min(drag.x0, x1), y: Math.min(drag.y0, y1), w: Math.abs(x1 - drag.x0), h: Math.abs(y1 - drag.y0) };
-    const hits = hitTest(drag.x0, drag.y0, x1, y1);
-    const prev = drag.last;
-    const same = hits.length === prev.length && hits.every((h, j) => h === prev[j]);
-    if (!same) {
-      drag.last = hits;
-      store.marquee(hits, drag.mode, drag.base);
-    }
-  }
-
-  function autoScroll() {
-    if (!drag || !scroller || drag.raf) return;
-    const tick = () => {
-      if (!drag || !scroller) return;
-      drag.raf = 0;
-      const r = scroller.getBoundingClientRect();
-      let v = 0;
-      if (drag.cy < r.top + EDGE) v = -Math.min(EDGE, r.top + EDGE - drag.cy);
-      else if (drag.cy > r.bottom - EDGE) v = Math.min(EDGE, drag.cy - (r.bottom - EDGE));
-      if (!v) return;
-      const before = scroller.scrollTop;
-      scroller.scrollTop += v * 0.6;
-      if (scroller.scrollTop !== before) {
-        scrollTop = scroller.scrollTop;
-        updateBand();
-        drag.raf = requestAnimationFrame(tick);
-      }
-    };
-    drag.raf = requestAnimationFrame(tick);
-  }
-
-  function endDrag() {
-    window.removeEventListener('pointermove', onDragMove);
-    window.removeEventListener('pointerup', onDragUp);
-    window.removeEventListener('pointercancel', onDragUp);
-    window.removeEventListener('blur', cancelDrag);
-    document.body.classList.remove('no-select');
-    if (drag?.raf) cancelAnimationFrame(drag.raf);
-    band = null;
-  }
-
-  function onDragUp() {
-    const d = drag;
-    endDrag();
-    drag = null;
-    if (!d?.active) return;
-    // The click that follows the drag must not reselect the photo under the pointer.
-    swallowClick = true;
-    const hits = d.last;
-    // The cursor goes to the photo nearest where the band ended (it is on screen).
-    const end = toLayout(d.cx, d.cy);
-    const at = hits.length ? (end.y >= d.y0 ? hits[hits.length - 1] : hits[0]) : null;
-    store.marqueeEnd(at != null && store.selected.has(store.list.id[at]) ? at : null);
-  }
-
-  function cancelDrag() {
-    endDrag();
-    drag = null;
-  }
-
-  function onGridClickCapture(e: MouseEvent) {
-    if (swallowClick) {
-      swallowClick = false;
-      e.stopPropagation();
-      e.preventDefault();
-    }
+    ranges.startBand(e);
   }
 
   /** A click on the gaps between photos clears the selection. */
@@ -836,11 +539,10 @@
     scrollTop = scroller?.scrollTop ?? 0;
     noteAnchor();
     onScrollSpeed(scrollTop);
-    updateBand();
-    updatePress();
+    ranges.refresh();
   }}
   onpointerdown={onGridDown}
-  onclickcapture={onGridClickCapture}
+  onclickcapture={ranges.clickCapture}
   onclick={onGridClick}
   tabindex="-1"
   role="grid"
@@ -890,7 +592,7 @@
         style:height={`${t.h}px`}
         onclick={(e) => onClick(i, e)}
         ondblclick={() => !store.mobile && (sk !== 0 && !unfolded ? cull.review(i) : store.openLoupe(i))}
-        onpointerdown={(e) => onDown(i, e)}
+        onpointerdown={(e) => ranges.tileDown(i, e)}
         oncontextmenu={(e) => store.mobile && e.preventDefault()}
         role="gridcell"
         tabindex="-1"
@@ -942,7 +644,8 @@
     {#if marker}
       <div class="drop-marker" style:transform={`translate(${pad + marker.x - 1.5}px, ${pad + marker.y}px)`} style:height={`${marker.h}px`}></div>
     {/if}
-    {#if band}
+    {#if ranges.band}
+      {@const band = ranges.band}
       <div class="band" style:left={`${pad + band.x}px`} style:top={`${pad + band.y}px`} style:width={`${band.w}px`} style:height={`${band.h}px`}></div>
     {/if}
   </div>
