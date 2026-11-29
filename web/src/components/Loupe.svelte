@@ -625,18 +625,33 @@
     if (store.panels.faces) untrack(() => requestDraw());
   });
 
-  // New photo: back to fit (before it loads, so it loads at the fitted size).
+  // New photo: zoomed in, it keeps the zoom (same image px per device px, so 100% stays
+  // 100% for focus checks) and the same spot, as a fraction of the image; a zoom that would
+  // not be past the new photo's fit goes to fit. Set before it loads, so it loads at the
+  // size it is shown at.
   let lastId = -1;
+  let lastDispW = 0;
+  let lastDispH = 0;
   $effect(() => {
+    const w = dispW;
+    const h = dispH;
     if (id !== lastId) {
+      const prevW = lastDispW;
+      const prevH = lastDispH;
       lastId = id;
       untrack(() => {
-        fit = true;
+        if (!fit && prevW > 0 && prevH > 0 && scale > fitScale * 1.0001) {
+          cx = (cx / prevW) * w;
+          cy = (cy / prevH) * h;
+          clampCenter();
+        } else fit = true;
         rawInfo = null;
         loadError = '';
         navStart();
       });
     }
+    lastDispW = w;
+    lastDispH = h;
   });
 
   // Reload when the photo, the source or any server-side render parameter changes, and
