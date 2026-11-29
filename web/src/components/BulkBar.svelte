@@ -4,6 +4,7 @@
   import { albums } from '../lib/albums.svelte';
   import Icon from './Icon.svelte';
   import Popover from './Popover.svelte';
+  import OpenInItems from './OpenInItems.svelte';
 
   const n = $derived(store.selected.size);
   const anyRejected = $derived([...store.selected].some((id) => store.folders.get(store.list.f[store.index.get(id) ?? -1])?.isReject));
@@ -26,7 +27,7 @@
     {#if albums.currentId != null}
       <button class="btn sm" onclick={() => albums.remove()} title={'Take out of this album (the files stay)' + store.keyHint('albumRemove')}><Icon name="album-minus" />{store.mobile ? '' : 'Take out'}</button>
     {/if}
-    <Popover align="right" width="14rem" up>
+    <Popover align="right" width="17rem" up>
       {#snippet trigger(toggle, open)}
         <button class="btn sm icon" class:on={open} onclick={toggle} title="More" aria-label="More actions"><Icon name="more" /></button>
       {/snippet}
@@ -41,6 +42,7 @@
         {#if albums.currentId != null && n === 1}
           <button class="menu-item" onclick={() => { close(); albums.setCover([...store.selected][0]); }}><Icon name="image" />Make it the album cover</button>
         {/if}
+        <OpenInItems {close} sep />
       {/snippet}
     </Popover>
     <button class="btn sm {anyRejected ? '' : 'danger'}" onclick={() => (anyRejected ? store.restore() : store.reject())}>

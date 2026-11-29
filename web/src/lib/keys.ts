@@ -16,7 +16,7 @@ export type Action =
   | 'selectFirst' | 'selectLast' | 'selectPageDown' | 'selectPageUp' | 'selectAll' | 'selectNone' | 'selectInvert'
   | 'rotateCcw' | 'rotateCw' | 'rotate180'
   | 'histogram' | 'info' | 'filmstrip' | 'folders' | 'hidePanels' | 'help' | 'search' | 'undo' | 'map' | 'faces' | 'people'
-  | 'cull' | 'stack' | 'closeups' | 'keepBest' | 'review';
+  | 'cull' | 'stack' | 'closeups' | 'keepBest' | 'review' | 'editIn' | 'revealFile';
 
 type Bindings = Partial<Record<Action, string[]>>;
 export type KeyOverrides = Partial<Record<Action, string[]>>;
@@ -125,6 +125,9 @@ const FRV: Bindings = {
   closeups: ['V'],
   keepBest: ['Shift+K', 'Ctrl+Shift+K'],
   review: ['R'],
+  // Lightroom's "Edit in Photoshop"; Show in Finder has no default key (Lightroom's ⌘R
+  // reloads the page in a browser).
+  editIn: ['Ctrl+E'],
 };
 
 const LR: Bindings = {
@@ -164,6 +167,7 @@ export const ACTION_LABELS: [string, [Action, string][]][] = [
     ['editTitle', 'Edit title & caption'], ['keywords', 'Add keywords'], ['location', 'Set location on map'],
     ['albumAdd', 'Add to the target album (the last one used)'], ['albumPick', 'Add to an album…'], ['albumRemove', 'Take out of the album shown'],
     ['rotateCcw', 'Rotate left'], ['rotateCw', 'Rotate right'], ['rotate180', 'Rotate 180°'], ['undo', 'Undo last change'],
+    ['editIn', 'Open in your editor (Mac, Settings → Open in)'], ['revealFile', 'Show in Finder (Mac)'],
     ['cull', 'Culling on / off (stacks, possible rejects)'], ['stack', 'Unfold / fold the series'], ['keepBest', 'Keep the best of the series, reject the others'], ['review', 'Review the series frame by frame (←/→ frames, ↑/↓ series, Esc back)'],
   ]],
   ['Selection & search', [

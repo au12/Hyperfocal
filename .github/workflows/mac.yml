@@ -1,0 +1,78 @@
+name: Mac opener
+
+# Hyperfocal Opener (mac/): the small Mac app behind Settings → Open in. Tests it, builds
+# it (universal), checks the build against a scratch library, and on main publishes
+# HyperfocalOpener.zip to the rolling `opener-latest` pre-release that mac/get.sh
+# installs from. A pre-release, so it never shows as Hyperfocal's latest release.
+
+on:
+  push:
+    branches: [main]
+    paths: [mac/**, assets/icon-512.png, .github/workflows/mac.yml]
+  pull_request:
+    paths: [mac/**, assets/icon-512.png, .github/workflows/mac.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write # the opener-latest pre-release
+
+concurrency:
+  group: mac-opener-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VERSION: 1.0.${{ github.run_number }}
+  BUILD: ${{ github.run_number }}
+
+jobs:
+  build:
+    name: Test, build and publish
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unit tests
+        run: mac/test.sh
+
+      - name: Build
+        run: |
+          mac/build.sh
+          app="mac/build/Hyperfocal Opener.app"
+          lipo "$app/Contents/MacOS/HyperfocalOpener" -verify_arch arm64 x86_64
+          codesign --verify --strict "$app"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$app/Contents/Info.plist" | grep -qx hyperfocal
+          test "$("$app/Contents/MacOS/HyperfocalOpener" --version)" = "$VERSION"
+
+      - name: Check against a scratch library
+        run: mac/check.sh
+
+      - name: Package
+        run: |
+          mkdir -p dist/HyperfocalOpener
+          ditto "mac/build/Hyperfocal Opener.app" "dist/HyperfocalOpener/Hyperfocal Opener.app"
+          cp mac/install.sh mac/uninstall.sh dist/HyperfocalOpener/
+          (cd dist && ditto -c -k --keepParent HyperfocalOpener HyperfocalOpener.zip)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HyperfocalOpener
+          path: dist/HyperfocalOpener.zip
+
+      - name: Publish the opener-latest pre-release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete opener-latest --yes --cleanup-tag 2> /dev/null || true
+          gh release create opener-latest dist/HyperfocalOpener.zip \
+            --prerelease --latest=false --target "$GITHUB_SHA" \
+            --title "Hyperfocal Opener for Mac (latest build)" \
+            --notes "Hyperfocal Opener $VERSION, built from ${GITHUB_SHA::7}: the Mac app behind Settings → Open in.
+
+          Install or update, in Terminal:
+
+          \`\`\`
+          curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/mac/get.sh | bash
+          \`\`\`
+
+          See [mac/README.md](https://github.com/${GITHUB_REPOSITORY}/tree/main/mac#readme)."

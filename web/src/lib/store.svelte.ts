@@ -290,6 +290,10 @@ export interface Settings {
   offlineCache: boolean;
   /** The side panels' arrangement: what is where, and what is hidden (lib/arrange). */
   arrange?: Partial<Record<ArrangeGroup, Arrangement>>;
+  /** Open in (lib/openin): where this computer mounts the library ('' = not set) and the
+   * Mac apps to open photos in, the default first (app names, or bundle identifiers). */
+  localRoot: string;
+  editors: string[];
 }
 
 /** Screen sharpening radius of levels 1 and 2, in device pixels. Radii and the default
@@ -317,6 +321,8 @@ const DEFAULT_SETTINGS: Settings = {
   rawDetail: 'auto',
   keyOverrides: {},
   offlineCache: true,
+  localRoot: '',
+  editors: ['DxO PhotoLab'],
 };
 
 /** Saved settings still holding the previous, uncalibrated sharpening defaults get the new ones. */

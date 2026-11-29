@@ -14,6 +14,7 @@
   import * as arrange from '../lib/arrange.svelte';
   import { DEFAULT_ORDER, INFO_NAMES } from '../lib/arrange.svelte';
   import { albums } from '../lib/albums.svelte';
+  import { openIn } from '../lib/openin.svelte';
   import CullInfo from './CullInfo.svelte';
   import { cull } from '../lib/cull.svelte';
 
@@ -308,6 +309,15 @@
         {#if d.orientation !== 1}<dt>Orientation</dt><dd>EXIF {d.orientation}</dd>{/if}
       </dl>
       {#if d.error}<div class="warn small">Metadata: {d.error}</div>{/if}
+      {#if openIn.canCopy()}
+        <div class="open-row">
+          {#if openIn.ready() && openIn.editor()}
+            <button class="btn sm" onclick={() => openIn.open(undefined, [d.id])} title={`Open the original in ${openIn.editor()}` + store.keyHint('editIn')}><Icon name="external-link" /><span class="ellipsis">{openIn.editor()}</span></button>
+            <button class="btn sm" onclick={() => openIn.reveal([d.id])} title={'Show in Finder' + store.keyHint('revealFile')}><Icon name="folder-open" />Finder</button>
+          {/if}
+          <button class="btn sm" onclick={() => openIn.copy([d.id])} title="Copy the path on this computer"><Icon name="copy" />Path</button>
+        </div>
+      {/if}
     </section>
   {:else if id === 'credits'}
     <section class="fields">
@@ -318,6 +328,16 @@
 {/snippet}
 
 <style>
+  .open-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+    margin-top: 0.625rem;
+  }
+  .open-row .btn {
+    min-width: 0;
+    max-width: 100%;
+  }
   .panel {
     padding: 0.875rem 1rem 2rem;
     display: flex;

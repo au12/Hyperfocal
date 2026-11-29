@@ -32,6 +32,7 @@
   import ContextMenu from './components/ContextMenu.svelte';
   import DebugBadge from './components/DebugBadge.svelte';
   import { albums } from './lib/albums.svelte';
+  import { openIn } from './lib/openin.svelte';
   import { cull } from './lib/cull.svelte';
 
   let drawer = $state(false);
@@ -270,6 +271,8 @@
       case 'editTitle': store.panels.info = true; uiCtl.editTitle(); break;
       case 'keywords': store.panels.info = true; uiCtl.addKeyword(); break;
       case 'location': store.openLocation(); break;
+      case 'editIn': openIn.open(); break;
+      case 'revealFile': openIn.reveal(); break;
       case 'albumAdd': albums.addToTarget(); break;
       case 'albumPick': albums.pick(); break;
       case 'albumRemove':

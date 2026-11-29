@@ -399,11 +399,13 @@ mod tests {
     #[test]
     fn raw_jpeg_pair() {
         let l = listing(
-            &["IMG_1.CR3", "IMG_1.JPG", "IMG_1.xmp", "IMG_1.CR3.pp3", "IMG_1.JPG.xmp", "IMG_10.CR3", "IMG_1.WAV", "other.txt"],
+            &["IMG_1.CR3", "IMG_1.JPG", "IMG_1.xmp", "IMG_1.CR3.pp3", "IMG_1.CR3.dop", "IMG_1.JPG.xmp", "IMG_10.CR3", "IMG_1.WAV", "other.txt"],
             &[],
         );
         let p = Plan::new(&l);
         assert_eq!(p.role("IMG_1.CR3"), Some(Role::Owner));
+        // DxO PhotoLab's sidecar (Open in edits the original on the share) is not a photo.
+        assert_eq!(p.role("IMG_1.CR3.dop"), None);
         assert_eq!(p.role("IMG_1.JPG"), paired("IMG_1.CR3"));
         assert_eq!(p.role("IMG_10.CR3"), Some(Role::Owner));
         assert_eq!(p.role("IMG_1.xmp"), None);
@@ -415,7 +417,7 @@ mod tests {
         assert_eq!(p.write_sidecar("IMG_10.CR3").unwrap(), "IMG_10.xmp");
         assert_eq!(
             p.move_set("IMG_1.CR3").unwrap(),
-            vec!["IMG_1.CR3", "IMG_1.CR3.pp3", "IMG_1.JPG", "IMG_1.JPG.xmp", "IMG_1.WAV", "IMG_1.xmp"]
+            vec!["IMG_1.CR3", "IMG_1.CR3.dop", "IMG_1.CR3.pp3", "IMG_1.JPG", "IMG_1.JPG.xmp", "IMG_1.WAV", "IMG_1.xmp"]
         );
         assert_eq!(p.move_set("IMG_10.CR3").unwrap(), vec!["IMG_10.CR3"]);
         // The JPEG half is never edited or moved on its own.

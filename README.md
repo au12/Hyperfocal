@@ -18,6 +18,7 @@ Hyperfocal indexes a plain `Year/Event` folder library of RAW files (CR2, CR3, D
 - [Features](#features)
 - [People & pets](#people--pets)
 - [Send to Immich](#send-to-immich)
+- [Open in your editor (Mac)](#open-in-your-editor-mac)
 - [Safety](#safety)
 - [Screenshots](#screenshots)
 - [Install on Unraid](#install-on-unraid)
@@ -257,6 +258,18 @@ Only photos found nowhere are uploaded. A RAW file goes as a full-size JPEG (cho
 
 Sending runs in the background, with progress in the header and a summary at the end that opens the album in Immich. Nothing in the library changes, and nothing in Immich is changed or deleted besides the album being added to.
 
+## Open in your editor (Mac)
+
+Opens a photo's original in DxO PhotoLab, Photoshop, Capture One or any other Mac app, or shows it in Finder, straight from the share as your Mac mounts it. Nothing is downloaded or copied, so the editor works on the original and its sidecars (DxO's `.dop`, for example) land next to it. Hyperfocal already moves a photo's `IMG_1234.CR3.dop` along with it on a reject or restore.
+
+1. Install **Hyperfocal Opener**, a small Mac app, once on each Mac: `curl -fsSL https://raw.githubusercontent.com/au12/Hyperfocal/main/mac/get.sh | bash`. A web page can't start an app; the opener handles Hyperfocal's `hyperfocal://` links.
+2. In **Settings → Open in**, set *Library folder on this computer* (for example `/Volumes/Photo/Library`; kept per browser) and the editors. `DxO PhotoLab` opens the newest version installed. Use **Test** to check the folder.
+3. Press **⌘E**, or use the open button in the single view, the selection's ⋯ menu, or the info panel's File section. The ▾ next to the button has the other editors, *Show in Finder* and *Copy path*.
+
+The first time, the browser asks to open the opener (Chrome: tick *Always allow*), and the opener asks you to allow the folder and each editor. It only opens image files inside folders you allowed, never follows a symlink out of them, and changes nothing. *Copy path* works on any computer without the opener. More in [mac/README.md](mac/README.md).
+
+If the editor writes XMP (DxO PhotoLab's metadata sync, for example), it shares `IMG_1234.xmp` with Hyperfocal and Excire: check that it keeps Hyperfocal's fields (picks, faces, people) before turning that on.
+
 ## Safety
 
 Hyperfocal was written for an archive that must not be damaged. These rules are enforced in code:
@@ -463,6 +476,7 @@ The FastRawViewer preset is the default. Press `?` or `F1` in the app for the fu
 | Keep the best of the series, reject the others | `Shift+K`, `Ctrl+Shift+K` | `Shift+K`, `Ctrl+Shift+K` |
 | Review the series frame by frame (`←`/`→` frames, `↑`/`↓` series, `Esc` back) | `R` | `R` |
 | Add to the last album / to an album… / take out of the album | `B` / `Shift+B` / `Alt+B` | same |
+| Open in your editor (Mac, [Settings → Open in](#open-in-your-editor-mac)) | `Ctrl+E` (`⌘E`) | same |
 | Search | `/` | `/` |
 
 Full screen works like a desktop app: `Esc` keeps its usual meaning and does not leave it. Chromium browsers (Chrome, Edge, Brave, Arc) allow this over HTTPS or on localhost; holding `Esc` for two seconds still leaves, which the browser does not let pages change. Firefox always leaves on `Esc` unless `browser.fullscreen.exit_on_escape` is set to `false` in about:config. Safari always leaves.

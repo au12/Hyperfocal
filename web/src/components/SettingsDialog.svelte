@@ -1,11 +1,12 @@
 <script lang="ts" module>
-  export type SettingsSection = 'general' | 'culling' | 'viewer' | 'offline' | 'advanced' | 'library' | 'debug';
+  export type SettingsSection = 'general' | 'culling' | 'viewer' | 'openin' | 'offline' | 'advanced' | 'library' | 'debug';
   /** The section shown, kept while the dialog is closed (or set to open on one). */
   export const settingsNav = $state({ section: 'general' as SettingsSection });
 </script>
 
 <script lang="ts">
   import AdvancedSettings from './AdvancedSettings.svelte';
+  import OpenInSettings from './OpenInSettings.svelte';
   import DebugPanel from './DebugPanel.svelte';
   import { store, applyTheme } from '../lib/store.svelte';
   import { api } from '../lib/api';
@@ -60,6 +61,8 @@
     { id: 'general', label: 'General', icon: 'sliders' },
     { id: 'culling', label: 'Culling', icon: 'layers' },
     { id: 'viewer', label: 'Viewer', icon: 'eye' },
+    // Opening originals in a Mac editor: nothing to set on a phone.
+    ...(store.mobile ? [] : [{ id: 'openin' as SettingsSection, label: 'Open in', icon: 'external-link' }]),
     { id: 'offline', label: 'Offline', icon: 'download' },
     { id: 'advanced', label: 'Advanced', icon: 'gauge' },
     { id: 'library', label: 'Library', icon: 'info' },
@@ -190,6 +193,8 @@
       </div>
       <p class="note dim">Zoomed in to 75% or more, the RAW view shows the full sensor resolution, demosaiced (RCD) tile by tile: on this device's graphics chip (more data over the network, instant tone changes) or on the server (smaller JPEG tiles). Auto uses the graphics chip on computers and the server on phones and tablets.</p>
       <p class="note dim">Per channel, as in FastRawViewer. Overexposed: cyan = red clipped, magenta = green, yellow = blue, black = all channels. Underexposed: red, green or blue for that channel, mixed when several are (magenta = red and blue), white = all. In RAW view both are measured on the raw data, before white balance: clipped within 0.05 EV of the sensor's saturation, underexposed 7.7 EV below it. Sharpening levels 1 and 2 use a 1 and 2 pixel radius.</p>
+      {:else if sec === 'openin'}
+      <OpenInSettings />
       {:else if sec === 'offline'}
       <h3>Offline</h3>
       {#if offlineSupported}

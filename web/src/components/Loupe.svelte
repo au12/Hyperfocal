@@ -19,6 +19,9 @@
   import { flip } from 'svelte/animate';
   import { flyImage, segmented, bump, reduced, type Rect } from '../lib/motion';
   import { albums } from '../lib/albums.svelte';
+  import { openIn } from '../lib/openin.svelte';
+  import Popover from './Popover.svelte';
+  import OpenInItems from './OpenInItems.svelte';
   import { tel } from '../lib/telemetry';
 
   let stage: HTMLDivElement | undefined = $state();
@@ -1003,6 +1006,19 @@
         {#if store.status?.immich}
           <button class="btn sm icon" onclick={() => store.openImmich(undefined, albums.current?.name)} title="Send to Immich"><Icon name="send" /></button>
         {/if}
+        {#if openIn.canCopy()}
+          <div class="openin">
+            {#if openIn.ready() && openIn.editor()}
+              <button class="btn sm icon" onclick={() => openIn.open()} title={`Open in ${openIn.editor()}` + store.keyHint('editIn')}><Icon name="external-link" /></button>
+            {/if}
+            <Popover align="right" width="17rem">
+              {#snippet trigger(toggle, open)}
+                <button class="btn sm icon" class:narrow={openIn.ready() && !!openIn.editor()} class:on={open} onclick={toggle} title="Open in, Show in Finder, Copy path" aria-label="Open in…"><Icon name={openIn.ready() && openIn.editor() ? 'chevron-down' : 'external-link'} /></button>
+              {/snippet}
+              {#snippet children(close)}<OpenInItems {close} />{/snippet}
+            </Popover>
+          </div>
+        {/if}
         <button class="btn sm icon" onclick={() => albums.pick()} title={'Add to an album' + store.keyHint('albumPick') + (albums.byId(albums.target) ? ` · ${store.keyHint('albumAdd').trim()} adds to “${albums.byId(albums.target)?.name}”` : '')}><Icon name="album-plus" /></button>
         {#if people.enabled}
           <button class="btn sm icon" class:on={store.panels.faces} onclick={() => { store.panels.faces = !store.panels.faces; store.persist(); requestDraw(); }} title={'Faces and pets' + store.keyHint('faces')}><Icon name="scan-face" /></button>
@@ -1298,6 +1314,20 @@
   }
   /* Tool buttons stay quiet until they are switched on. */
   .tools .btn.sm,
+  .openin {
+    display: flex;
+    align-items: center;
+  }
+  .openin .btn.narrow {
+    width: 1.125rem;
+    min-width: 0;
+    padding: 0;
+    margin-left: -0.25rem;
+  }
+  .openin .btn.narrow :global(svg) {
+    width: 0.75rem;
+    height: 0.75rem;
+  }
   .right .btn.sm:not(.danger) {
     background: transparent;
     border-color: transparent;
