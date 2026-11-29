@@ -199,8 +199,10 @@
       case 'last': store.goTo(store.list.id.length - 1); break;
       case 'pageDown': inLoupe ? store.go(10) : gridCtl.page(1); break;
       case 'pageUp': inLoupe ? store.go(-10) : gridCtl.page(-1); break;
-      case 'up': if (inLoupe) return false; gridCtl.vertical(-1); break;
-      case 'down': if (inLoupe) return false; gridCtl.vertical(1); break;
+      // Single view: ↑/↓ step the exposure by ⅓ EV (reviewing a series, they move between
+      // series above; in compare, they step the active pane).
+      case 'up': inLoupe ? store.bumpEv(EV_STEP) : gridCtl.vertical(-1); break;
+      case 'down': inLoupe ? store.bumpEv(-EV_STEP) : gridCtl.vertical(1); break;
       case 'open':
         if (inLoupe) break;
         // Enter on a folded series reviews it.

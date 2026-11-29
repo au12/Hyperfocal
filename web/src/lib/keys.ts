@@ -143,7 +143,7 @@ export const ACTION_LABELS: [string, [Action, string][]][] = [
   ['Navigation', [
     ['next', 'Next photo'], ['prev', 'Previous photo'], ['first', 'First photo'], ['last', 'Last photo'],
     ['next2', 'Jump +2'], ['prev2', 'Jump −2'], ['next3', 'Jump +3'], ['prev3', 'Jump −3'],
-    ['pageDown', 'Page down (single view: +10)'], ['pageUp', 'Page up (single view: −10)'], ['up', 'Row up (compare: previous photo in the pane)'], ['down', 'Row down (compare: next photo in the pane)'],
+    ['pageDown', 'Page down (single view: +10)'], ['pageUp', 'Page up (single view: −10)'], ['up', 'Row up (single view: exposure +⅓ EV; compare: previous photo in the pane; series review: previous series)'], ['down', 'Row down (single view: exposure −⅓ EV; compare: next photo in the pane; series review: next series)'],
     ['toggleGrid', 'Grid / single view'], ['compare', 'Compare the selected photos (2–4)'], ['open', 'Open photo'],
     ['escape', 'Back · twice quickly in the library: leave full screen'], ['fullscreen', 'Full screen'],
   ]],

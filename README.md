@@ -445,7 +445,7 @@ The FastRawViewer preset is the default. Press `?` or `F1` in the app for the fu
 | Overexposure / underexposure | `O` / `U` | `O` / `Shift+U` |
 | Shadow boost / highlight inspection / linear | `Shift+S` / `Shift+H` / `L` | same |
 | Invert colours | `Shift+I` | same |
-| Exposure ±⅓ EV, ±1 EV, on/off, reset (or double-click the EV readout) | `Alt+=` `Alt+-`, `Ctrl+Alt+=` `Ctrl+Alt+-`, `A`, `Shift+A` | same |
+| Exposure ±⅓ EV, ±1 EV, on/off, reset (or double-click the EV readout) | `↑` `↓` (single view) or `Alt+=` `Alt+-`, `Ctrl+Alt+=` `Ctrl+Alt+-`, `A`, `Shift+A` | same |
 | Histogram / info panel | `H` / `I` | same |
 | Sidebar / hide all panels | `F7` / `Tab` | same |
 | Rating | `0`–`5` | `0`–`5` |
