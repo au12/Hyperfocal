@@ -565,11 +565,19 @@ async fn large_library() {
         if round == 0 {
             assert!(tree["folders"].as_array().unwrap().len() > 1000);
         }
-        let all = b.get("photos: whole library (100k)", &format!("/api/photos?folder={root}&rec=1"), ms(800)).await;
+        // The whole library comes in one list (up to 1,000,000 since v0.2.1), without the
+        // rejected photos unless asked (rej=1 everything, rej=2 the rejected only).
+        let all = b.get("photos: whole library", &format!("/api/photos?folder={root}&rec=1"), ms(2500)).await;
+        let with_rejects = b.get("photos: whole library with rejects", &format!("/api/photos?folder={root}&rec=1&rej=1"), ms(2500)).await;
+        let capped = b.get("photos: whole library, limit 250k", &format!("/api/photos?folder={root}&rec=1&limit=250000"), ms(2000)).await;
         if round == 0 {
-            assert_eq!(all["id"].as_array().unwrap().len(), 100_000.min(n));
+            let rejected = b.get("photos: rejected only", &format!("/api/photos?folder={root}&rec=1&rej=2"), ms(200)).await;
+            let (all, rejected) = (all["id"].as_array().unwrap().len(), rejected["id"].as_array().unwrap().len());
+            assert!(rejected > 0, "the generated library has rejects");
+            assert_eq!(all + rejected, n, "the whole library: every photo outside the reject folders");
+            assert_eq!(with_rejects["id"].as_array().unwrap().len(), n);
+            assert_eq!(capped["id"].as_array().unwrap().len(), 250_000.min(all));
         }
-        b.get("photos: whole library, all", &format!("/api/photos?folder={root}&rec=1&limit=250000"), ms(2000)).await;
         b.get("photos: year", &format!("/api/photos?folder={year}&rec=1"), ms(300)).await;
         b.get("photos: event folder", &format!("/api/photos?folder={event}"), ms(50)).await;
         b.get("photos: biggest event", &format!("/api/photos?folder={big}"), ms(150)).await;
