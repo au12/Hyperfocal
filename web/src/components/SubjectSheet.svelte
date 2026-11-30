@@ -4,6 +4,7 @@
   import { api, urls, type Detection, type Subject } from '../lib/api';
   import { notWord, people, subjectLabel } from '../lib/people.svelte';
   import { store } from '../lib/store.svelte';
+  import { actionFor } from '../lib/keys';
   import { rise, segmented } from '../lib/motion';
   import { hitTest, indexAt, rowsOfChildren, type LRow } from '../lib/layout';
   import { RangeSelect, type MarqueeMode } from '../lib/rangeSelect.svelte';
@@ -190,11 +191,29 @@
   onMount(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
       const handled = () => {
         e.preventDefault();
         e.stopPropagation();
       };
+      // Select all / none (Ctrl/Cmd+A, Ctrl/Cmd+D unless rebound): the faces here. In a
+      // name field with text, select all is the text's; select none always works (the
+      // browser would bookmark the page).
+      const act = actionFor(e, store.settings.keymap, store.keyOverrides());
+      const field = t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement ? t : null;
+      // In a field only with Ctrl/Cmd (a key rebound to a plain letter types it there).
+      const fieldOk = !field || e.ctrlKey || e.metaKey;
+      if (act === 'selectNone' && !menu && fieldOk) {
+        sel.clear();
+        handled();
+        return;
+      }
+      if (act === 'selectAll' && !menu && fieldOk && !(field && field.value)) {
+        if (field) field.blur();
+        selectAll();
+        handled();
+        return;
+      }
+      if (field || t?.isContentEditable) return;
       if (e.key === 'Escape') {
         if (menu) menu = null;
         else if (moving) moving = false;
@@ -206,10 +225,7 @@
       // A menu of its own (a popover) has the keys.
       if (menu || moving || e.altKey) return;
       const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.key.toLowerCase() === 'a') {
-        selectAll();
-        handled();
-      } else if (mod || !sel.size) {
+      if (mod || !sel.size) {
         return;
       } else if (e.key === 'Delete' || e.key === 'Backspace' || e.key.toLowerCase() === 'x') {
         // Not this person: the key the ✕ on a face stands for.
@@ -624,7 +640,7 @@
               {/snippet}
             </Popover>
           {/if}
-          <button class="btn sm ghost icon" onclick={() => sel.clear()} title="Clear the selection (Esc)" aria-label="Clear the selection"><Icon name="x" /></button>
+          <button class="btn sm ghost icon" onclick={() => sel.clear()} title={'Clear the selection' + store.keyHint('selectNone')} aria-label="Clear the selection"><Icon name="x" /></button>
         {/if}
       </div>
     {/if}

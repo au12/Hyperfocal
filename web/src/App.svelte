@@ -140,6 +140,10 @@
         case 'help': store.dialog = 'help'; return true;
         case 'folders': togglePanel('sidebar'); return true;
         case 'undo': store.undo(); return true;
+        // No photos to select here (a person's sheet has its own): the photo selection
+        // can still be cleared, and the browser neither selects the page nor bookmarks it.
+        case 'selectNone': store.clearSelection(); return true;
+        case 'selectAll': case 'selectInvert': return true;
         default: return false;
       }
     }
@@ -159,6 +163,8 @@
         case 'folders': togglePanel('sidebar'); return true;
         case 'hidePanels': store.panels.hidden = !store.panels.hidden; return true;
         case 'fullscreen': toggleFullscreen(); return true;
+        case 'selectNone': store.clearSelection(); return true;
+        case 'selectAll': case 'selectInvert': return true;
         default: return false;
       }
     }
@@ -179,6 +185,18 @@
           else cull.leave();
           return true;
         case 'selectDown': case 'selectUp': return true;
+        // All of this series' frames (not the whole library), or the others of it.
+        case 'selectAll': case 'selectInvert': {
+          const r = cull.range();
+          if (r) {
+            for (let i = r[0]; i < r[1]; i++) {
+              const id = store.list.id[i];
+              if (a === 'selectAll' || !store.selected.has(id)) store.selected.add(id);
+              else store.selected.delete(id);
+            }
+          }
+          return true;
+        }
         case 'map': case 'people': case 'search':
           cull.leave();
           break;
@@ -337,11 +355,19 @@
     const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
     // Only Esc presses on the library page itself count towards the quick double press.
     if (e.key === 'Escape' && (typing || store.dialog || albums.picking || store.needLogin || store.compare || store.loupe || store.view !== 'grid')) fullscreen.resetEsc();
+    const selAct = typing || store.dialog ? actionFor(e, store.settings.keymap, store.keyOverrides()) : null;
     if (typing) {
       if (e.key === 'Escape') (t as HTMLElement).blur();
+      // Select none works from a text field too (it has no meaning there, and the
+      // browser would bookmark the page); select all stays the field's.
+      if (selAct === 'selectNone' && (e.ctrlKey || e.metaKey)) {
+        store.clearSelection();
+        e.preventDefault();
+      }
       return;
     }
     if (store.dialog) {
+      if (selAct === 'selectNone') e.preventDefault();
       if (e.key === 'Escape') {
         store.dialog = null;
         e.preventDefault();
