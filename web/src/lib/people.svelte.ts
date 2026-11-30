@@ -3,7 +3,7 @@
 // The server does the matching and writes the names to the sidecars; this keeps
 // what is on screen in step (the event stream says when something changed).
 
-import { api, ApiError, type DetKind, type Detection, type PeopleStatus, type PhotoPeople, type Subject } from './api';
+import { api, ApiError, type DetKind, type Detection, type PeopleStatus, type PhotoPeople, type RejectUndo, type Subject } from './api';
 import { store } from './store.svelte';
 
 export type PeopleTab = 'person' | 'pet';
@@ -249,7 +249,24 @@ class People {
       return r;
     });
 
-  reject = (ids: number[]) => this.run('Not changed', () => api.rejectDetections(ids));
+  /** "Not this person (or pet)": `what` names it for the toast ("Not Ann", "Out of the group"). */
+  reject = (ids: number[], what?: string) =>
+    this.run('Not changed', async () => {
+      const r = await api.rejectDetections(ids);
+      if (r.rejected && what) {
+        const n = r.rejected;
+        store.toast(n === 1 ? what : `${what}: ${n.toLocaleString()} faces`, 'ok', { label: 'Undo', run: () => this.unreject(r.undo) });
+      }
+      return r;
+    });
+
+  /** Take back a reject (the toast's Undo). */
+  unreject = (items: RejectUndo[]) =>
+    this.run('Not taken back', async () => {
+      const r = await api.unreject(items);
+      if (r.restored < items.length) store.toast(r.restored ? `${r.restored.toLocaleString()} of ${items.length.toLocaleString()} taken back: the others have been decided since` : 'Not taken back: decided since', 'info');
+      return r;
+    });
 
   /** "Not a face" (not a dog or cat): the detector got these wrong. Out of everything,
    * and kept out when the photos are analysed again. */

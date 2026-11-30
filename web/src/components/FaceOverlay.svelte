@@ -108,7 +108,7 @@
             {:else if sug}
               <button class="pill sug" onclick={(e) => openMenu(d, e)} title="More" aria-haspopup="menu">{who?.name}?</button>
               <button class="round ok" onclick={() => people.confirm({ ids: [d.id] })} title={`Yes, ${who?.name}`} aria-label="Yes"><Icon name="check" size={12} stroke={2.4} /></button>
-              <button class="round no" onclick={() => people.reject([d.id])} title={`Not ${who?.name}`} aria-label="No"><Icon name="x" size={12} stroke={2.4} /></button>
+              <button class="round no" onclick={() => people.reject([d.id], `Not ${who?.name}`)} title={`Not ${who?.name}`} aria-label="No"><Icon name="x" size={12} stroke={2.4} /></button>
             {:else}
               <button class="pill add" onclick={() => (naming = d.id)} title={d.kind === 'face' ? 'Who is this?' : 'Name this pet'}>
                 <Icon name="plus" size={12} stroke={2.4} />{px < 40 ? '' : 'Name'}

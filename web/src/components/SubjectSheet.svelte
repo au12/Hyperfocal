@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { api, urls, type Detection, type Subject } from '../lib/api';
   import { notWord, people, subjectLabel } from '../lib/people.svelte';
@@ -41,57 +41,183 @@
   /** Someone else with suggestions waiting, once this one has none left. */
   const nextReview = $derived(named && subject?.review === 0 ? (people.named.find((x) => x.review > 0 && x.id !== id) ?? null) : null);
 
-  async function loadSubject() {
+  /** The next unnamed group, remembered while this one exists: when its last faces are
+   * taken out (the group goes away), the sheet goes on to that one instead of closing. */
+  let after: number | null = null;
+
+  /** Loads the subject. Answers whether the tab had to change (its list then starts over). */
+  async function loadSubject(): Promise<boolean> {
     try {
       const s = await api.subject(id);
       const first = subject?.id !== s.id;
       subject = s;
       if (first) tab = s.name ? (s.review > 0 ? 'auto' : 'confirmed') : 'all';
-      else if (tab === 'auto' && s.review === 0) tab = 'confirmed';
+      else if (tab === 'auto' && s.review === 0) {
+        tab = 'confirmed';
+        return true;
+      }
+      if (!s.name) after = sibling(1);
+      return first;
     } catch {
-      // Merged into another or removed.
-      people.open = null;
+      // Merged into another or removed: on to the next group, if there was one.
+      const n = after;
+      after = null;
+      people.open = n != null && n !== id && people.groups.some((g) => g.id === n) ? n : null;
+      return false;
     }
   }
 
-  async function loadDets(append = false) {
+  /** How many faces the list should hold: a page, one more per "more", fewer as faces
+   * leave. A reload after a change fetches this many again, so the pages you went
+   * through stay. */
+  let want = PAGE;
+  let reloading = false;
+
+  /**
+   * - `reset`: the first page (another subject or tab), from the top.
+   * - `reload`: the faces you have loaded, again, after a change; the list stays where
+   *   it was scrolled to (by the first face in view).
+   * - `more`: the next page, at the end.
+   */
+  async function loadDets(mode: 'reset' | 'reload' | 'more' = 'reset') {
+    if (mode === 'more') {
+      if (!more) return;
+      want = dets.length + PAGE;
+      // A reload on its way has the old count: start it again with the new one.
+      if (reloading) mode = 'reload';
+    }
+    if (mode === 'reset') want = PAGE;
     ctl?.abort();
     const c = new AbortController();
     ctl = c;
     loading = true;
+    reloading = mode === 'reload';
     try {
-      const page = await api.subjectDetections(id, { state: tab, limit: PAGE, offset: append ? dets.length : 0 }, c.signal);
+      const from = mode === 'more' ? dets.length : 0;
+      const page: Detection[] = [];
+      // The server answers at most 2,000 at a time.
+      while (from + page.length < want) {
+        const n = Math.min(2000, want - from - page.length);
+        const got = await api.subjectDetections(id, { state: tab, limit: n, offset: from + page.length }, c.signal);
+        page.push(...got);
+        if (got.length < n) break;
+      }
       if (c.signal.aborted) return;
-      dets = append ? [...dets, ...page] : page;
-      more = page.length === PAGE;
+      more = from + page.length >= want;
+      if (mode === 'more') {
+        const have = new Set(dets.map((d) => d.id));
+        dets = [...dets, ...page.filter((d) => !have.has(d.id))];
+      } else if (mode === 'reload') {
+        const a = anchorOf();
+        dets = page;
+        await tick();
+        if (a) restoreAnchor(a);
+      } else {
+        dets = page;
+        if (body) body.scrollTop = 0;
+      }
       for (const s of [...sel]) if (!dets.some((d) => d.id === s)) sel.delete(s);
     } catch {
       /* aborted */
     } finally {
-      if (ctl === c) loading = false;
+      if (ctl === c) {
+        loading = false;
+        reloading = false;
+        await tick();
+        nearEnd();
+      }
     }
   }
 
+  /** The first face in view and how far it is from the top, with the faces after it (in
+   * case it is gone after the reload). */
+  function anchorOf(): { ids: number[]; top: number } | null {
+    if (!body || !faces || body.scrollTop <= 0) return null;
+    const top = body.getBoundingClientRect().top;
+    const tiles = faces.children;
+    for (let i = 0; i < tiles.length && i < dets.length; i++) {
+      const r = tiles[i].getBoundingClientRect();
+      if (r.bottom > top) return { ids: dets.slice(i, i + 400).map((d) => d.id), top: r.top - top };
+    }
+    return null;
+  }
+
+  function restoreAnchor(a: { ids: number[]; top: number }) {
+    if (!body || !faces) return;
+    const at = new Map(dets.map((d, i) => [d.id, i]));
+    const i = a.ids.map((x) => at.get(x)).find((x) => x != null);
+    const tile = i != null ? faces.children[i] : null;
+    if (!tile) return;
+    body.scrollTop += tile.getBoundingClientRect().top - body.getBoundingClientRect().top - a.top;
+  }
+
+  /** Close to the end of the list: the next page comes by itself. */
+  function nearEnd() {
+    if (!body || !more || loading) return;
+    if (body.scrollTop + body.clientHeight > body.scrollHeight - Math.max(600, body.clientHeight)) loadDets('more');
+  }
+
+  /** Faces that leave this list (taken out, confirmed from To review, not faces): gone
+   * at once, without waiting for the reload that follows the change. */
+  function drop(ids: number[]) {
+    const out = new Set(ids);
+    const before = dets.length;
+    dets = dets.filter((d) => !out.has(d.id));
+    want = Math.max(PAGE, want - (before - dets.length));
+    for (const x of ids) sel.delete(x);
+  }
+
   // A new subject (the next group), or a change to who is who.
+  let shown: number | null = null;
   $effect(() => {
     void id;
     void people.allRev;
     untrack(async () => {
       menu = null;
-      await loadSubject();
-      loadDets();
+      const other = shown !== id;
+      if (other) {
+        shown = id;
+        sel.clear();
+        moving = false;
+        after = null;
+      }
+      const restart = await loadSubject();
+      if (people.open !== id) return;
+      loadDets(other || restart ? 'reset' : 'reload');
     });
   });
 
   onMount(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !(e.target instanceof HTMLInputElement)) {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+      const handled = () => {
+        e.preventDefault();
+        e.stopPropagation();
+      };
+      if (e.key === 'Escape') {
         if (menu) menu = null;
         else if (moving) moving = false;
         else if (sel.size) sel.clear();
         else close();
-        e.preventDefault();
-        e.stopPropagation();
+        handled();
+        return;
+      }
+      // A menu of its own (a popover) has the keys.
+      if (menu || moving || e.altKey) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === 'a') {
+        selectAll();
+        handled();
+      } else if (mod || !sel.size) {
+        return;
+      } else if (e.key === 'Delete' || e.key === 'Backspace' || e.key.toLowerCase() === 'x') {
+        // Not this person: the key the ✕ on a face stands for.
+        rejectIds(selIds());
+        handled();
+      } else if ((e.key === 'Enter' || e.key.toLowerCase() === 'y') && tab === 'auto' && named) {
+        confirmIds(selIds());
+        handled();
       }
     };
     window.addEventListener('keydown', onKey, true);
@@ -264,21 +390,27 @@
 
   async function confirmIds(ids: number[]) {
     sel.clear();
+    if (tab === 'auto') drop(ids);
     await people.confirm({ ids });
   }
 
   async function rejectIds(ids: number[]) {
+    if (!ids.length) return;
     sel.clear();
-    await people.reject(ids);
+    drop(ids);
+    await people.reject(ids, named ? `Not ${subject?.name}` : 'Out of the group');
   }
 
   async function notIds(ids: number[]) {
+    if (!ids.length) return;
     sel.clear();
+    drop(ids);
     await people.notDetected(ids, detKind);
   }
 
   async function kindIds(ids: number[], k: 'dog' | 'cat') {
     sel.clear();
+    drop(ids);
     await people.setKind(ids, k);
   }
 
@@ -286,7 +418,12 @@
     moving = false;
     const ids = selIds();
     sel.clear();
+    drop(ids);
     await people.assign(ids, p.subject != null ? { subject: p.subject } : { name: p.name }, p.name);
+  }
+
+  function selectAll() {
+    setSel(new Set(dets.map((d) => d.id)));
   }
 
   function remove() {
@@ -298,6 +435,8 @@
   }
 
   const fmt = (n: number) => n.toLocaleString();
+  /** How many faces the tab has in all. */
+  const total = $derived(!subject ? 0 : tab === 'auto' ? subject.review : tab === 'confirmed' ? subject.confirmed : subject.review + subject.confirmed);
   const when = (t: number | null | undefined) =>
     t ? new Date(t * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' }) : '';
 </script>
@@ -396,7 +535,10 @@
       </div>
     {/if}
 
-    <div class="body" class:selecting={sel.size > 0} bind:this={body} onpointerdown={onBodyDown} onclickcapture={ranges.clickCapture} onscroll={() => ranges.refresh()} role="presentation">
+    <div class="body" class:selecting={sel.size > 0} bind:this={body} onpointerdown={onBodyDown} onclickcapture={ranges.clickCapture} onscroll={() => {
+      ranges.refresh();
+      nearEnd();
+    }} role="presentation">
       <div class="facewrap">
       <div class="faces" bind:this={faces}>
         {#each dets as d, i (d.id)}
@@ -438,7 +580,14 @@
           <span>{tab === 'auto' ? 'Nothing left to review.' : 'Nothing here.'}</span>
         </div>
       {/if}
-      {#if more}<button class="btn sm ghost loadmore" onclick={() => loadDets(true)} disabled={loading}>Show more</button>{/if}
+      {#if dets.length && (more || total > PAGE)}
+        <div class="foot tnum">
+          <span>{fmt(Math.min(dets.length, total || dets.length))}{total ? ` of ${fmt(total)}` : ''}</span>
+          {#if more}
+            {#if loading}<span class="spinner"></span>{:else}<button class="btn sm ghost" onclick={() => loadDets('more')}>Show more</button>{/if}
+          {/if}
+        </div>
+      {/if}
     </div>
 
     {#if sel.size > 0}
@@ -450,9 +599,9 @@
           </div>
         {:else}
           {#if tab === 'auto' && named}
-            <button class="btn sm primary" onclick={() => confirmIds(selIds())} title={`Yes, ${subject?.name}`}><Icon name="check" />{store.mobile ? '' : 'Confirm'}</button>
+            <button class="btn sm primary" onclick={() => confirmIds(selIds())} title={`Yes, ${subject?.name} (Y or Enter)`}><Icon name="check" />{store.mobile ? '' : 'Confirm'}</button>
           {/if}
-          <button class="btn sm" onclick={() => rejectIds(selIds())} title={named ? `Not ${subject?.name}` : 'Not in this group'}><Icon name="user-x" />{store.mobile ? '' : named ? `Not ${subject?.name}` : 'Not in this group'}</button>
+          <button class="btn sm" onclick={() => rejectIds(selIds())} title={`${named ? `Not ${subject?.name}` : 'Not in this group'} (X or Delete)`}><Icon name="user-x" />{store.mobile ? '' : named ? `Not ${subject?.name}` : 'Not in this group'}</button>
           <button class="btn sm" onclick={() => (moving = true)} title={isPet ? 'Another pet' : 'Someone else'}><Icon name="users" />{store.mobile ? '' : isPet ? 'Another pet…' : 'Someone else…'}</button>
           <button class="btn sm wrong" onclick={() => notIds(selIds())} title={`The detector got ${sel.size === 1 ? 'it' : 'them'} wrong: ${notWord(selFaces ? 'face' : 'dog', sel.size)}`}>
             <Icon name={selFaces ? 'face-off' : 'ban'} />{store.mobile ? '' : notWord(selFaces ? 'face' : 'dog', sel.size).replace(/^n/, 'N')}
@@ -475,7 +624,7 @@
               {/snippet}
             </Popover>
           {/if}
-          <button class="btn sm ghost icon" onclick={() => sel.clear()} title="Clear the selection" aria-label="Clear the selection"><Icon name="x" /></button>
+          <button class="btn sm ghost icon" onclick={() => sel.clear()} title="Clear the selection (Esc)" aria-label="Clear the selection"><Icon name="x" /></button>
         {/if}
       </div>
     {/if}
@@ -496,6 +645,9 @@
       moving = true;
     }}
     onopen={() => subject && people.openPhoto(subject, m.det)}
+    onleave={(how) => {
+      if (how === 'gone' || tab === 'auto') drop([m.det.id]);
+    }}
     onclose={() => (menu = null)}
   />
 {/if}
@@ -896,9 +1048,15 @@
     margin: 3.5rem 0;
     color: var(--text-3);
   }
-  .loadmore {
-    display: block;
-    margin: 1.25rem auto 0;
+  .foot {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75rem;
+    min-height: 2.25rem;
+    margin: 1rem auto 0;
+    color: var(--text-3);
+    font-size: var(--fs-sm);
   }
   .danger,
   .danger :global(svg),

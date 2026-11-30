@@ -137,7 +137,7 @@
             <div class="acts">
               {#if sug}
                 <button class="ib ok" onclick={() => people.confirm({ ids: [d.id] })} title={`Yes, ${who?.name}`} aria-label={`Yes, ${who?.name}`}><Icon name="check" size={15} stroke={2.2} /></button>
-                <button class="ib no" onclick={() => people.reject([d.id])} title={`Not ${who?.name}`} aria-label={`Not ${who?.name}`}><Icon name="x" size={15} stroke={2.2} /></button>
+                <button class="ib no" onclick={() => people.reject([d.id], `Not ${who?.name}`)} title={`Not ${who?.name}`} aria-label={`Not ${who?.name}`}><Icon name="x" size={15} stroke={2.2} /></button>
               {:else if !who?.name}
                 <button class="btn sm namebtn" onclick={() => (naming = d.id)}><Icon name="plus" />Name</button>
               {/if}

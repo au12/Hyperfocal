@@ -216,6 +216,15 @@ impl Engine {
         }
     }
 
+    pub fn remove_reject(&mut self, detection: i64, subject: i64) {
+        if let Some(v) = self.rejects.get_mut(&detection) {
+            v.retain(|s| *s != subject);
+            if v.is_empty() {
+                self.rejects.remove(&detection);
+            }
+        }
+    }
+
     /// Subjects merged into another: their rejects move along.
     pub fn move_rejects(&mut self, from: i64, to: i64) {
         for v in self.rejects.values_mut() {

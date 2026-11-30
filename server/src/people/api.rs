@@ -30,6 +30,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/people/assign", post(assign))
         .route("/people/confirm", post(confirm))
         .route("/people/reject", post(reject))
+        .route("/people/unreject", post(unreject))
         .route("/people/ignore", post(ignore))
         .route("/people/kind", post(set_kind))
         .route("/people/analyze", post(analyze))
@@ -623,6 +624,7 @@ async fn assign(State(state): St, Json(b): Json<AssignBody>) -> ApiResult<Json<V
                 let kind = if tkind == PET { tspecies } else { FACE };
                 tx.execute("UPDATE detections SET subject_id = ?2, state = ?3, sim = NULL, kind = ?4 WHERE id = ?1", params![d.id, target, CONFIRMED, kind])?;
                 tx.execute("DELETE FROM detection_rejects WHERE detection_id = ?1 AND subject_id = ?2", params![d.id, target])?;
+                eng.remove_reject(d.id, target);
                 // Once per photo: another detection here with this subject lets go.
                 let others: Vec<i64> = tx
                     .prepare("SELECT id FROM detections WHERE photo_id = ?1 AND subject_id = ?2 AND id != ?3")?
@@ -704,8 +706,11 @@ async fn reject(State(state): St, Json(b): Json<IdsBody>) -> ApiResult<Json<Valu
         change(&st, |tx, eng, w| {
             let dets = load_dets(tx, &b.ids)?;
             let mut freed = Vec::new();
+            let mut undo = Vec::new();
             for d in &dets {
                 let Some(s) = d.subject else { continue };
+                let sim: Option<f64> = tx.query_row("SELECT sim FROM detections WHERE id = ?1", [d.id], |r| r.get(0))?;
+                undo.push(json!({ "id": d.id, "subject": s, "state": d.state, "sim": sim }));
                 tx.execute("INSERT OR IGNORE INTO detection_rejects(detection_id, subject_id) VALUES(?1, ?2)", params![d.id, s])?;
                 tx.execute("UPDATE detections SET subject_id = NULL, state = ?2, sim = NULL WHERE id = ?1", params![d.id, AUTO])?;
                 eng.add_reject(d.id, s);
@@ -720,7 +725,80 @@ async fn reject(State(state): St, Json(b): Json<IdsBody>) -> ApiResult<Json<Valu
             eng.refresh(tx, &freed)?;
             let r = eng.assign(tx, &freed)?;
             w.seen.extend(r.photos);
-            Ok(json!({ "rejected": freed.len() }))
+            Ok(json!({ "rejected": freed.len(), "undo": undo }))
+        })
+    })
+    .await
+    .map(Json)
+}
+
+#[derive(Deserialize)]
+struct UnrejectItem {
+    id: i64,
+    subject: i64,
+    state: i64,
+    sim: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct UnrejectBody {
+    items: Vec<UnrejectItem>,
+}
+
+/// Takes back a "not this person (or pet)" (the toast's Undo): what `reject` answered
+/// as `undo`. Each detection goes back to its subject as it was (a suggestion or
+/// confirmed), unless you have decided about it since (confirmed for someone else, or
+/// not a face) or its subject is gone. Answers `{restored}`.
+async fn unreject(State(state): St, Json(b): Json<UnrejectBody>) -> ApiResult<Json<Value>> {
+    if b.items.is_empty() || b.items.len() > 50_000 {
+        return Err(bad("between 1 and 50000 detections"));
+    }
+    let st = state.clone();
+    blocking(move || {
+        change(&st, |tx, eng, w| {
+            let ids: Vec<i64> = b.items.iter().map(|i| i.id).collect();
+            let now: HashMap<i64, DetRow> = load_dets(tx, &ids)?.into_iter().map(|d| (d.id, d)).collect();
+            let mut touched = Vec::new();
+            let mut released = Vec::new();
+            let mut restored = 0;
+            for it in &b.items {
+                let Some(d) = now.get(&it.id) else { continue };
+                if d.state == IGNORED || (d.state == CONFIRMED && d.subject != Some(it.subject)) {
+                    continue;
+                }
+                let Some(skind) = tx.query_row("SELECT kind FROM subjects WHERE id = ?1", [it.subject], |r| r.get::<_, i64>(0)).optional()? else { continue };
+                if (skind == PERSON) != (d.kind == FACE) {
+                    continue;
+                }
+                // Once per photo: a confirmed one there keeps the subject; a suggestion lets go.
+                let others: Vec<(i64, i64)> = tx
+                    .prepare("SELECT id, state FROM detections WHERE photo_id = ?1 AND subject_id = ?2 AND id != ?3")?
+                    .query_map(params![d.photo, it.subject, d.id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?;
+                if others.iter().any(|(_, s)| *s == CONFIRMED) {
+                    continue;
+                }
+                for (o, _) in others {
+                    tx.execute("UPDATE detections SET subject_id = NULL, state = ?2, sim = NULL WHERE id = ?1", params![o, AUTO])?;
+                    touched.push(o);
+                    released.push(o);
+                }
+                tx.execute("DELETE FROM detection_rejects WHERE detection_id = ?1 AND subject_id = ?2", params![d.id, it.subject])?;
+                eng.remove_reject(d.id, it.subject);
+                let state = if it.state == CONFIRMED { CONFIRMED } else { AUTO };
+                let sim = if state == AUTO { it.sim } else { None };
+                tx.execute("UPDATE detections SET subject_id = ?2, state = ?3, sim = ?4 WHERE id = ?1", params![d.id, it.subject, state, sim])?;
+                if state == CONFIRMED || d.state == CONFIRMED {
+                    w.photo(d.photo);
+                }
+                w.seen.insert(d.photo);
+                touched.push(d.id);
+                restored += 1;
+            }
+            eng.refresh(tx, &touched)?;
+            let r = eng.assign(tx, &released)?;
+            w.seen.extend(r.photos);
+            Ok(json!({ "restored": restored }))
         })
     })
     .await
@@ -1253,10 +1331,26 @@ mod tests {
         let (_, n) = call(&app, "GET", &format!("/api/photos?folder=1&rec=1&count=1&subj={g1}"), None).await;
         assert_eq!(n["count"], 4);
         // Not Ann: the face lets go and is never suggested for her again.
-        let (st, _) = call(&app, "POST", "/api/people/reject", Some(json!({"ids": [faces[3]]}))).await;
+        let (st, r) = call(&app, "POST", "/api/people/reject", Some(json!({"ids": [faces[3]]}))).await;
         assert_eq!(st, StatusCode::OK);
+        assert_eq!(r["undo"], json!([{"id": faces[3], "subject": g1, "state": 1, "sim": null}]));
         let (_, n) = call(&app, "GET", &format!("/api/photos?folder=1&rec=1&count=1&subj={g1}"), None).await;
         assert_eq!(n["count"], 3);
+        // Undo: back to Ann, confirmed, and the reject is gone; then not Ann again.
+        let (st, u) = call(&app, "POST", "/api/people/unreject", Some(json!({"items": r["undo"]}))).await;
+        assert_eq!(st, StatusCode::OK, "{u}");
+        assert_eq!(u["restored"], 1);
+        let (_, s) = call(&app, "GET", &format!("/api/people/{g1}"), None).await;
+        assert_eq!(s["confirmed"], 4);
+        let rej: i64 = state.db.get().unwrap().query_row("SELECT count(*) FROM detection_rejects", [], |r| r.get(0)).unwrap();
+        assert_eq!(rej, 0);
+        // Taking back twice changes nothing more.
+        let (_, u) = call(&app, "POST", "/api/people/unreject", Some(json!({"items": r["undo"]}))).await;
+        assert_eq!(u["restored"], 1);
+        let (_, s) = call(&app, "GET", &format!("/api/people/{g1}"), None).await;
+        assert_eq!(s["confirmed"], 4);
+        let (st, _) = call(&app, "POST", "/api/people/reject", Some(json!({"ids": [faces[3]]}))).await;
+        assert_eq!(st, StatusCode::OK);
         let rej: i64 = state.db.get().unwrap().query_row("SELECT count(*) FROM detection_rejects WHERE subject_id = ?1", [g1], |r| r.get(0)).unwrap();
         assert_eq!(rej, 1);
         // Assign by a new name; the photo's people.

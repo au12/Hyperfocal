@@ -17,6 +17,7 @@
     showAll = true,
     onname,
     onopen,
+    onleave,
     onclose,
   }: {
     det: Detection;
@@ -32,6 +33,9 @@
     onname?: () => void;
     /** Open the photo it is in. */
     onopen?: () => void;
+    /** An action is about to take it out of `who` (`confirm`: it becomes confirmed), so a
+     * host listing who's faces can drop it at once instead of waiting for the reload. */
+    onleave?: (how: 'gone' | 'confirm') => void;
     onclose: () => void;
   } = $props();
 
@@ -110,12 +114,12 @@
   oncontextmenu={(e) => e.preventDefault()}
 >
   {#if suggested}
-    <button class="menu-item yes" role="menuitem" onclick={() => run(() => people.confirm({ ids: [det.id] }))}><Icon name="check" />Yes, it’s {name}</button>
+    <button class="menu-item yes" role="menuitem" onclick={() => run(() => { onleave?.('confirm'); people.confirm({ ids: [det.id] }); })}><Icon name="check" />Yes, it’s {name}</button>
   {/if}
   {#if name}
-    <button class="menu-item" role="menuitem" onclick={() => run(() => people.reject([det.id]))}><Icon name="user-x" />Not {name}</button>
+    <button class="menu-item" role="menuitem" onclick={() => run(() => { onleave?.('gone'); people.reject([det.id], `Not ${name}`); })}><Icon name="user-x" />Not {name}</button>
   {:else if who}
-    <button class="menu-item" role="menuitem" onclick={() => run(() => people.reject([det.id]))}><Icon name="user-x" />Not in this group</button>
+    <button class="menu-item" role="menuitem" onclick={() => run(() => { onleave?.('gone'); people.reject([det.id], 'Out of the group'); })}><Icon name="user-x" />Not in this group</button>
   {/if}
   {#if onname}
     <button class="menu-item" role="menuitem" onclick={() => run(onname)}>
@@ -131,17 +135,17 @@
   <div class="menu-sep"></div>
   <div class="menu-label">Wrong detection?</div>
   {#if face}
-    <button class="menu-item" role="menuitem" onclick={() => run(() => people.setKind([det.id], 'dog'))}><Icon name="dog" />It’s a dog</button>
-    <button class="menu-item" role="menuitem" onclick={() => run(() => people.setKind([det.id], 'cat'))}><Icon name="cat" />It’s a cat</button>
-    <button class="menu-item warn" role="menuitem" onclick={() => run(() => people.notDetected([det.id], det.kind))}><Icon name="face-off" />Not a face</button>
+    <button class="menu-item" role="menuitem" onclick={() => run(() => { onleave?.('gone'); people.setKind([det.id], 'dog'); })}><Icon name="dog" />It’s a dog</button>
+    <button class="menu-item" role="menuitem" onclick={() => run(() => { onleave?.('gone'); people.setKind([det.id], 'cat'); })}><Icon name="cat" />It’s a cat</button>
+    <button class="menu-item warn" role="menuitem" onclick={() => run(() => { onleave?.('gone'); people.notDetected([det.id], det.kind); })}><Icon name="face-off" />Not a face</button>
   {:else}
     {#if det.fixed}
       <button class="menu-item" role="menuitem" onclick={() => run(() => people.setKind([det.id], det.kind === 'dog' ? 'cat' : 'dog'))}>
         <Icon name={det.kind === 'dog' ? 'cat' : 'dog'} />It’s a {det.kind === 'dog' ? 'cat' : 'dog'}
       </button>
-      <button class="menu-item" role="menuitem" onclick={() => run(() => people.setKind([det.id], 'face'))}><Icon name="scan-face" />It’s a face after all</button>
+      <button class="menu-item" role="menuitem" onclick={() => run(() => { onleave?.('gone'); people.setKind([det.id], 'face'); })}><Icon name="scan-face" />It’s a face after all</button>
     {/if}
-    <button class="menu-item warn" role="menuitem" onclick={() => run(() => people.notDetected([det.id], det.kind))}><Icon name="ban" />Not a dog or cat</button>
+    <button class="menu-item warn" role="menuitem" onclick={() => run(() => { onleave?.('gone'); people.notDetected([det.id], det.kind); })}><Icon name="ban" />Not a dog or cat</button>
   {/if}
 </div>
 

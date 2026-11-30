@@ -640,6 +640,14 @@ export interface Detection {
   fixed?: boolean;
 }
 
+/** How a detection was before a "not this person": enough to take it back. */
+export interface RejectUndo {
+  id: number;
+  subject: number;
+  state: number;
+  sim: number | null;
+}
+
 /** A person, a pet, or an unnamed group of either. */
 export interface Subject {
   id: number;
@@ -853,7 +861,9 @@ export const api = {
   mergeSubjects: (from: number[], into: number) => req<{ subject: number; moved: number }>('POST', 'people/merge', { from, into }),
   assign: (ids: number[], who: { subject?: number; name?: string }) => req<{ subject: number }>('POST', 'people/assign', { ids, ...who }),
   confirm: (b: { ids?: number[]; subject?: number }) => req<{ confirmed: number }>('POST', 'people/confirm', b),
-  rejectDetections: (ids: number[]) => req<{ rejected: number }>('POST', 'people/reject', { ids }),
+  rejectDetections: (ids: number[]) => req<{ rejected: number; undo: RejectUndo[] }>('POST', 'people/reject', { ids }),
+  /** Takes back a reject (what `rejectDetections` answered as `undo`). */
+  unreject: (items: RejectUndo[]) => req<{ restored: number }>('POST', 'people/unreject', { items }),
   /** "Not a face" (not a dog or cat): these detections, or all of a subject's. `ignored: false` takes it back. */
   ignore: (who: { ids?: number[]; subject?: number }, ignored = true) => req<{ changed: number; ids: number[] }>('POST', 'people/ignore', { ...who, ignored }),
   /** "It's a dog / a cat": faces the face detector found on an animal; `face` takes it back. */
