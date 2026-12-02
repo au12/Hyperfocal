@@ -443,6 +443,14 @@
     background: var(--bg);
     flex-wrap: wrap;
   }
+  /* Safari (iPad) still gives a query container layout containment, which makes the
+     toolbar its own stacking context at z-index auto: the grid's scroller (contain:
+     strict) after it then paints over an open menu. Lift the toolbar while one is open,
+     to where the menu would sit anyway (.pop's z-index). */
+  .toolbar:has(:global(.pop)) {
+    position: relative;
+    z-index: 60;
+  }
   /* Short of room, the tools give way before the folder's name: the thumbnail size
      narrows, then the buttons keep only their icons. */
   .t-short {

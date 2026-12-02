@@ -37,6 +37,14 @@
   let upNow = $state(false);
   const asSheet = $derived(sheet && store.mobile);
 
+  /** A sheet lives at the end of the page, not inside its trigger: an ancestor that is a
+   * containing block or stacking context (a container-query toolbar on iPad Safari, a bar
+   * with backdrop-filter) would otherwise trap its `position: fixed` under what follows. */
+  function portal(node: HTMLElement) {
+    document.body.appendChild(node);
+    return { destroy: () => node.remove() };
+  }
+
   function toggle() {
     open = !open;
   }
@@ -73,7 +81,8 @@
     upNow = up;
     tick().then(place);
     const onDown = (e: PointerEvent) => {
-      if (root && !root.contains(e.target as Node)) open = false;
+      const t = e.target as Node;
+      if (root && !root.contains(t) && !(box && box.contains(t))) open = false;
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -101,8 +110,8 @@
   {@render trigger(toggle, open)}
   {#if open}
     {#if asSheet}
-      <div class="sheet-scrim" transition:fade={{ duration: 180 }} onclick={close} role="presentation"></div>
-      <div class="sheet" role="dialog" aria-label={label || undefined} bind:this={box} transition:slide={{ duration: 260, y: 100 }}>
+      <div class="sheet-scrim" use:portal transition:fade={{ duration: 180 }} onclick={close} role="presentation"></div>
+      <div class="sheet" use:portal role="dialog" aria-label={label || undefined} bind:this={box} transition:slide={{ duration: 260, y: 100 }}>
         <div class="grab" aria-hidden="true"></div>
         {#if label && !flush}
           <div class="sheet-head">
