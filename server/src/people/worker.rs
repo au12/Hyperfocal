@@ -11,7 +11,7 @@ use super::engine::{Engine, pet_quality};
 use super::index::{cosine, quantize, to_blob};
 use crate::ml::client::{Analysis, Client, MlError, decode_embedding, embedders, models_key};
 use super::regions::{Rect, iou};
-use super::{AUTO, CAT, DOG, FACE, IGNORED, KIND_DETECTED, KIND_YOURS, KIND_YOURS_PENDING, SRC_DETECTED, SRC_XMP};
+use super::{AUTO, CAT, DOG, FACE, IGNORED, KIND_DETECTED, KIND_YOURS, KIND_YOURS_PENDING, SRC_DETECTED, SRC_XMP, yours_box};
 use crate::images::jpeg::{self, Rgb};
 use crate::model::Kind;
 use crate::repo::{self, Located};
@@ -98,7 +98,7 @@ fn crop_around(img: &Rgb, r: Rect, size: usize, factor: f64, up: f64) -> Result<
 
 /// The pixels of a square of `factor` times the box's long side around it (raised by
 /// `up` of its height), kept inside the image.
-fn square_around(img: &Rgb, r: Rect, factor: f64, up: f64) -> Rgb {
+pub(super) fn square_around(img: &Rgb, r: Rect, factor: f64, up: f64) -> Rgb {
     let (w, h) = (img.w as f64, img.h as f64);
     let (bw, bh) = (r.w * w, r.h * h);
     let mut side = bw.max(bh) * factor;
@@ -119,7 +119,7 @@ fn square_around(img: &Rgb, r: Rect, factor: f64, up: f64) -> Rgb {
 /// What the pet model sees of an animal you made out of a face: its head (the face's
 /// framing), as a JPEG of at most 448 px, and the square's side in the analysed image
 /// (for its quality). None when the face is too small to tell one animal from another.
-fn head(img: &Rgb, r: Rect) -> Option<(Vec<u8>, usize)> {
+pub(super) fn head(img: &Rgb, r: Rect) -> Option<(Vec<u8>, usize)> {
     let sq = square_around(img, r, 1.7, 0.08);
     let side = sq.w;
     if side < 32 {
@@ -400,13 +400,13 @@ fn next_batch(state: &AppState, key: &str, cursor: &mut i64) -> (Vec<i64>, bool)
     (ids, false)
 }
 
-struct Prepared {
-    loc: Located,
-    img: Rgb,
+pub(super) struct Prepared {
+    pub(super) loc: Located,
+    pub(super) img: Rgb,
     jpeg: Vec<u8>,
 }
 
-fn prepare(state: &AppState, id: i64) -> Result<Option<Prepared>, String> {
+pub(super) fn prepare(state: &AppState, id: i64) -> Result<Option<Prepared>, String> {
     let mut t = crate::tel_op!("people.prepare", 3000);
     t.detail(|| format!("photo {id}"));
     let r = prepare_inner(state, id);
@@ -560,6 +560,9 @@ enum Fate {
     Update(i64),
     /// Found again where you said there is a dog or a cat: the animal stays as it is.
     Taken(i64),
+    /// Found again on a box you drew or adjusted: the box stays as you made it (it only
+    /// takes the embedding when it had none).
+    Manual(i64),
     New,
 }
 
@@ -581,7 +584,7 @@ fn carry_over(old: &[Old], new: &[NewDet]) -> Vec<Fate> {
             .max_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((i, _)) = best {
             taken.insert(o.id);
-            fates[i] = Fate::Taken(o.id);
+            fates[i] = if yours_box(o.source) { Fate::Manual(o.id) } else { Fate::Taken(o.id) };
         }
     }
     let mut order: Vec<usize> = (0..new.len()).filter(|&i| fates[i] == Fate::New).collect();
@@ -613,20 +616,26 @@ fn carry_over(old: &[Old], new: &[NewDet]) -> Vec<Fate> {
             .max_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((o, _, keep)) = best {
             taken.insert(o.id);
-            fates[i] = if keep { Fate::Taken(o.id) } else { Fate::Update(o.id) };
+            fates[i] = if yours_box(o.source) {
+                Fate::Manual(o.id)
+            } else if keep {
+                Fate::Taken(o.id)
+            } else {
+                Fate::Update(o.id)
+            };
         }
     }
     fates
 }
 
 /// How much of `a` lies inside `b` (0..1 of a's area).
-fn covered(a: Rect, b: Rect) -> f64 {
+pub(super) fn covered(a: Rect, b: Rect) -> f64 {
     let iw = ((a.x + a.w).min(b.x + b.w) - a.x.max(b.x)).max(0.0);
     let ih = ((a.y + a.h).min(b.y + b.h) - a.y.max(b.y)).max(0.0);
     iw * ih / (a.w * a.h).max(1e-12)
 }
 
-fn rect_of(b: &[f32; 4]) -> Rect {
+pub(super) fn rect_of(b: &[f32; 4]) -> Rect {
     let x = (b[0] as f64).clamp(0.0, 1.0);
     let y = (b[1] as f64).clamp(0.0, 1.0);
     Rect { x, y, w: (b[2] as f64).clamp(0.0, 1.0 - x), h: (b[3] as f64).clamp(0.0, 1.0 - y) }
@@ -681,7 +690,7 @@ fn store(state: &Arc<AppState>, prep: &Prepared, a: &Analysis, key: &str) -> Res
     };
     let fates = carry_over(&old, &new);
     let taken: HashSet<i64> = fates.iter().filter_map(|f| match f {
-        Fate::Update(id) | Fate::Taken(id) => Some(*id),
+        Fate::Update(id) | Fate::Taken(id) | Fate::Manual(id) => Some(*id),
         Fate::New => None,
     })
     .collect();
@@ -714,6 +723,17 @@ fn store(state: &Arc<AppState>, prep: &Prepared, a: &Analysis, key: &str) -> Res
                 }
                 touched.push(id);
             }
+            Fate::Manual(id) => {
+                // Your box stays where you put it; an embedding it lacked (nothing was
+                // recognised when you drew it) comes from the analysis.
+                if emb.is_some() {
+                    tx.execute(
+                        "UPDATE detections SET emb = ?2, quality = ?3, score = max(score, ?4) WHERE id = ?1 AND emb IS NULL AND (kind = ?5) = (?6 = ?5)",
+                        params![id, emb, n.quality, n.score, FACE, n.kind],
+                    )?;
+                }
+                touched.push(id);
+            }
             Fate::New => {
                 let id: i64 = tx.query_row(
                     "INSERT INTO detections(photo_id, kind, x, y, w, h, score, quality, emb, subject_id, state, source, created)
@@ -728,8 +748,9 @@ fn store(state: &Arc<AppState>, prep: &Prepared, a: &Analysis, key: &str) -> Res
     }
     let mut gone: Vec<i64> = Vec::new();
     for o in &old {
-        // Regions from the sidecar stay until the sidecar loses them.
-        if !taken.contains(&o.id) && o.source != SRC_XMP {
+        // Regions from the sidecar stay until the sidecar loses them, and boxes you drew
+        // until you delete them.
+        if !taken.contains(&o.id) && o.source != SRC_XMP && !yours_box(o.source) {
             tx.execute("DELETE FROM detections WHERE id = ?1", [o.id])?;
             gone.push(o.id);
         }
@@ -767,9 +788,9 @@ fn store(state: &Arc<AppState>, prep: &Prepared, a: &Analysis, key: &str) -> Res
     // Crops of the faces and animals worth showing.
     let mut crops: Vec<(i64, Vec<u8>)> = Vec::new();
     {
-        let mut st = conn.prepare(&format!("SELECT id, {FRAME_KIND}, x, y, w, h, quality, subject_id FROM detections WHERE photo_id = ?1 AND source = ?2"))?;
+        let mut st = conn.prepare(&format!("SELECT id, {FRAME_KIND}, x, y, w, h, quality, subject_id FROM detections WHERE photo_id = ?1 AND source != ?2"))?;
         let rows: Vec<(i64, i64, Rect, f64, Option<i64>)> = st
-            .query_map(params![photo, SRC_DETECTED], |r| Ok((r.get(0)?, r.get(1)?, Rect { x: r.get(2)?, y: r.get(3)?, w: r.get(4)?, h: r.get(5)? }, r.get(6)?, r.get(7)?)))?
+            .query_map(params![photo, SRC_XMP], |r| Ok((r.get(0)?, r.get(1)?, Rect { x: r.get(2)?, y: r.get(3)?, w: r.get(4)?, h: r.get(5)? }, r.get(6)?, r.get(7)?)))?
             .collect::<rusqlite::Result<_>>()?;
         for (id, kind, rect, q, subject) in rows {
             if (kind != FACE || q >= 0.1 || subject.is_some())
@@ -1136,6 +1157,22 @@ mod tests {
         assert_eq!(carry_over(&o, &[new(CAT, BODY_BOX, 0.95, true), new(FACE, FACE_BOX, 0.2, true)]), vec![Fate::New, Fate::Taken(7)]);
         // A person's face elsewhere in the photo is still a face.
         assert_eq!(carry_over(&o, &[new(FACE, [0.7, 0.1, 0.08, 0.1], 0.9, true)]), vec![Fate::New]);
+    }
+
+    #[test]
+    fn boxes_you_drew_stay_as_you_made_them() {
+        let mine = |id, kind, r, fixed| Old { source: super::super::SRC_DRAWN, ..old(id, kind, r, fixed) };
+        // The detector finds the face again a little off: your box stays.
+        let o = vec![mine(3, FACE, FACE_BOX, KIND_DETECTED)];
+        assert_eq!(carry_over(&o, &[new(FACE, [0.405, 0.31, 0.09, 0.11], 0.8, true)]), vec![Fate::Manual(3)]);
+        // An animal of yours you adjusted: the face found on it does not move it either.
+        let o = vec![mine(4, DOG, FACE_BOX, KIND_YOURS)];
+        assert_eq!(carry_over(&o, &[new(FACE, FACE_BOX, 0.3, true)]), vec![Fate::Manual(4)]);
+        // A dog box you adjusted, found again by the detector.
+        let o = vec![Old { source: super::super::SRC_MANUAL, ..old(5, DOG, BODY_BOX, KIND_DETECTED) }];
+        assert_eq!(carry_over(&o, &[new(DOG, [0.31, 0.25, 0.39, 0.5], 0.9, true)]), vec![Fate::Manual(5)]);
+        // Something else in the photo is new.
+        assert_eq!(carry_over(&o, &[new(FACE, [0.8, 0.1, 0.05, 0.06], 0.9, true)]), vec![Fate::New]);
     }
 
     #[test]

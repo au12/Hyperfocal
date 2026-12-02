@@ -562,6 +562,18 @@
   .menu-note code {
     font-size: 0.6875rem;
   }
+  /* Touch: buttons a thumb can hit. */
+  @media (pointer: coarse) {
+    .btn.sm {
+      height: 2.5rem;
+      min-width: 2.5rem;
+      padding: 0 0.875rem;
+    }
+    .btn.sm.icon {
+      width: 2.5rem;
+      padding: 0;
+    }
+  }
   @media (max-width: 760px) {
     .bar {
       flex-wrap: wrap;

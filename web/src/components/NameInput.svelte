@@ -13,6 +13,8 @@
     autofocus = true,
     listOnFocus = true,
     compact = false,
+    up = undefined,
+    inline = false,
     onpick,
     oncancel,
   }: {
@@ -25,6 +27,11 @@
     /** Show the names as soon as the field has the focus (else on a click or typing). */
     listOnFocus?: boolean;
     compact?: boolean;
+    /** The names above the field (true), below it (false), or wherever there is room
+     * (unset: measured when the list opens, the on-screen keyboard counted). */
+    up?: boolean;
+    /** The names in the flow, under the field (in a panel of their own), not floating. */
+    inline?: boolean;
     onpick: (p: { subject?: number; name: string }) => void;
     oncancel?: () => void;
   } = $props();
@@ -41,6 +48,30 @@
   // Without `listOnFocus`, the list opens when you click into the field or type, not when
   // the field gets the focus on opening (where it would cover the faces being named).
   let pressed = false;
+  let root: HTMLDivElement | undefined = $state();
+  /** Where the list opens, measured when it opens. */
+  let above = $state(false);
+
+  /** Room above and below the field on screen (the keyboard takes the bottom of a
+   * phone's screen: the visual viewport is what is left). */
+  function measure() {
+    if (up !== undefined) {
+      above = up;
+      return;
+    }
+    if (!root || inline) return;
+    const r = root.getBoundingClientRect();
+    const vv = window.visualViewport;
+    const top = vv ? vv.offsetTop : 0;
+    const bottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+    const below = bottom - r.bottom;
+    const over = r.top - top;
+    above = below < 240 && over > below;
+  }
+
+  $effect(() => {
+    if (open) measure();
+  });
 
   const isPet = $derived(kind !== 'face');
   const trimmed = $derived(text.trim().replace(/\s+/g, ' '));
@@ -48,7 +79,16 @@
 
   onMount(() => {
     if (autofocus) requestAnimationFrame(() => input?.focus());
-    return () => clearTimeout(timer);
+    // The keyboard coming up (or going) changes the room there is.
+    const vv = window.visualViewport;
+    const again = () => {
+      if (open) measure();
+    };
+    vv?.addEventListener('resize', again);
+    return () => {
+      clearTimeout(timer);
+      vv?.removeEventListener('resize', again);
+    };
   });
 
   function fetchNames() {
@@ -99,7 +139,7 @@
   }
 </script>
 
-<div class="ni" class:compact>
+<div class="ni" class:compact class:inline bind:this={root}>
   <input
     bind:this={input}
     class="field"
@@ -126,7 +166,7 @@
     aria-label={placeholder ?? 'Name'}
   />
   {#if open && (sugg.length || trimmed)}
-    <div class="list" role="listbox">
+    <div class="list" class:above role="listbox">
       {#each sugg as s, i (s.id)}
         <button class="opt" class:active={i === active} role="option" aria-selected={i === active} onmousedown={(e) => e.preventDefault()} onclick={() => pick(s)}>
           <span class="av" class:pet={s.kind !== 'person'}>
@@ -159,6 +199,18 @@
   .compact .field {
     height: 1.875rem;
     font-size: var(--fs-sm);
+  }
+  .list.above {
+    top: auto;
+    bottom: calc(100% + 0.25rem);
+  }
+  .inline .list {
+    position: static;
+    margin-top: 0.5rem;
+    max-height: min(50vh, 22rem);
+    box-shadow: none;
+    background: none;
+    padding: 0;
   }
   .list {
     position: absolute;
@@ -229,5 +281,29 @@
   }
   .opt.new.active kbd {
     opacity: 1;
+  }
+  /* Touch: rows a thumb can hit, and a field the phone does not zoom into. */
+  @media (pointer: coarse) {
+    .ni .field,
+    .compact .field {
+      height: 2.75rem;
+      font-size: 1rem;
+    }
+    .opt {
+      min-height: 3rem;
+      gap: 0.75rem;
+      padding: 0.375rem 0.625rem 0.375rem 0.5rem;
+      font-size: 1rem;
+    }
+    .av {
+      width: 2.25rem;
+      height: 2.25rem;
+    }
+    .list {
+      max-height: min(22rem, 45vh);
+    }
+    .opt kbd {
+      display: none;
+    }
   }
 </style>

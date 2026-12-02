@@ -91,6 +91,13 @@
   const leave = (d: Detection) => {
     if (people.hover === d.id) people.hover = null;
   };
+
+  /** Edit the boxes on the photo (only in the single view, where the photo is). */
+  const canEdit = $derived(store.loupe);
+  function edit(select: number | null) {
+    store.panels.faces = true;
+    people.editing = { photo, select };
+  }
 </script>
 
 {#if data}
@@ -150,6 +157,11 @@
   {:else if data.analyzed}
     <div class="empty">No faces or pets found{hiddenCount ? ` (${hiddenCount} hidden)` : ''}.</div>
   {/if}
+  {#if canEdit}
+    <button class="addbox" class:on={people.editing?.photo === photo} onclick={() => (people.editing?.photo === photo ? (people.editing = null) : edit(null))}>
+      <Icon name="square-plus" size={15} />{people.editing?.photo === photo ? 'Done editing boxes' : 'Add a missed face or pet'}
+    </button>
+  {/if}
   {#if ignored.length}
     <button class="ign-toggle" onclick={() => (showIgnored = !showIgnored)} aria-expanded={showIgnored}>
       <Icon name="chevron" size={13} class={showIgnored ? 'open' : ''} />{ignoredText}
@@ -181,6 +193,7 @@
     at={m.at}
     anchor={m.anchor}
     onname={() => (naming = m.det.id)}
+    onedit={canEdit ? () => edit(m.det.id) : undefined}
     onclose={() => (menu = null)}
   />
 {/if}
@@ -368,9 +381,55 @@
     opacity: 0.55;
     filter: grayscale(0.6);
   }
+  .addbox {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4375rem;
+    align-self: flex-start;
+    border: 0;
+    background: none;
+    padding: 0.25rem 0;
+    font: inherit;
+    font-size: var(--fs-sm);
+    color: var(--accent);
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .addbox:hover {
+    text-decoration: underline;
+  }
   @media (hover: hover) {
     .row:not(.hl) .ib.more {
       opacity: 0.55;
+    }
+  }
+  /* Touch: buttons a thumb can hit. */
+  @media (pointer: coarse) {
+    .row {
+      min-height: 3.5rem;
+      gap: 0.75rem;
+    }
+    .av {
+      width: 2.75rem;
+      height: 2.75rem;
+    }
+    .acts {
+      gap: 0.5rem;
+    }
+    .ib {
+      width: 2.5rem;
+      height: 2.5rem;
+    }
+    .namebtn {
+      height: 2.5rem;
+      padding: 0 0.875rem 0 0.625rem;
+    }
+    .nm {
+      font-size: 1rem;
+    }
+    .addbox,
+    .ign-toggle {
+      min-height: 2.75rem;
     }
   }
 </style>

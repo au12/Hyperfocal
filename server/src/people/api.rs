@@ -5,7 +5,7 @@
 
 use super::engine::{Engine, subject_by_name};
 use super::regions::Rect;
-use super::{AUTO, CAT, CONFIRMED, DOG, FACE, IGNORED, KIND_DETECTED, KIND_YOURS_PENDING, PERSON, PET, SRC_DETECTED, keyword};
+use super::{AUTO, CAT, CONFIRMED, DOG, FACE, IGNORED, KIND_DETECTED, KIND_YOURS_PENDING, PERSON, PET, SRC_XMP, keyword};
 use crate::api::{ApiError, ApiResult, St, bad};
 use crate::state::AppState;
 use axum::Json;
@@ -39,9 +39,10 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/people/{id}/detections", get(subject_detections))
         .route("/photo/{id}/people", get(photo_people))
         .route("/detection/{id}/crop", get(crop))
+        .merge(super::boxes::routes())
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> ApiResult<T> {
+pub(super) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> ApiResult<T> {
     tokio::task::spawn_blocking(f).await.map_err(|e| anyhow::anyhow!("{e}"))?.map_err(ApiError::from)
 }
 
@@ -232,17 +233,33 @@ async fn list(State(state): St, Query(q): Query<ListQuery>) -> ApiResult<Json<Va
     .map(Json)
 }
 
-/// The detection that best shows a subject: a confirmed one if any, the best view.
-/// (Walks the subject's detections best first, `detections_best`: no sort.)
+/// The detection that shows a subject: the one you picked (its profile photo), else a
+/// confirmed one if any, the best view. (Walks the subject's detections best first,
+/// `detections_best`: no sort.) A picked one carries `"chosen": true`.
 fn cover(c: &Connection, subject: i64) -> anyhow::Result<Value> {
     let mut st = c.prepare_cached(&format!(
+        "SELECT {DET_COLS} FROM subjects s JOIN detections d ON d.id = s.cover_id AND d.subject_id = s.id
+         JOIN photos p ON p.id = d.photo_id JOIN folders f ON f.id = p.folder_id
+         WHERE s.id = ?1 AND d.state != ?2 AND f.is_reject = 0"
+    ))?;
+    let chosen = st
+        .query_row(params![subject, IGNORED], |r| {
+            let photo: i64 = r.get(1)?;
+            det_json(r, &photo_sig(c, photo))
+        })
+        .optional()?;
+    if let Some(mut v) = chosen {
+        v["chosen"] = json!(true);
+        return Ok(v);
+    }
+    let mut st = c.prepare_cached(&format!(
         "SELECT {DET_COLS} FROM detections d JOIN photos p ON p.id = d.photo_id JOIN folders f ON f.id = p.folder_id
-         WHERE d.subject_id = ?1 AND d.state = ?2 AND d.source = ?3 AND f.is_reject = 0
+         WHERE d.subject_id = ?1 AND d.state = ?2 AND d.source != ?3 AND f.is_reject = 0
          ORDER BY d.quality DESC LIMIT 1"
     ))?;
     for state in [CONFIRMED, AUTO] {
         let row = st
-            .query_row(params![subject, state, SRC_DETECTED], |r| {
+            .query_row(params![subject, state, SRC_XMP], |r| {
                 let photo: i64 = r.get(1)?;
                 det_json(r, &photo_sig(c, photo))
             })
@@ -461,7 +478,7 @@ async fn crop(State(state): St, Path(id): Path<i64>, Query(q): Query<CropQuery>)
 
 /// Run a change under the engine's lock in one transaction; queue the sidecar writes it
 /// asks for and tell the viewers.
-fn change<T>(
+pub(super) fn change<T>(
     state: &Arc<AppState>,
     f: impl FnOnce(&rusqlite::Transaction, &mut Engine, &mut Writes) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
@@ -503,18 +520,18 @@ fn change<T>(
 /// Photos whose sidecars a change touches, with keywords that may have to go, and
 /// photos that only changed in the index.
 #[derive(Default)]
-struct Writes {
+pub(super) struct Writes {
     photos: HashMap<i64, HashSet<String>>,
-    seen: HashSet<i64>,
+    pub(super) seen: HashSet<i64>,
     /// Photos with a face more or less (for culling).
-    faces: HashSet<i64>,
+    pub(super) faces: HashSet<i64>,
 }
 
 impl Writes {
-    fn photo(&mut self, p: i64) {
+    pub(super) fn photo(&mut self, p: i64) {
         self.photos.entry(p).or_default();
     }
-    fn drop_kw(&mut self, p: i64, kw: String) {
+    pub(super) fn drop_kw(&mut self, p: i64, kw: String) {
         self.photos.entry(p).or_default().insert(kw);
     }
 }
@@ -541,7 +558,7 @@ fn load_dets(c: &Connection, ids: &[i64]) -> anyhow::Result<Vec<DetRow>> {
 }
 
 /// The keyword a subject has in the sidecars (None: no name).
-fn subject_keyword(c: &Connection, s: i64) -> anyhow::Result<Option<String>> {
+pub(super) fn subject_keyword(c: &Connection, s: i64) -> anyhow::Result<Option<String>> {
     Ok(c.query_row("SELECT kind, name FROM subjects WHERE id = ?1", [s], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)))
         .optional()?
         .and_then(|(k, n)| n.map(|n| keyword(k, &n))))
@@ -994,10 +1011,13 @@ struct UpdateBody {
     #[serde(default, deserialize_with = "double")]
     name: Option<Option<String>>,
     hidden: Option<bool>,
+    /// The detection to show them by (their profile photo); null: the best one again.
+    #[serde(default, deserialize_with = "double")]
+    cover: Option<Option<i64>>,
 }
 
-fn double<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(d).map(Some)
+fn double<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
 }
 
 /// Name, rename or un-name a subject; hide or show it. Naming an unnamed group
@@ -1044,6 +1064,17 @@ async fn update(State(state): St, Path(id): Path<i64>, Json(b): Json<UpdateBody>
                     let r = eng.propagate(tx, &ids)?;
                     w.seen.extend(r.photos);
                 }
+            }
+            if let Some(cover) = b.cover {
+                if let Some(d) = cover {
+                    let ok: Option<i64> = tx
+                        .query_row("SELECT id FROM detections WHERE id = ?1 AND subject_id = ?2 AND state != ?3", params![d, id, IGNORED], |r| r.get(0))
+                        .optional()?;
+                    if ok.is_none() {
+                        return Err(crate::api::invalid("that face is not one of theirs"));
+                    }
+                }
+                tx.execute("UPDATE subjects SET cover_id = ?2, updated = ?3 WHERE id = ?1", params![id, cover, crate::db::now_ms()])?;
             }
             if let Some(h) = b.hidden {
                 tx.execute("UPDATE subjects SET hidden = ?2, updated = ?3 WHERE id = ?1", params![id, h as i64, crate::db::now_ms()])?;

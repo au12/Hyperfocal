@@ -49,6 +49,11 @@ class People {
   allRev = $state(0);
   /** The detection under the pointer, in the info panel or on the photo: shown in both. */
   hover = $state<number | null>(null);
+  /** Editing the boxes of the photo in the single view: drawing new ones, adjusting or
+   * deleting them (`select`: the box picked to adjust). */
+  editing = $state<{ photo: number; select: number | null } | null>(null);
+  /** What a box you draw is. */
+  drawKind = $state<DetKind>('face');
   private pending = new Set<number>();
   private pendingAll = false;
   private lastChanged = new Set<number>();
@@ -238,7 +243,7 @@ class People {
     this.run('Not named', async () => {
       const r = await api.assign(ids, who);
       const n = ids.length;
-      store.toast(`${label ?? who.name ?? 'Named'}${n > 1 ? `: ${n} faces` : ''}`, 'ok');
+      store.toast(`${label ?? who.name ?? 'Named'}${n > 1 ? ` (${n.toLocaleString()})` : ''}`, 'ok');
       return r;
     });
 
@@ -323,6 +328,46 @@ class People {
         });
       return r;
     });
+
+  /** The face to show a subject by (their profile photo); null: the best one again. */
+  setCover = (who: { id: number; name: string | null }, det: number | null) =>
+    this.run('Not changed', async () => {
+      await api.updateSubject(who.id, { cover: det });
+      store.toast(det == null ? 'Back to the automatic photo' : `Profile photo${who.name ? ` of ${who.name}` : ''} set`, 'ok');
+    });
+
+  /** Draw a face or a pet on a photo: the AI engine looks at that part again, closer
+   * up. Answers the new detection's id. */
+  addBox = async (photo: number, box: [number, number, number, number], kind: DetKind): Promise<number | null> => {
+    const r = await this.run('Box not added', () => api.addBox(photo, box, kind));
+    if (!r) return null;
+    const what = r.kind === 'face' ? 'face' : r.kind;
+    store.toast(r.found ? `Found the ${what}` : `${what === 'face' ? 'Face' : what === 'cat' ? 'Cat' : 'Dog'} added as drawn${r.matched ? '' : what === 'face' ? ': name it to tag it' : ''}`, 'ok', {
+      label: 'Undo',
+      run: () => this.deleteBox(r.id, true),
+    });
+    return r.id;
+  };
+
+  /** Adjust a box. */
+  moveBox = (id: number, box: [number, number, number, number]) => this.run('Box not changed', () => api.moveBox(id, box));
+
+  /** Delete a box (one you drew goes; the detector's is marked "not a face"). */
+  deleteBox = (id: number, quiet = false) =>
+    this.run('Box not deleted', async () => {
+      const r = await api.deleteBox(id);
+      if (quiet) return r;
+      if (r.ignored.length) store.toast('Box deleted', 'ok', { label: 'Undo', run: () => this.restore(r.ignored) });
+      else store.toast('Box deleted', 'ok');
+      return r;
+    });
+
+  /** Open the photo a detection is in, editing its box. */
+  editBox = async (s: Subject | null, d: Detection) => {
+    if (s) await this.openPhoto(s, d);
+    store.panels.faces = true;
+    this.editing = { photo: d.photo, select: d.id };
+  };
 
   pause = (paused: boolean) => this.run('Not changed', () => api.peopleControl({ pause: paused }));
   regroup = () =>

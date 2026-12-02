@@ -616,6 +616,17 @@ select.field option {
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
+/* Touch screens: menu rows a thumb can hit (44 px). */
+@media (pointer: coarse) {
+  .menu-item {
+    min-height: 2.75rem;
+    gap: 0.75rem;
+  }
+  .menu-item svg {
+    width: 1.125rem;
+    height: 1.125rem;
+  }
+}
 
 kbd {
   font-family: var(--font);

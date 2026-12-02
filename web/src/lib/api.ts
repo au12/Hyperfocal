@@ -617,7 +617,7 @@ export type DetKind = 'face' | 'dog' | 'cat';
 
 /** A face, dog or cat found in a photo. `box` is [x, y, w, h] on the upright photo
  * (0..1); state 0: found or suggested, 1: confirmed, 3: "not a face" (not a dog or cat);
- * src 1: a region from another app. */
+ * src 1: a region from another app, 2: a detector's box you adjusted, 3: a box you drew. */
 export interface Detection {
   id: number;
   photo: number;
@@ -626,7 +626,7 @@ export interface Detection {
   q: number;
   state: 0 | 1 | 3;
   sim: number | null;
-  src: 0 | 1;
+  src: 0 | 1 | 2 | 3;
   subject: number | null;
   score: number;
   /** Version for the crop URL. */
@@ -638,6 +638,8 @@ export interface Detection {
   taken?: number | null;
   /** You said what it is: a dog or a cat the face detector took for a face. */
   fixed?: boolean;
+  /** As a subject's cover: the one you picked as their profile photo. */
+  chosen?: boolean;
 }
 
 /** How a detection was before a "not this person": enough to take it back. */
@@ -856,7 +858,15 @@ export const api = {
   subject: (id: number) => req<Subject>('GET', `people/${id}`),
   subjectDetections: (id: number, p: { state?: 'auto' | 'confirmed' | 'all'; limit?: number; offset?: number }, signal?: AbortSignal) =>
     req<Detection[]>('GET', `people/${id}/detections`, undefined, p, signal),
-  updateSubject: (id: number, b: { name?: string | null; hidden?: boolean }) => req<{ ok: boolean }>('POST', `people/${id}`, b),
+  updateSubject: (id: number, b: { name?: string | null; hidden?: boolean; cover?: number | null }) => req<{ ok: boolean }>('POST', `people/${id}`, b),
+  /** Draw a face or a pet: looked at again closer up; `found` when the AI engine
+   * recognised it there (the box is then the engine's). */
+  addBox: (photo: number, box: [number, number, number, number], kind: DetKind | 'pet') =>
+    req<{ id: number; found: boolean; kind: DetKind; box: [number, number, number, number]; matched: boolean }>('POST', 'people/boxes', { photo, box, kind }),
+  /** Adjust a box (it gets a new embedding for what it now holds). */
+  moveBox: (id: number, box: [number, number, number, number]) => req<{ id: number; box: [number, number, number, number]; embedded: boolean }>('POST', `detection/${id}/box`, { box }),
+  /** Delete a box: one you drew goes; the detector's is marked "not a face" (`ignored`). */
+  deleteBox: (id: number) => req<{ deleted: boolean; ignored: number[] }>('DELETE', `detection/${id}`),
   deleteSubject: (id: number) => req<{ freed: number }>('DELETE', `people/${id}`),
   mergeSubjects: (from: number[], into: number) => req<{ subject: number; moved: number }>('POST', 'people/merge', { from, into }),
   assign: (ids: number[], who: { subject?: number; name?: string }) => req<{ subject: number }>('POST', 'people/assign', { ids, ...who }),

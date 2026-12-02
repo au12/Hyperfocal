@@ -69,6 +69,10 @@
   /** Where the image is on screen (CSS px in the stage), for the face overlay. */
   let imgRect = $state<{ x: number; y: number; w: number; h: number } | null>(null);
   let sheet = $state<null | 'info' | 'tools' | 'rate'>(null);
+  // Editing the faces' boxes needs the photo: a sheet over it closes.
+  $effect(() => {
+    if (people.editing) untrack(() => (sheet = null));
+  });
   let currentBmp: Decoded | null = null;
 
   // Debug mode: how long after moving to a photo (or settling on it after scrubbing) its

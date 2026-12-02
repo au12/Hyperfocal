@@ -23,7 +23,9 @@
   let loading = $state(true);
   let renaming = $state(false);
   let moving = $state(false);
-  let menu = $state<{ det: Detection; at: { x: number; y: number; w: number; h: number }; anchor: HTMLElement | null } | null>(null);
+  /** The face menu: for one face, or for all the selected ones when it was opened on one
+   * of several selected (`dets`). */
+  let menu = $state<{ det: Detection; dets: Detection[]; at: { x: number; y: number; w: number; h: number }; anchor: HTMLElement | null } | null>(null);
   const sel = new SvelteSet<number>();
   let anchor = -1;
   let ctl: AbortController | null = null;
@@ -399,7 +401,9 @@
     }
     const btn = e.type === 'contextmenu' ? null : (e.currentTarget as HTMLElement);
     const r = btn?.getBoundingClientRect();
-    menu = { det: d, at: r ? { x: r.left, y: r.top, w: r.width, h: r.height } : { x: e.clientX, y: e.clientY, w: 0, h: 0 }, anchor: btn };
+    // On one of several selected faces: the menu is for all of them.
+    const group = sel.has(d.id) && sel.size > 1 ? dets.filter((x) => sel.has(x.id)) : [];
+    menu = { det: d, dets: group, at: r ? { x: r.left, y: r.top, w: r.width, h: r.height } : { x: e.clientX, y: e.clientY, w: 0, h: 0 }, anchor: btn };
   }
 
   const selIds = () => [...sel];
@@ -484,6 +488,7 @@
           </div>
         {/if}
       </div>
+      <button class="btn ghost icon close" onclick={close} aria-label="Close" title="Close (Esc)"><Icon name="x" /></button>
       <div class="acts">
         {#if subject && !named && people.groups.length > 1}
           <div class="nav">
@@ -493,7 +498,7 @@
           </div>
         {/if}
         {#if subject}
-          <button class="btn sm" onclick={() => people.showPhotos(subject!)} title="Show these photos in the grid"><Icon name="grid" />{store.mobile ? '' : 'Show photos'}</button>
+          <button class="btn sm showall" onclick={() => people.showPhotos(subject!)} title="Show these photos in the grid"><Icon name="grid" />{store.mobile ? 'Photos' : 'Show photos'}</button>
           <Popover align="right" width="16.5rem">
             {#snippet trigger(toggle, open)}
               <button class="btn sm icon" class:on={open} onclick={toggle} aria-label="More" title="More"><Icon name="more" /></button>
@@ -501,6 +506,9 @@
             {#snippet children(closeMenu)}
               {#if named}
                 <button class="menu-item" onclick={() => { closeMenu(); renaming = true; }}><Icon name="edit" />Rename or merge…</button>
+              {/if}
+              {#if subject?.cover?.chosen}
+                <button class="menu-item" onclick={() => { closeMenu(); people.setCover(subject!, null); }}><Icon name="circle-user" />Back to the automatic photo</button>
               {/if}
               <button class="menu-item" onclick={() => { closeMenu(); people.setHidden(subject!, !subject!.hidden); }}>
                 <Icon name={subject!.hidden ? 'eye' : 'eye-off'} />{subject!.hidden ? 'Show again' : named ? 'Hide' : 'Hide (not of interest)'}
@@ -524,7 +532,6 @@
             {/snippet}
           </Popover>
         {/if}
-        <button class="btn ghost icon" onclick={close} aria-label="Close" title="Close (Esc)"><Icon name="x" /></button>
       </div>
     </header>
 
@@ -609,11 +616,7 @@
     {#if sel.size > 0}
       <div class="selbar glass" role="toolbar" aria-label="Selected faces" transition:rise={{ y: 18, scale: 0.96, duration: 280 }}>
         <span class="cnt tnum"><b>{sel.size}</b>{store.mobile ? '' : ' selected'}</span>
-        {#if moving}
-          <div class="mv">
-            <NameInput kind={detKind} compact exclude={id} onpick={moveTo} oncancel={() => (moving = false)} placeholder={isPet ? 'Which pet is it?' : 'Who is it?'} />
-          </div>
-        {:else}
+        {#if !moving}
           {#if tab === 'auto' && named}
             <button class="btn sm primary" onclick={() => confirmIds(selIds())} title={`Yes, ${subject?.name} (Y or Enter)`}><Icon name="check" />{store.mobile ? '' : 'Confirm'}</button>
           {/if}
@@ -623,7 +626,7 @@
             <Icon name={selFaces ? 'face-off' : 'ban'} />{store.mobile ? '' : notWord(selFaces ? 'face' : 'dog', sel.size).replace(/^n/, 'N')}
           </button>
           {#if selFaces || sel.size === 1}
-            <Popover align="right" width="14.5rem" up>
+            <Popover align="right" width="15.5rem" up>
               {#snippet trigger(toggle, open)}
                 <button class="btn sm icon" class:on={open} onclick={toggle} title="More" aria-label="More"><Icon name="more" /></button>
               {/snippet}
@@ -634,14 +637,40 @@
                   <button class="menu-item" onclick={() => { closeMenu(); kindIds(selIds(), 'cat'); }}><Icon name="cat" />{sel.size === 1 ? 'It’s a cat' : 'They’re cats'}</button>
                 {/if}
                 {#if sel.size === 1}
+                  {@const one = dets.find((x) => sel.has(x.id))}
                   {#if selFaces}<div class="menu-sep"></div>{/if}
-                  <button class="menu-item" onclick={() => { closeMenu(); const d = dets.find((x) => sel.has(x.id)); if (d && subject) people.openPhoto(subject, d); }}><Icon name="image" />Open the photo</button>
+                  {#if one && subject && subject.cover?.id !== one.id}
+                    <button class="menu-item" onclick={() => { closeMenu(); people.setCover(subject!, one.id); sel.clear(); }}><Icon name="circle-user" />Use as profile photo</button>
+                  {/if}
+                  <button class="menu-item" onclick={() => { closeMenu(); if (one && subject) people.openPhoto(subject, one); }}><Icon name="image" />Open the photo</button>
+                  <button class="menu-item" onclick={() => { closeMenu(); if (one && subject) people.editBox(subject, one); }}><Icon name="square-dashed" />Adjust the box…</button>
                 {/if}
               {/snippet}
             </Popover>
           {/if}
           <button class="btn sm ghost icon" onclick={() => sel.clear()} title={'Clear the selection' + store.keyHint('selectNone')} aria-label="Clear the selection"><Icon name="x" /></button>
         {/if}
+      </div>
+    {/if}
+
+    {#if moving && sel.size > 0}
+      <!-- Who the selected faces are: a panel of its own near the top, so the names
+           (and a phone's keyboard) have the room under it. -->
+      <div class="mover-scrim" role="presentation" onclick={(e) => e.target === e.currentTarget && (moving = false)}>
+        <div class="mover" role="dialog" aria-label={isPet ? 'Which pet is it?' : 'Who is it?'}>
+          <div class="mv-head">
+            <div class="mv-faces" class:pet={isPet}>
+              {#each dets.filter((d) => sel.has(d.id)).slice(0, 5) as d (d.id)}<img src={urls.crop(d)} alt="" />{/each}
+              {#if sel.size > 5}<span class="more-n tnum">+{(sel.size - 5).toLocaleString()}</span>{/if}
+            </div>
+            <div class="mv-title">
+              <b>{isPet ? (sel.size === 1 ? 'Which pet is it?' : 'Which pet are they?') : sel.size === 1 ? 'Who is it?' : 'Who are they?'}</b>
+              <span>{sel.size.toLocaleString()} {sel.size === 1 ? (isPet ? 'photo' : 'face') : isPet ? 'photos' : 'faces'}{named ? ` · not ${subject?.name}` : ''}</span>
+            </div>
+            <button class="btn ghost icon" onclick={() => (moving = false)} aria-label="Cancel" title="Cancel (Esc)"><Icon name="x" /></button>
+          </div>
+          <NameInput kind={detKind} inline exclude={id} onpick={moveTo} oncancel={() => (moving = false)} placeholder={isPet ? 'Type the pet’s name' : 'Type a name'} />
+        </div>
       </div>
     {/if}
   </div>
@@ -651,18 +680,23 @@
   {@const m = menu}
   <DetMenu
     det={m.det}
-    who={{ id: subject.id, name: subject.name }}
+    dets={m.dets}
+    who={{ id: subject.id, name: subject.name, cover: subject.cover?.chosen ? subject.cover.id : null }}
     at={m.at}
     anchor={m.anchor}
     showAll={false}
     onname={() => {
-      sel.clear();
-      sel.add(m.det.id);
+      if (m.dets.length < 2) {
+        sel.clear();
+        sel.add(m.det.id);
+      }
       moving = true;
     }}
     onopen={() => subject && people.openPhoto(subject, m.det)}
-    onleave={(how) => {
-      if (how === 'gone' || tab === 'auto') drop([m.det.id]);
+    onedit={() => subject && people.editBox(subject, m.det)}
+    onleave={(how, ids) => {
+      if (how === 'gone' || tab === 'auto') drop(ids);
+      if (m.dets.length > 1) sel.clear();
     }}
     onclose={() => (menu = null)}
   />
@@ -676,9 +710,24 @@
     max-height: none;
   }
   .head {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    grid-template-areas: 'av who acts close';
     align-items: center;
     gap: 0.875rem;
     padding: 1rem 1rem 1rem 1.25rem;
+  }
+  .head > .avatar {
+    grid-area: av;
+  }
+  .head > .who {
+    grid-area: who;
+  }
+  .head > .acts {
+    grid-area: acts;
+  }
+  .head > .close {
+    grid-area: close;
   }
   .avatar {
     width: 3.75rem;
@@ -1045,8 +1094,80 @@
   .selbar .cnt b {
     color: var(--text);
   }
-  .mv {
-    width: min(18rem, 60vw);
+  .mover-scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 8;
+    background: rgba(0, 0, 0, 0.5);
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    padding: max(8vh, 1rem) 1rem 1rem;
+    border-radius: inherit;
+    animation: mv-fade var(--dur) var(--ease-out);
+  }
+  @keyframes mv-fade {
+    from {
+      opacity: 0;
+    }
+  }
+  .mover {
+    width: min(26rem, 100%);
+    max-height: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 0.875rem;
+    border-radius: var(--r-lg);
+    background: var(--raised);
+    box-shadow: var(--shadow-2);
+    overflow: auto;
+    animation: pop-in 0.2s var(--ease-out);
+  }
+  .mv-head {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+  }
+  .mv-faces {
+    display: flex;
+    flex: none;
+  }
+  .mv-faces img,
+  .mv-faces .more-n {
+    width: 2.25rem;
+    height: 2.25rem;
+    border-radius: 50%;
+    object-fit: cover;
+    box-shadow: 0 0 0 2px var(--raised);
+    background: var(--surface-3);
+  }
+  .mv-faces.pet img {
+    border-radius: 0.625rem;
+  }
+  .mv-faces > * + * {
+    margin-left: -0.625rem;
+  }
+  .mv-faces .more-n {
+    display: grid;
+    place-items: center;
+    font-size: var(--fs-xs);
+    font-weight: 650;
+    color: var(--text-2);
+  }
+  .mv-title {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.0625rem;
+  }
+  .mv-title b {
+    font-weight: 650;
+  }
+  .mv-title span {
+    font-size: var(--fs-sm);
+    color: var(--text-3);
   }
   .selbar .wrong:hover {
     color: var(--negative);
@@ -1080,6 +1201,64 @@
   .warn :global(svg) {
     color: var(--negative);
   }
+  /* Touch: everything a thumb has to hit at least 44 px. */
+  @media (pointer: coarse) {
+    .head .btn {
+      height: 2.75rem;
+      min-width: 2.75rem;
+    }
+    .head .btn.icon {
+      width: 2.75rem;
+    }
+    .nav .btn.icon {
+      width: 2.75rem;
+      height: 2.5rem;
+    }
+    .subbar .seg > button {
+      min-height: 2.5rem;
+      padding-inline: 0.875rem;
+    }
+    .subbar .btn {
+      height: 2.5rem;
+      padding: 0 0.875rem;
+    }
+    .check {
+      width: 1.75rem;
+      height: 1.75rem;
+      left: 0.375rem;
+      top: 0.375rem;
+    }
+    .tb {
+      width: 2.375rem;
+      height: 2.375rem;
+    }
+    .tb.more {
+      width: 2.25rem;
+      height: 2.25rem;
+      right: 0.3125rem;
+      top: 0.3125rem;
+    }
+    .yn {
+      gap: 0.625rem;
+      bottom: 0.5rem;
+    }
+    .selbar {
+      gap: 0.5rem;
+      padding: 0.375rem 0.375rem 0.375rem 1rem;
+    }
+    .selbar .btn {
+      height: 2.75rem;
+      min-width: 2.75rem;
+      border-radius: 999px;
+    }
+    .selbar .btn.icon {
+      width: 2.75rem;
+    }
+    .mover .btn.icon {
+      width: 2.75rem;
+      height: 2.75rem;
+    }
+  }
   @media (hover: none) {
     .check {
       opacity: 0.85;
@@ -1112,23 +1291,45 @@
       border-radius: 0;
       padding-top: env(safe-area-inset-top);
     }
+    /* Phone: who it is on the first row (with the close button), the tools on a row
+       of their own under it, lined up. */
     .head {
-      flex-wrap: wrap;
-      gap: 0.625rem;
-      padding: 0.75rem 0.75rem 0.75rem 0.875rem;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-areas:
+        'av who close'
+        'acts acts acts';
+      column-gap: 0.75rem;
+      row-gap: 0.625rem;
+      padding: 0.75rem 0.5rem 0.625rem 0.875rem;
+    }
+    .head > .close {
+      align-self: start;
     }
     .avatar {
-      width: 3rem;
-      height: 3rem;
+      width: 3.25rem;
+      height: 3.25rem;
     }
     .who h2 {
       font-size: var(--fs-lg);
     }
+    .namefield {
+      width: 100%;
+    }
+    .acts {
+      justify-content: flex-end;
+      gap: 0.5rem;
+      padding-right: 0.375rem;
+    }
     .nav {
-      margin-right: 0;
+      margin-right: auto;
     }
     .nav span {
-      min-width: 0;
+      min-width: 4.5rem;
+      font-weight: 600;
+    }
+    .mover-scrim {
+      padding-top: calc(env(safe-area-inset-top) + 0.75rem);
+      padding-inline: 0.5rem;
     }
     .subbar {
       padding: 0.5rem 0.75rem;

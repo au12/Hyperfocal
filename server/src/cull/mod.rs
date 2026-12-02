@@ -56,9 +56,9 @@ pub const PORTRAIT_MIN_H: f64 = 0.08;
 pub const GROUP_MIN: i64 = 3;
 /// A face People & pets found that is surely a face (SQL on `detections`): the detector
 /// was sure of it, or it is clear enough to recognise, or someone named or confirmed it,
-/// or another app marked it. Shapes the detector half-took for a face (a sculpture, a
+/// or another app marked it, or you drew it. Shapes the detector half-took for a face (a sculpture, a
 /// pattern) are left out of culling and of the people filters.
-pub const REAL_FACE: &str = "(score >= 0.8 OR quality >= 0.15 OR state = 1 OR source = 1)";
+pub const REAL_FACE: &str = "(score >= 0.8 OR quality >= 0.15 OR state = 1 OR source != 0)";
 
 pub fn migrate(c: &Connection) -> Result<()> {
     c.execute_batch(

@@ -17,6 +17,7 @@
 //! confirmed, so the names survive a lost index (they are read back on analysis).
 
 pub mod api;
+pub mod boxes;
 pub mod engine;
 pub mod index;
 pub mod regions;
@@ -50,6 +51,16 @@ pub const IGNORED: i64 = 3;
 pub const SRC_DETECTED: i64 = 0;
 /// A named region another app wrote that matches no detection.
 pub const SRC_XMP: i64 = 1;
+/// A detector's box you adjusted: kept as it is when the photo is analysed again (the
+/// detector's box for the same face does not move it back).
+pub const SRC_MANUAL: i64 = 2;
+/// A box you drew: kept as it is, and kept when the detector does not find it at all.
+pub const SRC_DRAWN: i64 = 3;
+
+/// A box you drew or adjusted (see `SRC_MANUAL`, `SRC_DRAWN`).
+pub fn yours_box(source: i64) -> bool {
+    source == SRC_MANUAL || source == SRC_DRAWN
+}
 
 /// `detections.kind_fixed`: who says what a detection is. The detector, or you: a face
 /// the face detector found on a dog or a cat that you turned into one ("It's a cat").
@@ -168,6 +179,10 @@ pub fn migrate(c: &Connection) -> Result<()> {
         c.execute_batch("ALTER TABLE detections ADD COLUMN kind_fixed INTEGER NOT NULL DEFAULT 0;")?;
     }
     c.execute_batch("CREATE INDEX IF NOT EXISTS detections_kind_pending ON detections(photo_id) WHERE kind_fixed = 1;")?;
+    // The face you picked to show a person or pet (their profile photo); NULL: the best one.
+    if !crate::db::has_column(c, "subjects", "cover_id")? {
+        c.execute_batch("ALTER TABLE subjects ADD COLUMN cover_id INTEGER;")?;
+    }
     Ok(())
 }
 
