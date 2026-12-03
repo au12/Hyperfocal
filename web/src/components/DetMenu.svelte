@@ -8,6 +8,7 @@
   import type { Detection } from '../lib/api';
   import { kindWord, people } from '../lib/people.svelte';
   import { store } from '../lib/store.svelte';
+  import { portal } from '../lib/portal';
   import Icon from './Icon.svelte';
 
   let {
@@ -65,11 +66,6 @@
   const isCover = $derived(!!who && who.cover === det.id);
   /** A phone: a sheet from the bottom rather than a popover. */
   const sheet = $derived(store.mobile);
-
-  function portal(node: HTMLElement) {
-    document.body.appendChild(node);
-    return { destroy: () => node.remove() };
-  }
 
   onMount(() => {
     if (el && !sheet) {
@@ -129,12 +125,13 @@
   }
 </script>
 
+<div class="portal" use:portal>
+<!-- One root, moved to <body> as a whole: lib/portal.ts says why it must be one. -->
 {#if sheet}
-  <div class="backdrop" use:portal role="presentation" onclick={onclose} oncontextmenu={(e) => e.preventDefault()}></div>
+  <div class="backdrop" role="presentation" onclick={onclose} oncontextmenu={(e) => e.preventDefault()}></div>
 {/if}
 <div
   bind:this={el}
-  use:portal
   class="pop detmenu"
   class:sheet
   class:up={pos?.up}
@@ -201,6 +198,7 @@
   {#if sheet}
     <button class="menu-item cancel" onclick={onclose}>Cancel</button>
   {/if}
+</div>
 </div>
 
 <style>

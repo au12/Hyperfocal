@@ -552,9 +552,20 @@ class Store {
   };
 
   // ------------------------------------------------------------ boot
+  /** Booting back into People & pets (a reload there): opening the place from the address
+   * leaves the view alone, so the photos don't show first. */
+  private keepPeople = false;
+
   init = async () => {
     applyTheme(this.settings.theme);
     setOffline(this.settings.offlineCache);
+    const back = nav.resumingPeople();
+    if (back) {
+      people.tab = back.tab;
+      this.view = 'people';
+      people.open = back.subject;
+      this.keepPeople = true;
+    }
     try {
       this.status = await api.status();
       if (this.status.auth && !this.status.logged_in) {
@@ -567,10 +578,10 @@ class Store {
       this.toast(`Server unreachable: ${(e as Error).message}`, 'error');
       return;
     }
+    people.loadStatus();
     await this.loadTree();
     this.connectEvents();
     document.addEventListener('visibilitychange', this.onVisibility);
-    people.loadStatus();
     tuning.load();
     await Promise.all([this.loadCollections().catch(() => {}), albums.load()]);
     this.loadTimeline();
@@ -596,7 +607,8 @@ class Store {
       if (start != null) await this.openFolder(start, false);
     }
     const p = Number(hash.get('p'));
-    if (p && this.index.has(p)) this.openLoupe(this.index.get(p)!);
+    if (p && this.index.has(p) && !this.keepPeople) this.openLoupe(this.index.get(p)!);
+    this.keepPeople = false;
     window.addEventListener('hashchange', this.onHash);
     nav.start();
   };
@@ -904,6 +916,7 @@ class Store {
   // ------------------------------------------------------------ list
   openFolder = async (id: number, fromUser = true) => {
     if (fromUser) {
+      this.keepPeople = false;
       this.toGrid();
       this.query = '';
       this.dateRange = null;
@@ -1009,6 +1022,7 @@ class Store {
   /** Leaves Locations or People & pets for the photo grid: from Locations, back to
    * where the grid was before it (M, G, Esc, the Photos tab). */
   showPhotos = async () => {
+    this.keepPeople = false;
     if (this.collection?.id !== LOCATIONS.id) {
       this.view = 'grid';
       return;
@@ -1091,6 +1105,7 @@ class Store {
   /** The photo grid, for a sidebar pick or a link that shows other photos next: the way
    * back from Locations is forgotten. */
   toGrid = () => {
+    if (this.keepPeople) return;
     this.beforeMap = null;
     if (this.view !== 'grid') this.view = 'grid';
   };

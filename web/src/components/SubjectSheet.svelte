@@ -4,6 +4,7 @@
   import { api, urls, type Detection, type Subject } from '../lib/api';
   import { notWord, people, subjectLabel } from '../lib/people.svelte';
   import { store } from '../lib/store.svelte';
+  import { nav } from '../lib/nav.svelte';
   import { actionFor } from '../lib/keys';
   import { rise, segmented } from '../lib/motion';
   import { hitTest, indexAt, rowsOfChildren, type LRow } from '../lib/layout';
@@ -75,6 +76,43 @@
    * through stay. */
   let want = PAGE;
   let reloading = false;
+  // Where the open sheet's list was (its tab, how far down, how many faces were loaded),
+  // for this browser tab's session: a reload comes back to it.
+  const SHEET_KEY = 'hf.sheetScroll';
+  type SheetSaved = { id: number; tab: typeof tab; top: number; count: number };
+  function readSheet(): SheetSaved | null {
+    try {
+      return JSON.parse(sessionStorage.getItem(SHEET_KEY) ?? 'null') as SheetSaved | null;
+    } catch {
+      return null;
+    }
+  }
+  let lastPlace: SheetSaved | null = null;
+  let placeTimer: ReturnType<typeof setTimeout> | undefined;
+  function savePlace() {
+    clearTimeout(placeTimer);
+    if (!lastPlace) return;
+    try {
+      sessionStorage.setItem(SHEET_KEY, JSON.stringify(lastPlace));
+    } catch {
+      /* private mode */
+    }
+    lastPlace = null;
+  }
+  /** Read while the list is on screen (a removed one says 0). */
+  function notePlace() {
+    if (!body || resumeTop != null) return;
+    lastPlace = { id, tab, top: Math.round(body.scrollTop), count: dets.length };
+    clearTimeout(placeTimer);
+    placeTimer = setTimeout(savePlace, 150);
+  }
+  /** Coming back after a reload: how many faces to load at first, and where to scroll. */
+  let resumeWant = 0;
+  let resumeTop: number | null = null;
+
+  /** The last load failed (the server out of reach, the page unloading). */
+  let failed = false;
+  let failedAt = 0;
 
   /**
    * - `reset`: the first page (another subject or tab), from the top.
@@ -89,7 +127,10 @@
       // A reload on its way has the old count: start it again with the new one.
       if (reloading) mode = 'reload';
     }
-    if (mode === 'reset') want = PAGE;
+    if (mode === 'reset') {
+      want = Math.max(PAGE, resumeWant);
+      resumeWant = 0;
+    }
     ctl?.abort();
     const c = new AbortController();
     ctl = c;
@@ -117,17 +158,30 @@
         if (a) restoreAnchor(a);
       } else {
         dets = page;
-        if (body) body.scrollTop = 0;
+        const top = resumeTop;
+        resumeTop = null;
+        if (top != null) {
+          await tick();
+          if (body) body.scrollTop = top;
+        } else if (body) body.scrollTop = 0;
       }
       for (const s of [...sel]) if (!dets.some((d) => d.id === s)) sel.delete(s);
+      failed = false;
     } catch {
-      /* aborted */
+      // Aborted (a newer load took over), or the request failed. A failure stops the
+      // next page from coming by itself: "Show more" (or scrolling again) tries again.
+      // Without this, a failing request was retried as fast as it failed: 23,736 times
+      // in seconds on an iPad while the page was going away.
+      if (!c.signal.aborted) {
+        failed = true;
+        failedAt = Date.now();
+      }
     } finally {
       if (ctl === c) {
         loading = false;
         reloading = false;
         await tick();
-        nearEnd();
+        if (!failed) nearEnd();
       }
     }
   }
@@ -157,6 +211,8 @@
   /** Close to the end of the list: the next page comes by itself. */
   function nearEnd() {
     if (!body || !more || loading) return;
+    // After a failure, scrolling tries again at most every few seconds.
+    if (failed && Date.now() - failedAt < 3000) return;
     if (body.scrollTop + body.clientHeight > body.scrollHeight - Math.max(600, body.clientHeight)) loadDets('more');
   }
 
@@ -178,15 +234,25 @@
     untrack(async () => {
       menu = null;
       const other = shown !== id;
+      let back: SheetSaved | null = null;
       if (other) {
+        savePlace();
         shown = id;
         sel.clear();
         moving = false;
         after = null;
+        const saved = nav.takeResumedSheet(id) ? readSheet() : null;
+        back = saved?.id === id ? saved : null;
       }
       const restart = await loadSubject();
       if (people.open !== id) return;
-      loadDets(other || restart ? 'reset' : 'reload');
+      // The tab the reload left, if this subject still has it.
+      if (back && subject && (back.tab === 'all') === !subject.name && (back.tab !== 'auto' || subject.review > 0)) {
+        tab = back.tab;
+        resumeWant = back.count;
+        resumeTop = back.top > 0 ? back.top : null;
+      }
+      loadDets(other || restart || back ? 'reset' : 'reload');
     });
   });
 
@@ -239,7 +305,12 @@
       }
     };
     window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+    window.addEventListener('pagehide', savePlace);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('pagehide', savePlace);
+      savePlace();
+    };
   });
 
   function close() {
@@ -561,6 +632,7 @@
     <div class="body" class:selecting={sel.size > 0} bind:this={body} onpointerdown={onBodyDown} onclickcapture={ranges.clickCapture} onscroll={() => {
       ranges.refresh();
       nearEnd();
+      notePlace();
     }} role="presentation">
       <div class="facewrap">
       <div class="faces" bind:this={faces}>

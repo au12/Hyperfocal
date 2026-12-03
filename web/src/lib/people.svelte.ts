@@ -29,6 +29,15 @@ export function unknownLabel(d: Detection): string {
   return d.kind === 'face' ? 'Unknown person' : `Unknown ${kindWord(d.kind)}`;
 }
 
+const ENABLED_KEY = 'hf.peopleOn';
+let wasEnabled = (() => {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(ENABLED_KEY) === '1';
+  } catch {
+    return false;
+  }
+})();
+
 class People {
   status = $state<PeopleStatus | null>(null);
   tab = $state<PeopleTab>('person');
@@ -65,16 +74,28 @@ class People {
   private listTimer: ReturnType<typeof setTimeout> | null = null;
   private statusAt = 0;
 
-  /** People and pets are available: face recognition is on, or names exist. */
+  /** People and pets are available: face recognition is on, or names exist. Until the
+   * server has said, the answer it gave last time in this browser, so the People tab and
+   * button don't pop in a moment after the page loads. */
   get enabled(): boolean {
     const s = this.status;
-    return !!s && (s.status.enabled || s.people + s.pets + s.groups > 0);
+    if (!s) return wasEnabled;
+    return s.status.enabled || s.people + s.pets + s.groups > 0;
   }
 
   loadStatus = async () => {
     this.statusAt = Date.now();
     try {
       this.status = await api.peopleStatus();
+      const on = this.enabled;
+      if (on !== wasEnabled) {
+        wasEnabled = on;
+        try {
+          localStorage.setItem(ENABLED_KEY, on ? '1' : '0');
+        } catch {
+          /* private mode: just slower to show */
+        }
+      }
     } catch {
       /* keep the last one */
     }

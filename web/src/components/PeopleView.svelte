@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { urls, type Subject } from '../lib/api';
-  import { people, subjectLabel } from '../lib/people.svelte';
+  import { people, subjectLabel, type PeopleTab } from '../lib/people.svelte';
   import { store } from '../lib/store.svelte';
   import { mlProgress, mlState } from '../lib/ml';
   import { segmented } from '../lib/motion';
@@ -9,9 +9,79 @@
   import Popover from './Popover.svelte';
   import SubjectSheet from './SubjectSheet.svelte';
 
+  // Where the list was scrolled to, per tab, for this browser tab's session: coming back
+  // to People & pets (a reload, or from the photos) opens it where you left it.
+  const SCROLL_KEY = 'hf.peopleScroll';
+  type Saved = Partial<Record<PeopleTab, { top: number; singles: boolean }>>;
+  function readSaved(): Saved {
+    try {
+      return JSON.parse(sessionStorage.getItem(SCROLL_KEY) ?? '{}') as Saved;
+    } catch {
+      return {};
+    }
+  }
+  let scroller = $state<HTMLElement>();
+  /** A position to go back to once the lists are in. */
+  let restoreTo = $state<number | null>(null);
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The position last scrolled to (read while the list is on screen: a removed one says 0). */
+  let lastTop: { tab: PeopleTab; top: number } | null = null;
+  function save() {
+    clearTimeout(saveTimer);
+    if (lastTop == null) return;
+    const all = readSaved();
+    all[lastTop.tab] = { top: lastTop.top, singles: people.showSingles };
+    lastTop = null;
+    try {
+      sessionStorage.setItem(SCROLL_KEY, JSON.stringify(all));
+    } catch {
+      /* private mode */
+    }
+  }
+  function onScroll() {
+    // Not while going back to a saved place (the list is still filling in).
+    if (restoreTo != null || !scroller) return;
+    lastTop = { tab: people.tab, top: Math.round(scroller.scrollTop) };
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(save, 150);
+  }
+
   onMount(() => {
+    const saved = readSaved()[people.tab];
+    // The groups of a single photo were showing: show them again, or the place is gone.
+    if (saved?.singles) people.showSingles = true;
     people.loadStatus();
     people.load();
+    if (saved && saved.top > 0) restoreTo = saved.top;
+    window.addEventListener('pagehide', save);
+    return () => {
+      window.removeEventListener('pagehide', save);
+      save();
+    };
+  });
+
+  // People ⇄ Pets: each tab opens where it was left.
+  let shownTab = people.tab;
+  $effect(() => {
+    const t = people.tab;
+    untrack(() => {
+      if (t === shownTab) return;
+      shownTab = t;
+      const top = readSaved()[t]?.top ?? 0;
+      restoreTo = top > 0 ? top : null;
+    });
+  });
+
+  $effect(() => {
+    if (restoreTo == null || people.loading || !scroller) return;
+    void people.named;
+    void people.groups;
+    untrack(async () => {
+      const top = restoreTo;
+      await tick();
+      if (scroller && top != null) scroller.scrollTop = top;
+      restoreTo = null;
+    });
   });
 
   const st = $derived(people.status);
@@ -119,7 +189,7 @@
     </Popover>
   </div>
 
-  <div class="scroll">
+  <div class="scroll" bind:this={scroller} onscroll={onScroll}>
     {#if st && !people.enabled}
       <div class="empty-state">
         <div class="art"><Icon name="scan-face" size={40} /></div>

@@ -736,6 +736,13 @@ export function apiUrl(path: string, params?: Record<string, unknown>): string {
 /** Whether the last answer came from the offline copies (service worker) or the
  * server could not be reached; the store shows it. */
 let offline = false;
+/** The page is going away (a reload, a link): Safari fails every fetch still running
+ * with "Load failed", which says nothing about the server. */
+let leaving = false;
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => (leaving = true));
+  window.addEventListener('pageshow', () => (leaving = false));
+}
 function setNet(o: boolean) {
   if (o === offline) return;
   offline = o;
@@ -753,7 +760,7 @@ async function req<T>(method: string, path: string, body?: unknown, params?: Rec
       signal,
     });
   } catch (e) {
-    if (e instanceof TypeError) {
+    if (e instanceof TypeError && !leaving) {
       setNet(true);
       tel.error('network', `${method} ${routeOf(apiUrl(path)) ?? path}: ${e.message}`);
     }

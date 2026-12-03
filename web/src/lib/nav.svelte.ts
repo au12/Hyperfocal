@@ -244,12 +244,55 @@ async function restore(s: Snap) {
   store.dialog = s.dialog;
 }
 
+/** What the page showed before a reload, when that was more than the address says: the
+ * People & pets view (its tab and the open sheet), a dialog. The address only holds the
+ * place and the photo; the history entry survives the reload and holds the rest. */
+function resumable(): Snap | null {
+  const e = entryNow();
+  if (!e || started) return null;
+  return e.snap.view === 'people' || e.snap.dialog ? e.snap : null;
+}
+
+/** Back where the reload left: on the same place only (an address edited by hand before
+ * the reload wins). */
+function resume(s: Snap) {
+  if (placeKey(store.place()) !== placeKey(s.place)) return;
+  if (s.view === 'people') {
+    if (people.tab !== s.tab) people.setTab(s.tab);
+    if (store.view !== 'people') store.openPeople();
+    if (s.subject != null) people.open = s.subject;
+  }
+  if (s.dialog && !store.dialog) store.dialog = s.dialog;
+}
+
+/** The sheet a reload is coming back to: it opens where it was scrolled to. */
+let resumedSheet: number | null = null;
+
 export const nav = {
+  /** The People & pets tab (and sheet) to open at once while the library loads after a
+   * reload there, so the screen doesn't show the photos first (null: nothing to come
+   * back to). */
+  resumingPeople(): { tab: PeopleTab; subject: number | null } | null {
+    const s = resumable();
+    if (s?.view !== 'people') return null;
+    resumedSheet = s.subject;
+    return { tab: s.tab, subject: s.subject };
+  },
+
+  /** Is this sheet the one a reload came back to? Answers true once. */
+  takeResumedSheet(id: number): boolean {
+    const r = resumedSheet === id;
+    resumedSheet = null;
+    return r;
+  },
+
   /** Called once the library has opened what the address asked for. */
   start() {
     if (started) return;
+    const back = resumable();
     started = true;
     window.addEventListener('popstate', onPop);
+    if (back) resume(back);
     const s = snapshot();
     lastKey = keyOf(s);
     lastSnap = s;

@@ -147,6 +147,10 @@ body {
   -webkit-tap-highlight-color: transparent;
   overscroll-behavior: none;
 }
+/* What lib/portal.ts moves to <body> as one: no box of its own. */
+.portal {
+  display: contents;
+}
 #app {
   height: 100%;
   animation: app-in 0.5s var(--ease-out);

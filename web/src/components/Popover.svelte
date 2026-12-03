@@ -3,6 +3,7 @@
   import { tick } from 'svelte';
   import { pop, slide, fade } from '../lib/motion';
   import { store } from '../lib/store.svelte';
+  import { portal } from '../lib/portal';
 
   let {
     trigger,
@@ -36,14 +37,6 @@
   let shift = $state(0);
   let upNow = $state(false);
   const asSheet = $derived(sheet && store.mobile);
-
-  /** A sheet lives at the end of the page, not inside its trigger: an ancestor that is a
-   * containing block or stacking context (a container-query toolbar on iPad Safari, a bar
-   * with backdrop-filter) would otherwise trap its `position: fixed` under what follows. */
-  function portal(node: HTMLElement) {
-    document.body.appendChild(node);
-    return { destroy: () => node.remove() };
-  }
 
   function toggle() {
     open = !open;
@@ -110,8 +103,13 @@
   {@render trigger(toggle, open)}
   {#if open}
     {#if asSheet}
-      <div class="sheet-scrim" use:portal transition:fade={{ duration: 180 }} onclick={close} role="presentation"></div>
-      <div class="sheet" use:portal role="dialog" aria-label={label || undefined} bind:this={box} transition:slide={{ duration: 260, y: 100 }}>
+      <div class="portal" use:portal>
+      <!-- A sheet lives at the end of the page, not inside its trigger: an ancestor that is
+           a containing block or stacking context (a container-query toolbar on iPad Safari,
+           a bar with backdrop-filter) would otherwise trap its `position: fixed` under what
+           follows. Scrim and sheet move as one: lib/portal.ts. -->
+      <div class="sheet-scrim" transition:fade={{ duration: 180 }} onclick={close} role="presentation"></div>
+      <div class="sheet" role="dialog" aria-label={label || undefined} bind:this={box} transition:slide={{ duration: 260, y: 100 }}>
         <div class="grab" aria-hidden="true"></div>
         {#if label && !flush}
           <div class="sheet-head">
@@ -120,6 +118,7 @@
           </div>
         {/if}
         <div class="sheet-body" class:flush>{@render children(close)}</div>
+      </div>
       </div>
     {:else}
       <div
