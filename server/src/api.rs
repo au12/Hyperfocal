@@ -28,7 +28,9 @@ pub struct ApiError(pub(crate) StatusCode, pub(crate) String);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.0, Json(json!({ "error": self.1 }))).into_response()
+        let mut r = (self.0, Json(json!({ "error": &self.1 }))).into_response();
+        r.extensions_mut().insert(crate::telemetry::http::ErrorText(self.1));
+        r
     }
 }
 

@@ -22,6 +22,8 @@
   import { openIn } from '../lib/openin.svelte';
   import Popover from './Popover.svelte';
   import OpenInItems from './OpenInItems.svelte';
+  import { contextMenu, type MenuBuilder } from '../lib/menu.svelte';
+  import { photoMenu } from '../lib/photoMenu';
   import { tel } from '../lib/telemetry';
 
   let stage: HTMLDivElement | undefined = $state();
@@ -784,6 +786,8 @@
   }
 
   function onPointerDown(e: PointerEvent) {
+    // The right button opens the photo's menu (a contextmenu event), it doesn't pan.
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     canvas?.setPointerCapture(e.pointerId);
     const [x, y] = devXY(e);
     pointers.set(e.pointerId, { x, y });
@@ -956,6 +960,13 @@
       document.removeEventListener('touchmove', multi);
     };
   });
+
+  /** A right-click on the photo: what can be done with it (the faces drawn over it have
+   * menus of their own). */
+  function stageMenu(_el: HTMLElement, t: HTMLElement): MenuBuilder | null {
+    if (t !== canvas && !t.closest('.fallback')) return null;
+    return () => photoMenu('loupe');
+  }
 </script>
 
 <div class="loupe" class:chrome-off={!chrome} class:no-zoom={toolsOpen}>
@@ -1046,7 +1057,7 @@
   </header>
 
   <div class="body">
-    <div class="stage" bind:this={stage}>
+    <div class="stage" bind:this={stage} use:contextMenu={{ build: stageMenu, hold: false }}>
       <canvas
         bind:this={canvas}
         class:grab={!fit}

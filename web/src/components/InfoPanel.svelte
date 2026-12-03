@@ -14,7 +14,7 @@
   import * as arrange from '../lib/arrange.svelte';
   import { DEFAULT_ORDER, INFO_NAMES } from '../lib/arrange.svelte';
   import { albums } from '../lib/albums.svelte';
-  import { openIn } from '../lib/openin.svelte';
+  import { copyText, openIn } from '../lib/openin.svelte';
   import CullInfo from './CullInfo.svelte';
   import { cull } from '../lib/cull.svelte';
 
@@ -103,9 +103,22 @@
       const id = key.slice(5);
       return () => sectionMenu(id);
     }
-    // The photo's name and folder: the browser's own menu (to copy them).
-    if (target.closest('.head')) return null;
+    // The photo's name and folder: copy them.
+    if (target.closest('.head')) {
+      const det = d;
+      if (!det) return null;
+      return () => [
+        { kind: 'label', text: det.name },
+        item('Copy the file name', 'copy', () => copy(det.name, 'File name copied')),
+        item('Copy the folder', 'copy', () => copy(det.folder || 'Library', 'Folder copied')),
+        item('Open the folder', 'folder-open', () => store.openFolder(det.folder_id)),
+      ];
+    }
     return panelMenu;
+  }
+  async function copy(text: string, done: string) {
+    if (await copyText(text)) store.toast(done, 'ok', undefined, 2000);
+    else store.toast(`Couldn’t copy: ${text}`, 'error');
   }
   const coord = (v: number | null, pos: string, neg: string) => (v == null ? '' : `${Math.abs(v).toFixed(5)}° ${v >= 0 ? pos : neg}`);
 </script>

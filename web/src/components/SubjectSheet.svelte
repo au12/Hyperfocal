@@ -7,6 +7,7 @@
   import { nav } from '../lib/nav.svelte';
   import { actionFor } from '../lib/keys';
   import { rise, segmented } from '../lib/motion';
+  import { swallowClick } from '../lib/menu.svelte';
   import { hitTest, indexAt, rowsOfChildren, type LRow } from '../lib/layout';
   import { RangeSelect, type MarqueeMode } from '../lib/rangeSelect.svelte';
   import DetMenu from './DetMenu.svelte';
@@ -49,20 +50,33 @@
    * taken out (the group goes away), the sheet goes on to that one instead of closing. */
   let after: number | null = null;
 
-  /** Loads the subject. Answers whether the tab had to change (its list then starts over). */
-  async function loadSubject(): Promise<boolean> {
+  /** Loads subject `sid`. Answers whether the tab had to change (its list then starts
+   * over), or null when the sheet has gone on to another subject meanwhile: the answer
+   * is then dropped. (It used to be kept: naming a group goes on to the next one while
+   * the reload the naming set off is still on its way, and whichever answer came last
+   * won. The sheet then showed the named one's header over the next group's faces, so
+   * Confirmed was empty, To review listed another group, and its buttons acted on the
+   * wrong one.) */
+  async function loadSubject(sid: number): Promise<boolean | null> {
     try {
-      const s = await api.subject(id);
+      const s = await api.subject(sid);
+      if (sid !== id) return null;
       const first = subject?.id !== s.id;
       subject = s;
       if (first) tab = s.name ? (s.review > 0 ? 'auto' : 'confirmed') : 'all';
-      else if (tab === 'auto' && s.review === 0) {
+      else if ((tab === 'all') !== !s.name) {
+        // Named here (the last group, so the sheet stays on it), or the name taken off:
+        // the tabs of what it is now.
+        tab = s.name ? (s.review > 0 ? 'auto' : 'confirmed') : 'all';
+        return true;
+      } else if (tab === 'auto' && s.review === 0) {
         tab = 'confirmed';
         return true;
       }
       if (!s.name) after = sibling(1);
       return first;
     } catch {
+      if (sid !== id) return null;
       // Merged into another or removed: on to the next group, if there was one.
       const n = after;
       after = null;
@@ -134,6 +148,7 @@
     ctl?.abort();
     const c = new AbortController();
     ctl = c;
+    const sid = id;
     loading = true;
     reloading = mode === 'reload';
     try {
@@ -142,11 +157,11 @@
       // The server answers at most 2,000 at a time.
       while (from + page.length < want) {
         const n = Math.min(2000, want - from - page.length);
-        const got = await api.subjectDetections(id, { state: tab, limit: n, offset: from + page.length }, c.signal);
+        const got = await api.subjectDetections(sid, { state: tab, limit: n, offset: from + page.length }, c.signal);
         page.push(...got);
         if (got.length < n) break;
       }
-      if (c.signal.aborted) return;
+      if (c.signal.aborted || sid !== id) return;
       more = from + page.length >= want;
       if (mode === 'more') {
         const have = new Set(dets.map((d) => d.id));
@@ -233,19 +248,28 @@
     void people.allRev;
     untrack(async () => {
       menu = null;
-      const other = shown !== id;
+      const sid = id;
+      const other = shown !== sid;
       let back: SheetSaved | null = null;
       if (other) {
         savePlace();
-        shown = id;
+        shown = sid;
         sel.clear();
         moving = false;
+        renaming = false;
         after = null;
-        const saved = nav.takeResumedSheet(id) ? readSheet() : null;
-        back = saved?.id === id ? saved : null;
+        // Nothing of the one before stays on screen (or under the buttons) meanwhile.
+        ctl?.abort();
+        ctl = null;
+        subject = null;
+        dets = [];
+        more = false;
+        loading = true;
+        const saved = nav.takeResumedSheet(sid) ? readSheet() : null;
+        back = saved?.id === sid ? saved : null;
       }
-      const restart = await loadSubject();
-      if (people.open !== id) return;
+      const restart = await loadSubject(sid);
+      if (restart === null || sid !== id || people.open !== sid) return;
       // The tab the reload left, if this subject still has it.
       if (back && subject && (back.tab === 'all') === !subject.name && (back.tab !== 'auto' || subject.review > 0)) {
         tab = back.tab;
@@ -342,7 +366,7 @@
   }
 
   async function onName(p: { subject?: number; name: string }) {
-    if (!subject) return;
+    if (!subject || subject.id !== id) return;
     renaming = false;
     const wasNamed = !!subject.name;
     const next = wasNamed ? null : sibling(1);
@@ -422,6 +446,14 @@
     marqueeEnd: (i) => {
       if (i != null) anchor = i;
     },
+    // Held and let go without sliding: the face's menu (the selection's, when it is one
+    // of several selected), where the finger is.
+    holdMenu: (i, x, y) => {
+      const d = dets[i];
+      if (!d) return;
+      swallowClick();
+      showMenu(d, { x, y, w: 0, h: 0 }, null);
+    },
   });
 
   $effect(() => {
@@ -440,17 +472,21 @@
 
   function onBodyDown(e: PointerEvent) {
     ranges.viewDown(e);
-    // The tiles' own buttons (✓, ✕, ⋯, Show more) are just buttons.
+    // Buttons of their own (Show more) are just buttons.
     const btn = (e.target as HTMLElement).closest('button');
     if (btn && !btn.classList.contains('pick')) return;
     if (!ranges.mousePress(e)) return;
     ranges.startBand(e);
   }
 
-  /** A long press on a touch screen selects (the ⋯ button has the menu there). */
+  /** A right click (or the keyboard's menu key): the face's menu. A held touch has its
+   * own handling (`holdMenu`), so the contextmenu some browsers send for it is dropped. */
   function onContext(d: Detection, e: MouseEvent) {
-    if (ranges.lastWasTouch) e.preventDefault();
-    else openMenu(d, e);
+    e.preventDefault();
+    e.stopPropagation();
+    if (ranges.lastWasTouch) return;
+    const r = !e.clientX && !e.clientY ? (e.currentTarget as HTMLElement).getBoundingClientRect() : null;
+    showMenu(d, r ? { x: r.left + 16, y: r.top + 24, w: 0, h: 0 } : { x: e.clientX, y: e.clientY, w: 0, h: 0 }, null);
   }
 
   function click(d: Detection, i: number, e: MouseEvent) {
@@ -463,18 +499,10 @@
     anchor = i;
   }
 
-  function openMenu(d: Detection, e: MouseEvent) {
-    e.preventDefault();
-    e.stopPropagation();
-    if (menu?.det.id === d.id) {
-      menu = null;
-      return;
-    }
-    const btn = e.type === 'contextmenu' ? null : (e.currentTarget as HTMLElement);
-    const r = btn?.getBoundingClientRect();
+  function showMenu(d: Detection, at: { x: number; y: number; w: number; h: number }, btn: HTMLElement | null) {
     // On one of several selected faces: the menu is for all of them.
     const group = sel.has(d.id) && sel.size > 1 ? dets.filter((x) => sel.has(x.id)) : [];
-    menu = { det: d, dets: group, at: r ? { x: r.left, y: r.top, w: r.width, h: r.height } : { x: e.clientX, y: e.clientY, w: 0, h: 0 }, anchor: btn };
+    menu = { det: d, dets: group, at, anchor: btn };
   }
 
   const selIds = () => [...sel];
@@ -525,6 +553,8 @@
     }
   }
 
+  /** A touch screen (an iPad shows the desktop layout but has no right click). */
+  const coarse = typeof matchMedia !== 'undefined' && matchMedia('(hover: none)').matches;
   const fmt = (n: number) => n.toLocaleString();
   /** How many faces the tab has in all. */
   const total = $derived(!subject ? 0 : tab === 'auto' ? subject.review : tab === 'confirmed' ? subject.confirmed : subject.review + subject.confirmed);
@@ -634,11 +664,21 @@
       nearEnd();
       notePlace();
     }} role="presentation">
+      {#if dets.length}
+        <p class="tip">
+          <Icon name="info" size={13} />
+          {#if store.mobile || coarse}
+            <span>Tap to select · hold and slide to select several · hold one for more</span>
+          {:else}
+            <span>Click to select · drag across faces or Shift-click to select several · right-click for more · double-click opens the photo</span>
+          {/if}
+        </p>
+      {/if}
       <div class="facewrap">
       <div class="faces" bind:this={faces}>
         {#each dets as d, i (d.id)}
           {@const s = sel.has(d.id)}
-          <div class="tile" class:sel={s} class:pet={isPet} class:menu={menu?.det.id === d.id}>
+          <div class="tile" class:sel={s} class:pet={isPet} class:menu={menu?.det.id === d.id} class:pressed={ranges.pressed === i}>
             <button
               class="pick"
               onclick={(e) => click(d, i, e)}
@@ -646,20 +686,13 @@
               ondblclick={() => subject && people.openPhoto(subject, d)}
               oncontextmenu={(e) => onContext(d, e)}
               aria-pressed={s}
-              title={`${d.file ?? ''}${d.taken ? ' · ' + when(d.taken) : ''}${d.sim != null ? ` · ${Math.round(d.sim * 100)}% alike` : ''}\n${store.mobile ? 'Tap to select · hold and slide to select several' : 'Click to select · drag across faces or Shift-click to select several · double-click to open the photo'}`}
+              title={`${d.file ?? ''}${d.taken ? ' · ' + when(d.taken) : ''}${d.sim != null ? ` · ${Math.round(d.sim * 100)}% alike` : ''}`}
             >
               <img src={urls.crop(d)} alt="" loading="lazy" draggable="false" />
             </button>
-            <span class="check" aria-hidden="true"><Icon name="check" size={13} stroke={2.6} /></span>
+            {#if s}<span class="check" aria-hidden="true"><Icon name="check" size={13} stroke={2.8} /></span>{/if}
             {#if tab === 'auto' && d.sim != null}<span class="sim tnum" title="How alike">{Math.round(d.sim * 100)}%</span>{/if}
             {#if d.q < 0.35 && d.kind === 'face'}<span class="poor" title="A poor view (small, blurred, turned away or masked): matched with more care"></span>{/if}
-            <button class="tb more" onclick={(e) => openMenu(d, e)} title="More" aria-label="More" aria-haspopup="menu"><Icon name="more" size={15} stroke={2.2} /></button>
-            {#if d.state === 0 && named}
-              <div class="yn">
-                <button class="tb ok" onclick={() => confirmIds([d.id])} title={`Yes, ${subject?.name}`} aria-label="Yes"><Icon name="check" size={15} stroke={2.4} /></button>
-                <button class="tb no" onclick={() => rejectIds([d.id])} title={`Not ${subject?.name}`} aria-label="No"><Icon name="x" size={15} stroke={2.4} /></button>
-              </div>
-            {/if}
           </div>
         {/each}
       </div>
@@ -941,6 +974,17 @@
     min-height: 0;
     padding: 1rem 1.25rem 5.5rem;
   }
+  .tip {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    margin: 0 0 0.75rem;
+    font-size: var(--fs-xs);
+    color: var(--text-3);
+  }
+  .tip :global(svg) {
+    flex: none;
+  }
   .facewrap {
     position: relative;
   }
@@ -986,22 +1030,19 @@
       transform var(--dur-slow) var(--ease-out),
       opacity var(--dur);
   }
-  .tile:hover .pick img {
-    transform: scale(1.04);
+  @media (hover: hover) {
+    .tile:hover .pick img {
+      transform: scale(1.04);
+    }
   }
-  .tile::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    pointer-events: none;
-    background: linear-gradient(180deg, rgba(0, 0, 0, 0.38), transparent 34%, transparent 60%, rgba(0, 0, 0, 0.5));
-    opacity: 0;
-    transition: opacity var(--dur);
+  .tile.menu {
+    box-shadow:
+      inset 0 0 0 1px var(--border),
+      0 0 0 2px color-mix(in srgb, var(--text) 45%, transparent);
   }
-  .tile:hover::after,
-  .tile.menu::after {
-    opacity: 1;
+  .tile.pressed .pick img {
+    transform: scale(0.94);
+    transition-duration: var(--dur);
   }
   .tile.sel {
     box-shadow:
@@ -1015,6 +1056,7 @@
   .tile.sel {
     background: color-mix(in srgb, var(--accent-strong) 30%, var(--surface-2));
   }
+  /* Only on the selected faces: unselected ones need no mark. */
   .check {
     position: absolute;
     z-index: 1;
@@ -1023,112 +1065,34 @@
     width: 1.375rem;
     height: 1.375rem;
     border-radius: 50%;
-    border: 1.5px solid rgba(255, 255, 255, 0.92);
-    background: rgba(0, 0, 0, 0.22);
-    color: transparent;
+    background: var(--accent-strong);
+    box-shadow:
+      0 0 0 1.5px rgba(255, 255, 255, 0.92),
+      0 2px 6px rgba(0, 0, 0, 0.35);
+    color: #fff;
     display: grid;
     place-items: center;
     pointer-events: none;
-    opacity: 0;
-    transform: scale(0.85);
-    transition:
-      opacity var(--dur-fast),
-      transform var(--dur) var(--ease-spring),
-      background-color var(--dur-fast);
+    animation: check-in var(--dur) var(--ease-spring);
   }
-  .tile:hover .check,
-  .selecting .check {
-    opacity: 1;
-    transform: none;
-  }
-  .tile.sel .check {
-    background: var(--accent-strong);
-    border-color: var(--accent-strong);
-    color: #fff;
-  }
-  .tb {
-    width: 1.75rem;
-    height: 1.75rem;
-    border: 0;
-    border-radius: 50%;
-    display: grid;
-    place-items: center;
-    cursor: pointer;
-    background: rgba(255, 255, 255, 0.92);
-    color: #15171c;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
-    transition:
-      background-color var(--dur-fast),
-      color var(--dur-fast),
-      transform var(--dur-fast) var(--ease-out),
-      opacity var(--dur-fast);
-  }
-  .tb:active {
-    transform: scale(0.9);
-  }
-  .tb.more {
-    position: absolute;
-    z-index: 1;
-    right: 0.375rem;
-    top: 0.375rem;
-    width: 1.625rem;
-    height: 1.625rem;
-    background: rgba(14, 15, 19, 0.62);
-    color: #fff;
-    backdrop-filter: blur(6px);
-    -webkit-backdrop-filter: blur(6px);
-    opacity: 0;
-  }
-  .tb.more:hover {
-    background: rgba(14, 15, 19, 0.85);
-  }
-  .tile:hover .tb.more,
-  .tile.menu .tb.more {
-    opacity: 1;
-  }
-  .yn {
-    position: absolute;
-    z-index: 1;
-    left: 0;
-    right: 0;
-    bottom: 0.4375rem;
-    display: flex;
-    justify-content: center;
-    gap: 0.375rem;
-    opacity: 0;
-    transform: translateY(4px);
-    transition:
-      opacity var(--dur-fast),
-      transform var(--dur) var(--ease-out);
-  }
-  .tile:hover .yn {
-    opacity: 1;
-    transform: none;
-  }
-  .tb.ok:hover {
-    background: #2fb874;
-    color: #fff;
-  }
-  .tb.no:hover {
-    background: #e0524f;
-    color: #fff;
+  @keyframes check-in {
+    from {
+      transform: scale(0.6);
+      opacity: 0;
+    }
   }
   .sim {
     position: absolute;
     z-index: 1;
-    left: 0.4375rem;
-    bottom: 0.4375rem;
-    padding: 0.0625rem 0.375rem;
+    left: 0.375rem;
+    bottom: 0.375rem;
+    padding: 0.0625rem 0.3125rem;
     border-radius: 999px;
-    background: rgba(14, 15, 19, 0.66);
+    background: rgba(14, 15, 19, 0.6);
     color: #e9ebf2;
-    font-size: 0.65625rem;
+    font-size: 0.625rem;
     font-weight: 650;
     pointer-events: none;
-    transition: opacity var(--dur-fast);
-  }
-  .tile:hover .sim {
-    opacity: 0;
   }
   .poor {
     position: absolute;
@@ -1140,9 +1104,6 @@
     border-radius: 50%;
     background: var(--critical);
     box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.4);
-  }
-  .tile:hover .poor {
-    opacity: 0;
   }
   .selbar {
     position: absolute;
@@ -1295,24 +1256,10 @@
       padding: 0 0.875rem;
     }
     .check {
-      width: 1.75rem;
-      height: 1.75rem;
+      width: 1.625rem;
+      height: 1.625rem;
       left: 0.375rem;
       top: 0.375rem;
-    }
-    .tb {
-      width: 2.375rem;
-      height: 2.375rem;
-    }
-    .tb.more {
-      width: 2.25rem;
-      height: 2.25rem;
-      right: 0.3125rem;
-      top: 0.3125rem;
-    }
-    .yn {
-      gap: 0.625rem;
-      bottom: 0.5rem;
     }
     .selbar {
       gap: 0.5rem;
@@ -1329,28 +1276,6 @@
     .mover .btn.icon {
       width: 2.75rem;
       height: 2.75rem;
-    }
-  }
-  @media (hover: none) {
-    .check {
-      opacity: 0.85;
-      transform: none;
-    }
-    .tb.more {
-      opacity: 1;
-    }
-    .yn {
-      opacity: 1;
-      transform: none;
-    }
-    .tile::after {
-      opacity: 0.7;
-    }
-    .sim {
-      bottom: auto;
-      top: 0.4375rem;
-      left: auto;
-      right: 2.375rem;
     }
   }
   @media (max-width: 760px) {

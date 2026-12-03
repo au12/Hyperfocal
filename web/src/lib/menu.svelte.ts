@@ -5,6 +5,10 @@
 export type MenuEntry =
   | { kind: 'label'; text: string }
   | { kind: 'sep' }
+  /** A row of five stars (`value`: the rating shown, 0 for none). */
+  | { kind: 'stars'; value: number; run: (rating: number) => void }
+  /** A row of the colour labels (`value`: the label shown). */
+  | { kind: 'labels'; value: string | null; colors: { color: string; name: string }[]; run: (color: string) => void }
   | {
       kind: 'item';
       text: string;
@@ -68,12 +72,14 @@ export interface ContextMenuOptions {
    * itself) where the press was (`target`); null leaves the browser's own menu. */
   build: (el: HTMLElement, target: HTMLElement) => MenuBuilder | null;
   /** A held touch only counts on elements matching this selector (default: anywhere), so
-   * holding text in a panel still selects it. */
-  hold?: string;
+   * holding text in a panel still selects it; false: a held touch never opens it (the
+   * view uses holding for something else). */
+  hold?: string | false;
 }
 
-/** Where the browser's own menu is the right one: fields, links, selected text. */
-function native(t: HTMLElement): boolean {
+/** Where the browser's own menu is the right one: fields, links, selected text. Anywhere
+ * else the app never shows it (see `noNativeMenus`). */
+export function native(t: HTMLElement): boolean {
   if (t.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], a[href]')) return true;
   const sel = window.getSelection();
   return !!sel && !sel.isCollapsed && sel.containsNode(t, true);
@@ -106,7 +112,7 @@ export function contextMenu(node: HTMLElement, options: ContextMenuOptions) {
   }
 
   function down(e: PointerEvent) {
-    if (e.pointerType === 'mouse' || !e.isPrimary) return;
+    if (e.pointerType === 'mouse' || !e.isPrimary || opts.hold === false) return;
     cancel();
     const t = e.target as HTMLElement;
     if (opts.hold && !t.closest(opts.hold)) return;
@@ -165,4 +171,19 @@ export function contextMenu(node: HTMLElement, options: ContextMenuOptions) {
       node.removeEventListener('contextmenu', contextmenu);
     },
   };
+}
+
+/** The browser's own context menu never shows over the app: where there is no menu of the
+ * app's (or it was already opened), a right-click does nothing. Fields, links and
+ * selected text keep the browser's (copy, paste, open in a new tab). Call once. */
+export function noNativeMenus() {
+  window.addEventListener('contextmenu', (e) => {
+    const t = e.target;
+    if (!(t instanceof HTMLElement)) {
+      // An SVG icon inside a button, say.
+      if (t instanceof Element && t.closest('svg')) e.preventDefault();
+      return;
+    }
+    if (!native(t)) e.preventDefault();
+  });
 }

@@ -11,6 +11,8 @@
   import { cull, ISSUES } from '../lib/cull.svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import Icon from './Icon.svelte';
+  import { contextMenu, type MenuBuilder } from '../lib/menu.svelte';
+  import { photoMenu } from '../lib/photoMenu';
 
   let scroller: HTMLDivElement | undefined = $state();
   let width = $state(0);
@@ -326,6 +328,17 @@
     else store.clickSelect(i);
   }
 
+  /** A right-click on a photo: its menu. On a photo outside the selection, that photo
+   * alone is selected first (as in Finder); on a selected one, the menu is for all of
+   * them. Anywhere else, nothing (not the browser's menu either). */
+  function tileMenu(el: HTMLElement): MenuBuilder | null {
+    const id = Number(el.dataset.id);
+    const i = store.index.get(id);
+    if (!el.classList.contains('tile') || i == null || albums.arranging) return null;
+    if (!store.selected.has(id)) store.clickSelect(i);
+    return () => photoMenu('grid');
+  }
+
   const EDGE = 48;
 
   /** Client coordinates to layout coordinates (row.x / row.top space). */
@@ -544,6 +557,7 @@
   onpointerdown={onGridDown}
   onclickcapture={ranges.clickCapture}
   onclick={onGridClick}
+  use:contextMenu={{ build: tileMenu, hold: false }}
   tabindex="-1"
   role="grid"
 >
@@ -593,12 +607,13 @@
         onclick={(e) => onClick(i, e)}
         ondblclick={() => !store.mobile && (sk !== 0 && !unfolded ? cull.review(i) : store.openLoupe(i))}
         onpointerdown={(e) => ranges.tileDown(i, e)}
-        oncontextmenu={(e) => store.mobile && e.preventDefault()}
+        oncontextmenu={(e) => (store.mobile || ranges.lastWasTouch) && e.preventDefault()}
         role="gridcell"
         tabindex="-1"
         aria-selected={store.selected.has(id) || (store.selected.size === 0 && i === store.cursor)}
         title={store.list.n[i]}
         data-id={id}
+        data-el="photo"
       >
         <img use:thumb={{ url: urls.thumb(id, store.list.v[i], store.thumbRev[id]), i }} alt="" decoding="async" draggable="false" onload={(e) => e.currentTarget.classList.add('ld')} />
         <span class="sk" aria-hidden="true"></span>

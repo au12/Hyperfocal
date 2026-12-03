@@ -9,6 +9,10 @@
 // everything between the two; sliding instead starts a separate range. Taps are left to
 // the view (they add or remove single tiles).
 //
+// A view with a menu for its tiles (`holdMenu`) works the other way round: a hold that
+// is let go without sliding onto another tile opens the menu (the selection stays as it
+// was), and only sliding selects, from the held tile to the one under the finger.
+//
 // Mouse: dragging (from a tile or the gaps between them) draws a selection rectangle.
 // Plain: just the tiles it touches. Shift: added to the selection. Ctrl/Cmd: toggled.
 // Near the top or bottom edge the view scrolls.
@@ -47,6 +51,9 @@ export interface RangeHost<K> {
   marquee(hits: number[], mode: MarqueeMode, base: Set<K>): void;
   /** A band ended near tile `i` (null: it touched no selected tile there). */
   marqueeEnd?(i: number | null): void;
+  /** Tile `i` was held and let go without sliding (at client x, y): open its menu. With
+   * this, a hold selects nothing until the finger slides to another tile. */
+  holdMenu?(i: number, x: number, y: number): void;
 }
 
 const HOLD_MS = 450;
@@ -71,6 +78,9 @@ type Press<K> = {
   /** The one tile selected before this hold: letting go without sliding fills the gap
    * from it. Cleared as soon as the finger slides onto another tile. */
   fill: number | null;
+  /** With `holdMenu`: held, but the finger hasn't left the held tile yet (nothing is
+   * selected yet; letting go opens the menu). */
+  still: boolean;
   raf: number;
 };
 
@@ -91,6 +101,8 @@ type Drag<K> = {
 export class RangeSelect<K> {
   /** The selection rectangle being drawn, in content coordinates. */
   band = $state<{ x: number; y: number; w: number; h: number } | null>(null);
+  /** The tile being held (to show that the hold registered), while the finger is down. */
+  pressed = $state<number | null>(null);
 
   private press: Press<K> | null = null;
   private drag: Drag<K> | null = null;
@@ -170,6 +182,7 @@ export class RangeSelect<K> {
       base: new Set(),
       remove: false,
       fill: null,
+      still: false,
       raf: 0,
     };
     window.addEventListener('pointermove', this.onPressMove);
@@ -186,6 +199,7 @@ export class RangeSelect<K> {
     if (key === undefined) return this.endPress();
     p.held = true;
     this.longPressed = true;
+    this.pressed = p.i;
     const sel = h.selected();
     const only = sel.size === 1 ? [...sel][0] : undefined;
     const from = only !== undefined && only !== key ? h.indexOf(only) : undefined;
@@ -195,9 +209,15 @@ export class RangeSelect<K> {
     p.remove = sel.has(key);
     p.to = p.i;
     navigator.vibrate?.(15);
+    document.body.classList.add('no-select');
+    if (h.holdMenu) {
+      // Nothing changes until the finger slides on (or lets go: the menu).
+      p.fill = null;
+      p.still = true;
+      return;
+    }
     h.pressRange(p.anchor, p.to, p.base, p.remove);
     h.held?.(p.i);
-    document.body.classList.add('no-select');
   };
 
   private onPressMove = (e: PointerEvent) => {
@@ -217,6 +237,13 @@ export class RangeSelect<K> {
   private onPressUp = (e: PointerEvent) => {
     const p = this.press;
     if (!p || e.pointerId !== p.pointer) return;
+    // Held and let go on the same tile: its menu.
+    if (e.type === 'pointerup' && p.held && p.still && this.host.holdMenu) {
+      const { i, cx, cy } = p;
+      this.endPress();
+      this.host.holdMenu(i, cx, cy);
+      return;
+    }
     // Held a second tile and let go without sliding: fill the gap from the first.
     if (e.type === 'pointerup' && p.held && p.fill != null && p.to === p.i) {
       this.host.pressRange(p.fill, p.i, new Set(), false);
@@ -237,6 +264,7 @@ export class RangeSelect<K> {
       if (p.held) document.body.classList.remove('no-select');
     }
     this.press = null;
+    this.pressed = null;
   };
 
   private updatePress() {
@@ -247,6 +275,12 @@ export class RangeSelect<K> {
     if (to == null || to === p.to) return;
     p.to = to;
     p.fill = null;
+    if (p.still) {
+      // Slid off the held tile: a range after all, from the held tile.
+      p.still = false;
+      this.host.held?.(p.anchor);
+    }
+    this.pressed = null;
     this.host.pressRange(p.anchor, to, p.base, p.remove);
   }
 

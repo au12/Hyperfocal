@@ -8,6 +8,7 @@
   import Icon from './Icon.svelte';
   import Popover from './Popover.svelte';
   import SubjectSheet from './SubjectSheet.svelte';
+  import { contextMenu, type MenuBuilder, type MenuEntry } from '../lib/menu.svelte';
 
   // Where the list was scrolled to, per tab, for this browser tab's session: coming back
   // to People & pets (a reload, or from the photos) opens it where you left it.
@@ -118,10 +119,37 @@
   function openSheet(x: Subject) {
     people.open = x.id;
   }
+
+  /** A right-click (or a held touch) on a person, pet or group: what can be done with it
+   * from here. */
+  function cardMenu(el: HTMLElement): MenuBuilder | null {
+    const id = Number(el.dataset.subject);
+    const x = [...people.named, ...people.groups, ...people.hidden].find((s) => s.id === id);
+    if (!x) return null;
+    const item = (text: string, icon: string, run: () => void, more: Partial<Extract<MenuEntry, { kind: 'item' }>> = {}): MenuEntry => ({ kind: 'item', text, icon, run, ...more });
+    return () => {
+      const named = !!x.name;
+      const out: MenuEntry[] = [
+        { kind: 'label', text: `${subjectLabel(x)} · ${photos(x.photos)}` },
+        item(named ? (x.review > 0 ? `Review (${fmt(x.review)})` : 'Open') : pets ? 'Name this pet' : 'Name this person', named ? 'users' : 'edit', () => openSheet(x)),
+        item('Show the photos', 'grid', () => people.showPhotos(x)),
+        { kind: 'sep' },
+        item(x.hidden ? 'Show again' : named ? 'Hide' : 'Hide (not of interest)', x.hidden ? 'eye' : 'eye-off', () => people.setHidden(x, !x.hidden)),
+      ];
+      if (named) out.push(item('Take the name off', 'tag', () => people.removeName(x)));
+      out.push({ kind: 'sep' });
+      out.push(
+        item(named ? `Remove ${x.name}` : 'Remove this group', 'x', () => {
+          if (confirm(`Remove ${named ? x.name : 'this group'}? Its ${photos(x.photos)} stay; the faces become unknown again${named ? ` and the name ${x.name} is taken off the sidecars` : ''}.`)) people.remove(x);
+        }, { danger: true }),
+      );
+      return out;
+    };
+  }
 </script>
 
 {#snippet card(x: Subject, kind: 'named' | 'group' | 'hidden')}
-  <button class="pcard" class:hidden={kind === 'hidden'} onclick={() => openSheet(x)} title={kind === 'group' ? `Name this ${pets ? 'pet' : 'person'} · ${photos(x.photos)}` : `${subjectLabel(x)} · ${photos(x.photos)}`}>
+  <button class="pcard" class:hidden={kind === 'hidden'} data-el="subject" data-subject={x.id} onclick={() => openSheet(x)} title={kind === 'group' ? `Name this ${pets ? 'pet' : 'person'} · ${photos(x.photos)}` : `${subjectLabel(x)} · ${photos(x.photos)}`}>
     <span class="face" class:pet={pets}>
       {#if x.cover}<img src={urls.crop(x.cover)} alt="" loading="lazy" draggable="false" />{:else}<Icon name={pets ? 'paw' : 'user'} size={30} />{/if}
       {#if kind === 'named' && x.review > 0}<span class="badge" title={`${fmt(x.review)} to review`}>{x.review > 99 ? '99+' : x.review}</span>{/if}
@@ -189,7 +217,7 @@
     </Popover>
   </div>
 
-  <div class="scroll" bind:this={scroller} onscroll={onScroll}>
+  <div class="scroll" bind:this={scroller} onscroll={onScroll} use:contextMenu={{ build: cardMenu, hold: '.pcard' }}>
     {#if st && !people.enabled}
       <div class="empty-state">
         <div class="art"><Icon name="scan-face" size={40} /></div>
@@ -435,6 +463,9 @@
     color: var(--text);
     cursor: pointer;
     transition: background-color var(--dur);
+    -webkit-touch-callout: none;
+    user-select: none;
+    -webkit-user-select: none;
   }
   .pcard:hover {
     background: var(--surface-2);

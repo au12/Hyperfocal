@@ -170,6 +170,11 @@ fn route_of(req: &Request) -> String {
     format!("{m} {kind}")
 }
 
+/// An error's message, put on the response by `ApiError` (so it reads plainly here,
+/// where the body may already be compressed).
+#[derive(Clone)]
+pub struct ErrorText(pub String);
+
 /// What a request was, kept until its body has gone out.
 struct Done {
     route: Arc<Route>,
@@ -182,8 +187,10 @@ struct Done {
     bytes: u64,
     /// The body's length, when known up front (hyper stops polling once it has sent it).
     expected: Option<u64>,
-    /// The start of an error's body (its message).
+    /// The start of an error's body (its message), when it isn't compressed.
     body: Option<Vec<u8>>,
+    /// The error's message, from `ErrorText`.
+    msg: Option<String>,
 }
 
 impl Done {
@@ -209,7 +216,9 @@ impl Done {
             if !complete {
                 v["aborted"] = true.into();
             }
-            if let Some(b) = &self.body {
+            if let Some(m) = &self.msg {
+                v["error"] = m.clone().into();
+            } else if let Some(b) = &self.body {
                 let text = String::from_utf8_lossy(b);
                 let msg = serde_json::from_str::<Value>(&text).ok().and_then(|j| j["error"].as_str().map(str::to_string)).unwrap_or_else(|| text.to_string());
                 v["error"] = msg.into();
@@ -325,6 +334,9 @@ pub async fn middleware(req: Request, next: Next) -> Response {
         t.http.streams_opened.fetch_add(1, Ordering::Relaxed);
     }
     let (parts, body) = resp.into_parts();
+    let msg = parts.extensions.get::<ErrorText>().map(|e| e.0.clone());
+    // A compressed body says nothing readable (it once logged brotli bytes as the message).
+    let plain = !parts.headers.contains_key(header::CONTENT_ENCODING);
     let done = Done {
         route,
         key,
@@ -335,7 +347,8 @@ pub async fn middleware(req: Request, next: Next) -> Response {
         stream,
         bytes: 0,
         expected: body.size_hint().exact(),
-        body: (status.as_u16() >= 400).then(Vec::new),
+        body: (status.as_u16() >= 400 && msg.is_none() && plain).then(Vec::new),
+        msg,
     };
     Response::from_parts(parts, Body::new(Counted { inner: body, done: Some(done), ended: false }))
 }
@@ -375,5 +388,26 @@ mod tests {
         let spa = &routes["GET / (app files)"];
         assert!(spa.h.count() >= 1);
         assert!(spa.aborted() >= 1);
+    }
+
+    /// Behind compression (as in the app), an error's message is read from the response,
+    /// not from its (brotli) body.
+    #[tokio::test]
+    async fn compressed_errors_keep_their_message() {
+        use tower_http::compression::CompressionLayer;
+        let t = super::super::test_init();
+        let api = Router::new().route(
+            "/telemetry-test-c/{id}",
+            route_get(|| async { Err::<(), _>(crate::api::ApiError(StatusCode::NOT_FOUND, "no such person or pet".into())) }),
+        );
+        let app = Router::new()
+            .nest("/api", api)
+            .layer(CompressionLayer::new().compress_when(tower_http::compression::predicate::SizeAbove::new(0)))
+            .layer(axum::middleware::from_fn(middleware));
+        let req = Request::get("/api/telemetry-test-c/4").header("accept-encoding", "br").body(Body::empty()).unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.headers().get("content-encoding").map(|v| v.to_str().unwrap()), Some("br"));
+        let _ = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        assert!(t.http.errors(50).iter().any(|e| e["error"] == "no such person or pet" && e["uri"] == "/api/telemetry-test-c/4"));
     }
 }

@@ -1,9 +1,9 @@
 <script lang="ts">
   // What can be said about one face or animal (or several selected ones): who it is (or
   // is not), corrections of the detectors (not a face; a dog or a cat taken for a face),
-  // its box, and its subject's profile photo. Opens from a ⋯ button or a right-click,
-  // over everything (it lives in <body>, so a scrolling panel or a tile's rounded corners
-  // never clip it). On a phone it opens as a sheet from the bottom, with big rows.
+  // its box, and its subject’s profile photo. Opens from a right-click, a held touch or a
+  // ⋯ button, over everything (it lives in <body>, so a scrolling panel or a tile's
+  // rounded corners never clip it). On a phone it opens as a sheet from the bottom, with big rows.
   import { onMount } from 'svelte';
   import type { Detection } from '../lib/api';
   import { kindWord, people } from '../lib/people.svelte';

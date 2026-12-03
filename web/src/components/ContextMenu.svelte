@@ -115,6 +115,20 @@
         <div class="menu-label ellipsis">{e.text}</div>
       {:else if e.kind === 'sep'}
         <div class="menu-sep"></div>
+      {:else if e.kind === 'stars'}
+        {@const run = e.run}
+        <div class="chips stars" role="group" aria-label="Rating">
+          {#each [1, 2, 3, 4, 5] as r (r)}
+            <button class="chip" class:on={r <= e.value} onclick={() => { run(r); menu.close(); }} title={`${r}★`} aria-label={`${r} star${r === 1 ? '' : 's'}`}>★</button>
+          {/each}
+        </div>
+      {:else if e.kind === 'labels'}
+        {@const run = e.run}
+        <div class="chips labels" role="group" aria-label="Colour label">
+          {#each e.colors as l (l.color)}
+            <button class="chip" class:on={e.value === l.color} onclick={() => { run(l.color); menu.close(); }} title={l.name} aria-label={l.name}><span class="label-dot label-{l.color}"></span></button>
+          {/each}
+        </div>
       {:else}
         <button class="menu-item" class:danger={e.danger} role="menuitem" disabled={e.disabled} aria-disabled={e.disabled} onclick={() => run(e)}>
           {#if e.icon}<Icon name={e.icon} />{/if}
@@ -169,10 +183,42 @@
   .menu-label {
     max-width: 100%;
   }
+  .chips {
+    display: flex;
+    gap: 0.125rem;
+    padding: 0.125rem 0.375rem;
+  }
+  .chip {
+    flex: 1;
+    min-width: 1.75rem;
+    height: 1.875rem;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: var(--r);
+    background: none;
+    color: var(--text-3);
+    font-size: 1rem;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .chip:hover {
+    background: var(--surface-3);
+    color: var(--text);
+  }
+  .stars .chip.on {
+    color: var(--star, #f5c518);
+  }
+  .labels .chip.on {
+    box-shadow: inset 0 0 0 1.5px var(--text-2);
+  }
   /* Fingers need room. */
   @media (pointer: coarse) {
     .menu-item {
       min-height: 2.75rem;
+    }
+    .chip {
+      height: 2.5rem;
     }
   }
 </style>

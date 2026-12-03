@@ -30,6 +30,7 @@
   import ImmichDialog from './components/ImmichDialog.svelte';
   import PanelEdge from './components/PanelEdge.svelte';
   import ContextMenu from './components/ContextMenu.svelte';
+  import { noNativeMenus } from './lib/menu.svelte';
   import DebugBadge from './components/DebugBadge.svelte';
   import { albums } from './lib/albums.svelte';
   import { openIn } from './lib/openin.svelte';
@@ -60,6 +61,7 @@
 
   onMount(() => {
     store.init();
+    noNativeMenus();
   });
 
   // Info panel follows the grid cursor (debounced).

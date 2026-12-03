@@ -143,7 +143,7 @@ function watch() {
 }
 
 /** Copies text, also over plain HTTP (where the clipboard API is missing). */
-async function copyText(text: string): Promise<boolean> {
+export async function copyText(text: string): Promise<boolean> {
   if (window.isSecureContext && navigator.clipboard) {
     try {
       await navigator.clipboard.writeText(text);
