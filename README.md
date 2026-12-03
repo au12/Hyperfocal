@@ -568,7 +568,7 @@ On the same VM, the LibRaw helper starts in a few milliseconds, and a LibRaw dev
 ## Limitations
 
 - The RAW view is developed at half resolution (a 2×2 Bayer quad per pixel) until you zoom in to 75% or more; then Bayer sensors are shown at full resolution, tile by tile. X-Trans and other non-Bayer sensors stay at half resolution: for pixel-level checks on those, the embedded JPEG view shows the camera JPEG at full resolution.
-- Fujifilm X-Trans, monochrome and linear DNG files use an approximate development path, about 0.6–0.9 s.
+- Fujifilm X-Trans, Canon sRAW/mRAW, monochrome and linear DNG files use an approximate development path (FlashRaw develops them, and clipping and the histogram come from the developed values), about 0.2–0.4 s.
 - HEIC/HEIF files get the image view, metadata and every culling feature, but none of the RAW tools: they hold no sensor data.
 - LibRaw 0.21, the version in the Docker image, has no colour data for some cameras released after 2022. FlashRaw handles those, but if LibRaw has to take over for one, its RAW view can look flat in colour.
 - The AI features download their models once (about 1.7 GB with all of them on), and a first analysis takes a while on a CPU (see [Speed](#speed)). Telling apart two pets of the same breed and colour is harder than telling people apart: expect more suggestions to review.

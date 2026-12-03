@@ -465,19 +465,33 @@ fn develop_keep(data: Vec<u8>, wb_mode: WbMode, under_ev: f32, keep: bool) -> Re
     }
 }
 
+/// The 2x2 pattern of one red, two greens and one blue that [`develop_bayer`] develops,
+/// when the sensor data has one and the camera has not white-balanced it already.
+fn plain_bayer(cfa: Option<&flashraw::CfaPattern>, wb_applied: bool) -> Option<flashraw::CfaPattern> {
+    cfa.filter(|c| c.is_bayer() && c.width() == 2 && c.height() == 2 && !wb_applied).copied()
+}
+
 /// FlashRaw's sensor data as a [`Bayer`] frame, or (for other sensors) the opened file
 /// and its baseline exposure, to develop otherwise.
 fn flash_bayer(data: Vec<u8>, t0: Instant) -> Result<std::result::Result<Bayer, (FlashRaw<'static>, f32)>> {
-    let canon = super::canon::white_levels(&data).unwrap_or_default();
     let raw = FlashRaw::open(data).map_err(|e| anyhow!("{e}"))?;
     let baseline = raw.metadata().dng.as_ref().and_then(|d| d.baseline_exposure).unwrap_or(0.0) as f32;
+    // The sensor layout is known once the file is open (the decoded frame carries the same
+    // pattern and flag): X-Trans, sRAW/mRAW, linear DNGs and the like go straight to
+    // FlashRaw's own development, instead of having their sensor data decoded once for
+    // nothing first (about 40% of their time).
+    let info = raw.frame_info();
+    if plain_bayer(info.cfa.as_ref(), info.white_balance_applied).is_none() {
+        return Ok(Err((raw, baseline)));
+    }
+    let canon = super::canon::white_levels(raw.bytes()).unwrap_or_default();
     let mut frame = raw
         .decode(DecodeOptions { output: OutputFormat::RawU16, cancel: cancel::current(), ..Default::default() })
         .map_err(|e| anyhow!("{e}"))?;
     let decode_ms = t0.elapsed().as_secs_f32() * 1000.0;
 
-    let bayer = match (&frame.cfa, frame.as_u16()) {
-        (Some(c), Some(_)) if c.is_bayer() && c.width() == 2 && c.height() == 2 && frame.cpp == 1 && !frame.white_balance_applied => Some(*c),
+    let bayer = match frame.as_u16() {
+        Some(_) if frame.cpp == 1 => plain_bayer(frame.cfa.as_ref(), frame.white_balance_applied),
         _ => None,
     };
     let Some(cfa) = bayer else {
@@ -1215,6 +1229,30 @@ fn develop_fallback(raw: &FlashRaw, wb_mode: WbMode, under_ev: f32, baseline: f3
     Ok(finish_processed(bits[..w * h * 3].to_vec(), w, h, under_ev, baseline, t0, decode_ms, "FlashRaw"))
 }
 
+/// Processed values (`processed_classes`): counted as clipped, and as underexposed.
+const PROCESSED_CLIPPED: u8 = 1;
+const PROCESSED_UNDER: u8 = 2;
+
+/// What [`finish_processed`] makes of every half float (indexed by its bit pattern): its
+/// histogram bin, and whether it counts as clipped (from 0.998) and as underexposed (below
+/// `under_thr`). One lookup per sample instead of a conversion and a logarithm.
+fn processed_classes(under_thr: f32) -> Vec<[u8; 2]> {
+    (0..=u16::MAX)
+        .map(|bits| {
+            let v = half::f16::from_bits(bits).to_f32();
+            let bin = if v <= 0.0 { 0.0 } else { ((v.log2() - HIST_MIN_EV) * HIST_PER_EV).clamp(0.0, (HIST_BINS - 1) as f32) };
+            let mut class = 0;
+            if v >= 0.998 {
+                class |= PROCESSED_CLIPPED;
+            }
+            if v < under_thr {
+                class |= PROCESSED_UNDER;
+            }
+            [bin as u8, class]
+        })
+        .collect()
+}
+
 /// An image a decoder developed itself (linear sRGB, f16 bits): approximate clipping
 /// and histogram from the processed values.
 #[allow(clippy::too_many_arguments)]
@@ -1240,45 +1278,43 @@ fn finish_processed(mut rgb: Vec<u16>, mut w: usize, mut h: usize, under_ev: f32
         w = nw;
         h = nh;
     }
-    let under_thr = 2f32.powf(-under_ev.abs());
+    let classes = processed_classes(2f32.powf(-under_ev.abs()));
+    // Rows in parallel; integer counts, so the result does not depend on the split.
     let mut mask = vec![0u8; w * h];
-    let mut hist = [vec![0u32; HIST_BINS], vec![0u32; HIST_BINS], vec![0u32; HIST_BINS]];
-    let mut clipped = [0u64; 3];
-    let mut any = 0u64;
-    let mut under = [0u64; 3];
-    let mut under_any = 0u64;
-    for i in 0..w * h {
-        let mut clip = 0u8;
-        for c in 0..3 {
-            let v = half::f16::from_bits(rgb[i * 3 + c]).to_f32();
-            if v >= 0.998 {
-                clip |= 1 << c;
-                clipped[c] += 1;
+    let acc = mask
+        .par_chunks_mut(w.max(1))
+        .zip(rgb.par_chunks(w.max(1) * 3))
+        .fold(Acc::new, |mut acc, (row, px)| {
+            for (m, p) in row.iter_mut().zip(px.chunks_exact(3)) {
+                let mut clip = 0u8;
+                for (c, &s) in p.iter().enumerate() {
+                    let [bin, class] = classes[s as usize];
+                    acc.hist[c][bin as usize] += 1;
+                    if class & PROCESSED_CLIPPED != 0 {
+                        clip |= 1 << c;
+                        acc.clipped[c] += 1;
+                    }
+                    if class & PROCESSED_UNDER != 0 {
+                        clip |= 1 << (MASK_UNDER_SHIFT as usize + c);
+                        acc.under[c] += 1;
+                    }
+                }
+                acc.any += (clip & 7 != 0) as u64;
+                acc.under_any += (clip >> MASK_UNDER_SHIFT != 0) as u64;
+                *m = clip;
             }
-            if v < under_thr {
-                clip |= 1 << (MASK_UNDER_SHIFT as usize + c);
-                under[c] += 1;
-            }
-            let bin = if v <= 0.0 { 0.0 } else { ((v.log2() - HIST_MIN_EV) * HIST_PER_EV).clamp(0.0, (HIST_BINS - 1) as f32) };
-            hist[c][bin as usize] += 1;
-        }
-        if clip & 7 != 0 {
-            any += 1;
-        }
-        if clip >> MASK_UNDER_SHIFT != 0 {
-            under_any += 1;
-        }
-        mask[i] = clip;
-    }
+            acc
+        })
+        .reduce(Acc::new, Acc::merge);
     let px = (w * h).max(1) as f32;
     Developed {
         w: w as u32,
         h: h as u32,
         rgb,
         mask,
-        hist,
-        over: [clipped[0] as f32 / px, clipped[1] as f32 / px, clipped[2] as f32 / px, any as f32 / px],
-        under: [under[0] as f32 / px, under[1] as f32 / px, under[2] as f32 / px, under_any as f32 / px],
+        hist: acc.hist,
+        over: [acc.clipped[0] as f32 / px, acc.clipped[1] as f32 / px, acc.clipped[2] as f32 / px, acc.any as f32 / px],
+        under: [acc.under[0] as f32 / px, acc.under[1] as f32 / px, acc.under[2] as f32 / px, acc.under_any as f32 / px],
         wb: [1.0, 1.0, 1.0],
         baseline_ev: baseline,
         decode_ms,
@@ -1921,6 +1957,66 @@ mod tests {
         assert_eq!(count(&mask_for_ev(&d, None, 1.0).unwrap()), 3, "0.5 x 2 reaches white");
         assert_eq!(count(&mask_for_ev(&d, None, 2.5).unwrap()), 4);
         assert_eq!(count(&mask_for_ev(&d, None, -2.0).unwrap()), 1, "white stays clipped");
+    }
+
+    /// The processed-image analysis (table lookups, rows in parallel) gives exactly what a
+    /// plain pass over the samples does, for every half float there is: NaN, infinities,
+    /// negatives and subnormals included.
+    #[test]
+    fn processed_analysis_matches_a_plain_pass() {
+        let (w, h) = (997usize, 71usize);
+        // Every bit pattern at least once, spread over the channels (40503 is odd, so
+        // k * 40503 runs through all of them).
+        let rgb: Vec<u16> = (0..w * h * 3).map(|k| (k as u32).wrapping_mul(40503) as u16).collect();
+        for under_ev in [UE_EV, 3.0] {
+            let d = finish_processed(rgb.clone(), w, h, under_ev, 0.0, Instant::now(), 0.0, "test");
+            let under_thr = 2f32.powf(-under_ev.abs());
+            let mut mask = vec![0u8; w * h];
+            let mut hist = [vec![0u32; HIST_BINS], vec![0u32; HIST_BINS], vec![0u32; HIST_BINS]];
+            let (mut clipped, mut under, mut any, mut under_any) = ([0u64; 3], [0u64; 3], 0u64, 0u64);
+            for i in 0..w * h {
+                let mut clip = 0u8;
+                for c in 0..3 {
+                    let v = half::f16::from_bits(rgb[i * 3 + c]).to_f32();
+                    if v >= 0.998 {
+                        clip |= 1 << c;
+                        clipped[c] += 1;
+                    }
+                    if v < under_thr {
+                        clip |= 1 << (MASK_UNDER_SHIFT as usize + c);
+                        under[c] += 1;
+                    }
+                    let bin = if v <= 0.0 { 0.0 } else { ((v.log2() - HIST_MIN_EV) * HIST_PER_EV).clamp(0.0, (HIST_BINS - 1) as f32) };
+                    hist[c][bin as usize] += 1;
+                }
+                any += (clip & 7 != 0) as u64;
+                under_any += (clip >> MASK_UNDER_SHIFT != 0) as u64;
+                mask[i] = clip;
+            }
+            let px = (w * h) as f32;
+            assert!(d.mask == mask, "mask differs ({under_ev} EV)");
+            assert_eq!(d.hist, hist);
+            assert_eq!(d.over, [clipped[0] as f32 / px, clipped[1] as f32 / px, clipped[2] as f32 / px, any as f32 / px]);
+            assert_eq!(d.under, [under[0] as f32 / px, under[1] as f32 / px, under[2] as f32 / px, under_any as f32 / px]);
+            assert!(d.over[3] > 0.0 && d.under[3] > 0.0 && d.hist.iter().all(|h| h.iter().filter(|&&n| n > 0).count() > 100));
+        }
+    }
+
+    /// Only a 2x2 pattern of red, two greens and blue, not balanced by the camera, takes
+    /// the Bayer development; X-Trans and balanced data go to FlashRaw's.
+    #[test]
+    fn plain_bayer_patterns() {
+        use flashraw::CfaPattern;
+        for p in [CfaPattern::RGGB, CfaPattern::BGGR, CfaPattern::GRBG, CfaPattern::GBRG] {
+            assert_eq!(plain_bayer(Some(&p), false), Some(p));
+            assert_eq!(plain_bayer(Some(&p), true), None, "balanced by the camera");
+        }
+        assert_eq!(plain_bayer(None, false), None);
+        let xtrans = CfaPattern::parse("GGRGGB GGBGGR BRGRBG GGBGGR GGRGGB RBGBRG").unwrap();
+        assert!(xtrans.is_xtrans());
+        assert_eq!(plain_bayer(Some(&xtrans), false), None);
+        // Four colours in a 2x2 (CYGM-like): not three-colour Bayer.
+        assert_eq!(plain_bayer(CfaPattern::parse("RGEB").as_ref(), false), None);
     }
 
     /// A pulled-ISO frame: the sky clips at 13050 in every channel, the nominal white
