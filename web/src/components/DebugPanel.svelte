@@ -7,6 +7,7 @@
   import { tel, MARK_KEY } from '../lib/telemetry';
   import { prettyKey } from '../lib/keys';
   import Icon from './Icon.svelte';
+  import SidecarCheck from './SidecarCheck.svelte';
 
   const markShortcut = prettyKey(MARK_KEY);
 
@@ -135,6 +136,8 @@
       <button class="btn" type="submit" disabled={busy === 'mark'}><Icon name="bookmark-plus" />Mark</button>
     </form>
   </section>
+
+  <SidecarCheck />
 
   <section>
     <h4>Server now</h4>

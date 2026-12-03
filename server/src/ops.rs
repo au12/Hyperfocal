@@ -148,7 +148,7 @@ fn rotate_orientation(o: u8, deg: i32) -> u8 {
 }
 
 /// Values of the fields Hyperfocal manages, for journaling and undo.
-fn snapshot(r: &PhotoRec) -> Value {
+pub(crate) fn snapshot(r: &PhotoRec) -> Value {
     json!({
         "rating": r.rating, "label": r.label, "pick": r.pick, "title": r.title,
         "description": r.description, "creator": r.creator, "rights": r.rights,

@@ -601,13 +601,14 @@ It records, in `AppData/debug` (one NDJSON file per kind and day; at most `HYPER
 - **Download report**: one `.tar.gz` with a one-page summary, a full JSON report (with a census of the library by file type and camera, which is to say by decoder path) and the telemetry files of the last days. Passwords, tokens and API keys are left out; folder and file names are in it. It is compressed: three busy days usually come to a few MB, rarely more than 20.
 - **Copy summary**: the one-page summary as text, to paste into a conversation.
 - **Mark a moment**: say what you saw ("the RAW view hung on this photo"); it is saved with what was on screen and what the server was doing, so it can be found in the timeline. Also from the bug tab on the left edge of the screen, or `Alt+Shift+M` (`⌥⇧M`) anywhere.
+- **Sidecar check**: proves, for the whole library, that your work is on disk. It reads every photo's files the way the scanner does and checks that what the app shows (ratings, picks, labels, keywords, locations and place names, titles, rotation) is what the sidecars say; that every value Hyperfocal saved (from the history) is still there, or was changed later by another app rather than lost; that every confirmed, named face and pet is in its sidecar; and that Hyperfocal can write every folder and sidecar, and AppData (where it backs up each sidecar before writing). Problems name the file, the field, the owner and permissions, and the user Hyperfocal runs as, so a folder with the wrong owner stands out. It reads only, checks what it found a second time to rule out edits made while it ran, and gives the whole list as CSV (also in the report).
 - **Release free memory**: asks the allocator to give back what it keeps after freeing, and says how much that was, which tells real memory use from memory merely held.
 
 ![Settings → Debug](docs/screenshots/desktop-debug.jpg)
 
 ![Debug mode on a phone: the panel, and a moment marked from the single view](docs/screenshots/mobile-debug.jpg)
 
-The same data is at `GET /api/debug/summary`, `/api/debug/live` and `/api/debug/bundle?days=3`, behind the login like the rest of the API. Remove the variable to turn debug mode off, and delete `AppData/debug` to remove its files.
+The same data is at `GET /api/debug/summary`, `/api/debug/live`, `/api/debug/bundle?days=3` and `/api/debug/sidecars` (`POST /api/debug/sidecars/start` runs the sidecar check, `GET /api/debug/sidecars/report` gives its CSV), behind the login like the rest of the API. Remove the variable to turn debug mode off, and delete `AppData/debug` to remove its files.
 
 ## Development
 

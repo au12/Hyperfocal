@@ -147,6 +147,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::cull::api::routes())
         .merge(crate::tuning::routes())
         .merge(crate::telemetry::api::routes())
+        .merge(crate::sidecar_check::routes())
         .route("/login", post(login))
         .route("/logout", post(logout))
         .layer(axum::middleware::from_fn_with_state(state.clone(), auth))

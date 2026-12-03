@@ -27,6 +27,7 @@ pub mod people;
 pub mod repo;
 pub mod scan;
 pub mod sets;
+pub mod sidecar_check;
 pub mod state;
 pub mod telemetry;
 pub mod tracks;

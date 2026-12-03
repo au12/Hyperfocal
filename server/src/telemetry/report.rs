@@ -215,6 +215,9 @@ pub fn summary(t: &Telemetry, state: &AppState) -> String {
     let _ = writeln!(o, "- Duplicates: {} ({} hashed this pass, {} to do)", d.phase, d.done, d.pending);
     let i = state.integrity.status.read().clone();
     let _ = writeln!(o, "- Integrity: {}", i.phase);
+    if let Some((line, _)) = crate::sidecar_check::last() {
+        let _ = writeln!(o, "- Sidecar check: {line}");
+    }
     let ml = state.ml.status();
     match ml.device.as_deref() {
         Some(dev) if ml.phase != "off" => {
@@ -644,6 +647,9 @@ pub fn bundle(t: &Telemetry, state: &AppState, days: u32, max_bytes: u64) -> std
     tar_bytes(&mut gz, "hyperfocal-debug/report.json", &serde_json::to_vec_pretty(&report).unwrap_or_default(), mtime)?;
     if let Ok(b) = std::fs::read(t.store.dir.join("session.json")) {
         tar_bytes(&mut gz, "hyperfocal-debug/debug/session.json", &b, mtime)?;
+    }
+    if let Some((_, csv)) = crate::sidecar_check::last() {
+        tar_bytes(&mut gz, "hyperfocal-debug/sidecar-check.csv", csv.as_bytes(), mtime)?;
     }
     let cutoff = store::day_of(now - (days.max(1) as i64 - 1) * 86_400_000);
     let mut budget = max_bytes;

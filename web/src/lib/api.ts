@@ -906,9 +906,44 @@ export const api = {
     return r.text();
   },
   debugTrim: () => req<{ released: boolean; freed_mb: number; rss_before_mb: number; rss_after_mb: number; ms: number }>('POST', 'debug/trim', {}),
+  /** The sidecar check (debug mode): proves every rating, pick, label, keyword, location
+   * and named face the app shows is in the photos' files, and that Hyperfocal can write. */
+  sidecarCheck: () => req<SidecarCheck>('GET', 'debug/sidecars'),
+  sidecarCheckStart: () => req<{ ok: boolean }>('POST', 'debug/sidecars/start', {}),
+  sidecarCheckStop: () => req<{ ok: boolean }>('POST', 'debug/sidecars/stop', {}),
   login: (password: string) => req<{ ok: boolean }>('POST', 'login', { password }),
   logout: () => req<{ ok: boolean }>('POST', 'logout', {}),
 };
+
+export interface SidecarIssue {
+  kind: string;
+  path: string;
+  photo: number | null;
+  detail: string;
+}
+
+export interface SidecarCheck {
+  running: boolean;
+  started: number;
+  finished: number;
+  error: string | null;
+  phase: string;
+  progress: { folders_done: number; folders_total: number; photos_done: number; photos_total: number };
+  kinds: { kind: string; severity: 'error' | 'warn' | 'info'; label: string }[];
+  report?: {
+    verified: Record<
+      'photos' | 'sidecars' | 'folders' | 'rated' | 'picked' | 'rejected_flag' | 'labelled' | 'keywords' | 'located' | 'places' | 'texts' | 'people_photos' | 'people_names' | 'saved_values',
+      number
+    >;
+    counts: Record<string, number>;
+    examples: Record<string, SidecarIssue[]>;
+    folders: { path: string; n: number }[];
+    notes: string[];
+    errors: number;
+    dropped: number;
+    cancelled: boolean;
+  };
+}
 
 export const urls = {
   /** `r`: bumped when a draft thumbnail (shown at once for a HEIC file) was replaced. */
@@ -932,6 +967,8 @@ export const urls = {
   events: () => apiUrl('events'),
   /** The debug report (a .tar.gz) for the last `days` days. */
   debugBundle: (days: number) => apiUrl('debug/bundle', { days }),
+  /** Every problem the last sidecar check found (CSV). */
+  sidecarReport: () => apiUrl('debug/sidecars/report'),
   /** A face or animal, cropped square (JPEG); `big`: twice the size, from a larger image
    * (close-ups for culling). */
   crop: (d: { id: number; v: string }, big = false) => apiUrl(`detection/${d.id}/crop`, { v: d.v, s: big ? 2 : undefined }),
