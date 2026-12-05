@@ -31,6 +31,8 @@ export interface Status {
   integrity?: boolean;
   /** Send to Immich is set up: Immich's address, and whether it reads this library. */
   immich?: { url: string; library: boolean } | null;
+  /** Send to Lenticular is set up: its address, and where this library sits in its own. */
+  lenticular?: { url: string; prefix: string } | null;
   /** Search by content: whether it can run, and how many photos it has looked at. */
   visual?: { enabled: boolean; phase: string; done: number; total: number; error: string | null };
   /** Culling's measurements: how far along, and whether eyes are checked. */

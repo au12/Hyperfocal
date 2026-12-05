@@ -5,6 +5,7 @@
   import Icon from './Icon.svelte';
   import Popover from './Popover.svelte';
   import OpenInItems from './OpenInItems.svelte';
+  import { lenticularReady, sendToLenticular } from '../lib/lenticular';
 
   const n = $derived(store.selected.size);
   const anyRejected = $derived([...store.selected].some((id) => store.folders.get(store.list.f[store.index.get(id) ?? -1])?.isReject));
@@ -38,6 +39,9 @@
         <button class="menu-item" onclick={() => { close(); store.openLocation(); }}><Icon name="pin" />Set location…</button>
         {#if store.status?.immich}
           <button class="menu-item" onclick={() => { close(); store.openImmich(undefined, albums.current?.name); }}><Icon name="send" />Send to Immich…</button>
+        {/if}
+        {#if lenticularReady() && n >= 2}
+          <button class="menu-item" onclick={() => { close(); sendToLenticular([...store.selected]); }}><Icon name="layers" />Send to Lenticular</button>
         {/if}
         {#if albums.currentId != null && n === 1}
           <button class="menu-item" onclick={() => { close(); albums.setCover([...store.selected][0]); }}><Icon name="image" />Make it the album cover</button>

@@ -240,6 +240,10 @@ async fn status(State(state): St, headers: HeaderMap) -> ApiResult<Json<Value>> 
         "decoders": state.decoders,
         "integrity": state.cfg.integrity,
         "immich": crate::immich::status(&state),
+        "lenticular": state.cfg.lenticular_url.as_ref().map(|url| json!({
+            "url": url,
+            "prefix": state.cfg.lenticular_library_path.as_deref().unwrap_or(""),
+        })),
         "visual": crate::visual::status_json(&state),
         "cull": crate::cull::status_json(&state),
         "ml": state.ml.status(),

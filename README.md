@@ -18,6 +18,7 @@ Hyperfocal indexes a plain `Year/Event` folder library of RAW files (CR2, CR3, D
 - [Features](#features)
 - [People & pets](#people--pets)
 - [Send to Immich](#send-to-immich)
+- [Send to Lenticular](#send-to-lenticular)
 - [Open in your editor (Mac)](#open-in-your-editor-mac)
 - [Safety](#safety)
 - [Screenshots](#screenshots)
@@ -261,6 +262,16 @@ For each photo, Hyperfocal looks for it in Immich before uploading anything:
 Only photos found nowhere are uploaded. A RAW file goes as a full-size JPEG (choose *Original RAW* to send the RAW itself): the camera's own JPEG of a RAW+JPEG pair, or else the largest JPEG inside the RAW with the photo's metadata copied in by ExifTool (capture time, camera and lens, exposure, GPS, and from the sidecar rating, label, title and keywords) and its orientation set, so it looks in Immich as it does here at a fraction of the size. The XMP sidecar goes along with every upload.
 
 Sending runs in the background, with progress in the header and a summary at the end that opens the album in Immich. Nothing in the library changes, and nothing in Immich is changed or deleted besides the album being added to.
+
+## Send to Lenticular
+
+[Lenticular](https://github.com/au12/lenticular) merges a handheld burst (8 or more frames of the same scene) into one image with real extra detail: up to twice the resolution, less noise. Run its Docker image next to Hyperfocal, set `HYPERFOCAL_LENTICULAR_URL` to Lenticular's address as your browser reaches it (for example `http://192.168.1.10:8090`), and *Send to Lenticular* appears:
+
+- in the photo menu and the selection bar's menu, for the selected frames (two or more);
+- on a single photo of a series (culling on), for the whole series;
+- in the series review, for the series or the frames selected in it.
+
+Lenticular opens in a new tab with the frames and its verdict on the burst; you choose the settings and start the merge there. Map the same photo share into both containers (read-only is fine for both). Lenticular matches paths whose leading folders differ, so the two mount points can differ; only if Hyperfocal's photo folder is a subfolder of Lenticular's, set `HYPERFOCAL_LENTICULAR_LIBRARY_PATH` to that subfolder (for example `Raw`).
 
 ## Open in your editor (Mac)
 

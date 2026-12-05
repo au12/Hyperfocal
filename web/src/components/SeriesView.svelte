@@ -8,6 +8,7 @@
   import { ISSUE_EYES, urls } from '../lib/api';
   import { cull, focusTone, ISSUES } from '../lib/cull.svelte';
   import { store } from '../lib/store.svelte';
+  import { lenticularReady, sendToLenticular } from '../lib/lenticular';
   import Icon from './Icon.svelte';
 
   let box = $state<HTMLElement | null>(null);
@@ -138,6 +139,12 @@
       <button class="btn ghost icon sm" onclick={() => cull.step(1)} disabled={!pos || pos.n >= pos.of} title="Next series (↓)" aria-label="Next series"><Icon name="chevron-down" size={16} /></button>
     </div>
     <span class="grow"></span>
+    {#if lenticularReady() && frames.length >= 2}
+      <button class="btn sm" onclick={() => sendToLenticular(selectedHere.length >= 2 ? selectedHere : frames.map((i) => L.id[i]))}
+        title={selectedHere.length >= 2 ? 'Merge the selected frames into one super-resolution image in Lenticular' : 'Merge this series into one super-resolution image in Lenticular'}>
+        <Icon name="layers" size={14} /><span class="hide-m">Lenticular</span>
+      </button>
+    {/if}
     {#if selectedHere.length}
       <button class="btn sm" onclick={() => cull.keep(selectedHere)} title="Keep the selected frames, reject the others, next series">
         <Icon name="check" size={14} />Keep {selectedHere.length} selected

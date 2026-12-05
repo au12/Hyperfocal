@@ -79,6 +79,11 @@ pub struct Config {
     /// Where Immich sees the photo folder, when it reads it as an external library (so
     /// photos it has are found by path instead of being uploaded).
     pub immich_library_path: Option<String>,
+    /// Send to Lenticular: its web address as the browser reaches it (bursts open there,
+    /// ready to merge into one super-resolution image).
+    pub lenticular_url: Option<String>,
+    /// Where this library sits inside Lenticular's photo folder ("" = the same folder).
+    pub lenticular_library_path: Option<String>,
     /// Debug mode (`HYPERFOCAL_DEBUG`): detailed telemetry, see `crate::telemetry`.
     pub debug: crate::telemetry::DebugConfig,
 }
@@ -142,6 +147,8 @@ impl Config {
             immich_api_key: None,
             immich_public_url: None,
             immich_library_path: None,
+            lenticular_url: None,
+            lenticular_library_path: None,
             debug: crate::telemetry::DebugConfig::off(&root.join("config")),
         }
     }
@@ -197,7 +204,36 @@ impl Config {
             immich_api_key: env_str("HYPERFOCAL_IMMICH_API_KEY"),
             immich_public_url: env_str("HYPERFOCAL_IMMICH_PUBLIC_URL").map(|u| u.trim_end_matches('/').to_string()),
             immich_library_path: env_str("HYPERFOCAL_IMMICH_LIBRARY_PATH").map(|p| p.trim_end_matches('/').to_string()).filter(|p| !p.is_empty()),
+            lenticular_url: env_str("HYPERFOCAL_LENTICULAR_URL").and_then(|u| lenticular_url(&u)),
+            lenticular_library_path: env_str("HYPERFOCAL_LENTICULAR_LIBRARY_PATH").map(|p| p.trim_matches('/').to_string()).filter(|p| !p.is_empty()),
             debug,
         }
+    }
+}
+
+/// Lenticular's address: http(s) only, without a trailing slash; anything else is ignored
+/// (the menu item stays hidden rather than opening something odd).
+pub fn lenticular_url(raw: &str) -> Option<String> {
+    let u = raw.trim().trim_end_matches('/');
+    let lower = u.to_ascii_lowercase();
+    let rest = lower.strip_prefix("http://").or_else(|| lower.strip_prefix("https://"))?;
+    if rest.is_empty() || rest.starts_with('/') || u.chars().any(|c| c.is_whitespace() || c == '"' || c == '<' || c == '>') {
+        return None;
+    }
+    Some(u.to_string())
+}
+
+#[cfg(test)]
+mod lenticular_tests {
+    use super::lenticular_url;
+
+    #[test]
+    fn lenticular_addresses() {
+        assert_eq!(lenticular_url("http://tower:8090/").as_deref(), Some("http://tower:8090"));
+        assert_eq!(lenticular_url(" https://lenticular.example.com ").as_deref(), Some("https://lenticular.example.com"));
+        assert_eq!(lenticular_url("tower:8090"), None);
+        assert_eq!(lenticular_url("javascript:alert(1)"), None);
+        assert_eq!(lenticular_url("http://"), None);
+        assert_eq!(lenticular_url("http://a b"), None);
     }
 }

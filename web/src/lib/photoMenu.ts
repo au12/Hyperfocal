@@ -7,6 +7,7 @@ import type { MenuEntry } from './menu.svelte';
 import { LABELS, store } from './store.svelte';
 import { albums } from './albums.svelte';
 import { openIn } from './openin.svelte';
+import { lenticularLabel, lenticularReady, lenticularTargets, sendToLenticular } from './lenticular';
 
 function hint(a: Action): string | undefined {
   const k = keysFor(a, store.settings.keymap, store.keyOverrides())[0];
@@ -42,6 +43,7 @@ export function photoMenu(where: 'grid' | 'loupe'): MenuEntry[] {
   if (one != null && store.visualReady()) out.push(item('Find similar photos', 'sparkles', () => store.findSimilar(one)));
   out.push(item('Set location…', 'pin', () => store.openLocation(ids), { hint: hint('location') }));
   if (store.status?.immich) out.push(item('Send to Immich…', 'send', () => store.openImmich(ids, albums.current?.name)));
+  if (lenticularReady() && lenticularTargets(ids).length >= 2) out.push(item(lenticularLabel(ids), 'layers', () => sendToLenticular(ids)));
   if (openIn.canCopy()) {
     out.push({ kind: 'sep' });
     if (openIn.ready()) {
