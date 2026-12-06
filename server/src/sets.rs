@@ -14,7 +14,9 @@
 //!   Every other photo with that name uses its own `name.ext.xmp`, so an edit of a
 //!   TIFF never lands in its RAW's sidecar.
 //! * A file named after a photo's full name (`IMG_1.CR3.xmp`, `IMG_1.JPG.pp3`)
-//!   belongs to that photo, whatever else its name could match.
+//!   belongs to that photo, whatever else its name could match. Names match in any
+//!   case, but a name that is exactly another photo's comes first: on a case-sensitive
+//!   disk `A.JPG` and `a.jpg` can be two photos, and `a.jpg.xmp` is the second one's.
 //! * Ownership is decided across a folder and its reject folder together, so
 //!   rejecting or restoring a photo never changes which sidecar any photo uses. Two
 //!   different photos with the identical file name in those folders (a camera
@@ -144,9 +146,14 @@ fn keep_min(best: &mut HashMap<String, (Key, usize)>, stem: &str, k: Key, i: usi
     }
 }
 
-/// The photo whose full name `lower` extends: the longest `P` with `lower` = `P.…`.
-fn named_after(lower: &str, photos: &HashMap<String, usize>) -> Option<usize> {
-    lower.match_indices('.').rev().find_map(|(pos, _)| photos.get(&lower[..pos]).copied())
+/// The photo whose full name `name` extends: the longest `P` with `name` = `P.…`, in
+/// any case; at the same length, the photo named exactly `P` comes first (`photos` is
+/// by lowercase name, `exact` by name).
+fn named_after(name: &str, exact: &HashMap<&str, usize>, photos: &HashMap<String, usize>) -> Option<usize> {
+    name.match_indices('.').rev().find_map(|(pos, _)| {
+        let p = &name[..pos];
+        exact.get(p).or_else(|| photos.get(&p.to_lowercase())).copied()
+    })
 }
 
 struct LocalFile {
@@ -178,6 +185,10 @@ pub struct Plan<'a> {
     by_lower: HashMap<String, usize>,
     /// Lowercase name -> photo, for photo files.
     photos: HashMap<String, usize>,
+    /// Name -> photo, for photo files.
+    exact: HashMap<&'a str, usize>,
+    /// Lowercase name -> every `.xmp` file named so (in any case).
+    xmps: HashMap<String, Vec<usize>>,
     /// Lowercase stem -> group, for every name that has a photo here.
     groups: HashMap<String, Group>,
     /// Lowercase stem -> the photos with that name here.
@@ -191,6 +202,8 @@ impl<'a> Plan<'a> {
         let mut by_name = HashMap::with_capacity(local.len());
         let mut by_lower = HashMap::with_capacity(local.len());
         let mut photos: HashMap<String, usize> = HashMap::new();
+        let mut exact: HashMap<&'a str, usize> = HashMap::new();
+        let mut xmps: HashMap<String, Vec<usize>> = HashMap::new();
         let mut best: HashMap<String, (Key, usize)> = HashMap::new();
         let mut best_raw: HashMap<String, (Key, usize)> = HashMap::new();
         let mut stem_photos: HashMap<String, Vec<usize>> = HashMap::new();
@@ -204,7 +217,10 @@ impl<'a> Plan<'a> {
                     keep_min(&mut best_raw, &stem, key(name, rank), i);
                 }
                 photos.entry(lower.clone()).or_insert(i);
+                exact.insert(name.as_str(), i);
                 stem_photos.entry(stem.clone()).or_default().push(i);
+            } else if lower.ends_with(".xmp") {
+                xmps.entry(lower.clone()).or_default().push(i);
             }
             by_name.insert(name.as_str(), i);
             by_lower.entry(lower).or_insert(i);
@@ -212,7 +228,7 @@ impl<'a> Plan<'a> {
         }
         for (i, f) in files.iter_mut().enumerate() {
             if f.photo.is_none() {
-                f.named_after = named_after(&local[i].to_lowercase(), &photos);
+                f.named_after = named_after(&local[i], &exact, &photos);
             }
         }
         // The best same-name photo in the partner folders. A file with the identical
@@ -241,7 +257,7 @@ impl<'a> Plan<'a> {
                 (stem.clone(), Group { raw: best_raw.get(stem).map(|(_, j)| *j), owner, elsewhere })
             })
             .collect();
-        Plan { local, files, by_name, by_lower, photos, groups, stem_photos }
+        Plan { local, files, by_name, by_lower, photos, exact, xmps, groups, stem_photos }
     }
 
     fn group(&self, i: usize) -> Option<Group> {
@@ -279,9 +295,14 @@ impl<'a> Plan<'a> {
         out.into_iter().map(|(_, n)| n).collect()
     }
 
-    /// A photo's own sidecar, `name.ext.xmp`, if it exists.
+    /// A photo's own sidecar, `name.ext.xmp`, if it exists: named after it exactly, else in
+    /// another case, unless that name is exactly another photo's (`a.jpg.xmp` is not
+    /// `A.JPG`'s next to a photo `a.jpg`: it had read and written `a.jpg`'s sidecar).
     fn own_sidecar(&self, name: &str) -> Option<&'a str> {
-        self.by_lower.get(&format!("{}.xmp", name.to_lowercase())).map(|&i| self.local[i].as_str())
+        let all = self.xmps.get(&format!("{}.xmp", name.to_lowercase()))?;
+        let base = |i: usize| self.local[i].get(..self.local[i].len().saturating_sub(4)).unwrap_or("");
+        let pick = all.iter().find(|&&i| base(i) == name).or_else(|| all.iter().find(|&&i| !self.exact.contains_key(base(i))));
+        pick.map(|&i| self.local[i].as_str())
     }
 
     /// The shared sidecar name of a photo's name (`IMG_1.xmp`), unless that name is
@@ -290,7 +311,7 @@ impl<'a> Plan<'a> {
     fn shared_sidecar(&self, name: &str) -> Option<String> {
         let stem = split_name(name).0;
         let lower = format!("{}.xmp", stem.to_lowercase());
-        if named_after(&lower, &self.photos).is_some() {
+        if named_after(&lower, &self.exact, &self.photos).is_some() {
             return None;
         }
         Some(self.by_lower.get(&lower).map_or_else(|| format!("{stem}.xmp"), |&i| self.local[i].clone()))
@@ -549,6 +570,33 @@ mod tests {
         assert_eq!(p.read_sidecar("img_1.cr3").as_deref(), Some("Img_1.XMP"));
         assert_eq!(p.write_sidecar("img_1.cr3").unwrap(), "Img_1.XMP");
         assert_eq!(p.move_set("img_1.cr3").unwrap(), vec!["IMG_1.JPG", "Img_1.XMP", "img_1.cr3"]);
+    }
+
+    #[test]
+    fn photos_differing_only_in_case_keep_their_own_files() {
+        // A case-sensitive disk: A.JPG and a.jpg are two photos, and a.jpg.xmp (and its
+        // other files) are the second one's. A.JPG had read and written a.jpg.xmp, and
+        // taken it along on a reject (found by the `names` fuzz target).
+        let l = listing(&["A.JPG", "a.jpg", "a.jpg.xmp", "a.jpg.pp3"], &[]);
+        let p = Plan::new(&l);
+        assert_eq!(p.read_sidecar("a.jpg").as_deref(), Some("a.jpg.xmp"));
+        assert_eq!(p.write_sidecar("a.jpg").unwrap(), "a.jpg.xmp");
+        assert_eq!(p.read_sidecar("A.JPG"), None);
+        assert_eq!(p.write_sidecar("A.JPG").unwrap(), "A.xmp");
+        assert_eq!(p.move_set("A.JPG").unwrap(), vec!["A.JPG"]);
+        assert_eq!(p.move_set("a.jpg").unwrap(), vec!["a.jpg", "a.jpg.pp3", "a.jpg.xmp"]);
+        // Each with a sidecar of its own.
+        let l = listing(&["A.JPG", "A.JPG.xmp", "a.jpg", "a.jpg.xmp"], &[]);
+        let p = Plan::new(&l);
+        assert_eq!(p.read_sidecar("A.JPG").as_deref(), Some("A.JPG.xmp"));
+        assert_eq!(p.read_sidecar("a.jpg").as_deref(), Some("a.jpg.xmp"));
+        assert_eq!(p.move_set("A.JPG").unwrap(), vec!["A.JPG", "A.JPG.xmp"]);
+        assert_eq!(p.move_set("a.jpg").unwrap(), vec!["a.jpg", "a.jpg.xmp"]);
+        // A sidecar named in another case than its only photo is still that photo's.
+        let l = listing(&["IMG_1.CR3", "img_1.cr3.xmp"], &[]);
+        let p = Plan::new(&l);
+        assert_eq!(p.read_sidecar("IMG_1.CR3").as_deref(), Some("img_1.cr3.xmp"));
+        assert_eq!(p.move_set("IMG_1.CR3").unwrap(), vec!["IMG_1.CR3", "img_1.cr3.xmp"]);
     }
 
     #[test]
