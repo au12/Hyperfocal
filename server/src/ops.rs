@@ -843,8 +843,14 @@ async fn write_one_inner(state: &AppState, id: i64, patch: &Patch, batch: &str, 
         backup = Some(b.to_string_lossy().into_owned());
     }
     args.push("-XMP-xmp:MetadataDate=now".into());
-    let mut full = vec!["-overwrite_original".to_string(), "-m".to_string(), "-charset".to_string(), "filename=utf8".to_string()];
-    full.extend(args.iter().cloned());
+    // Values may hold line breaks (a caption of several lines copied from the photo's own
+    // XMP into a new sidecar, a region's name), which would end the argument: ExifTool
+    // reads every value C-escaped (-ec). Such a photo could not be rated before.
+    let mut full = vec!["-overwrite_original".to_string(), "-m".to_string(), "-ec".to_string(), "-charset".to_string(), "filename=utf8".to_string()];
+    full.extend(args.iter().map(|a| match a.split_once('=') {
+        Some((tag, v)) => format!("{tag}={}", meta::exiftool::escape_value(v)),
+        None => a.clone(),
+    }));
     full.push(sidecar.to_string_lossy().into_owned());
     let out = state.exiftool.lock().await.exec(&full).await?;
     if out.changed() == 0 {

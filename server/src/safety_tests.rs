@@ -780,3 +780,36 @@ async fn integrity_monitor() {
     assert_eq!(status_of("2023/Home", "IMG_0009.CR3"), None);
     assert_eq!(sweep(true).await.problems, 0, "the accepted contents are the reference now");
 }
+
+/// A photo whose own XMP holds a caption of several lines, rated before it has a
+/// sidecar: the new sidecar gets the caption as it is. The write used to fail with
+/// "argument contains a line break", so such a photo could not be rated at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_sidecar_keeps_a_multiline_caption() {
+    if !exiftool_available() {
+        eprintln!("skipping: exiftool is not installed");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = tmp.path().join("photos");
+    let xmp = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:description><rdf:Alt><rdf:li xml:lang="x-default">First line
+Second line \ with a backslash</rdf:li></rdf:Alt></dc:description><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Dinner</rdf:li></rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    let app = [b"http://ns.adobe.com/xap/1.0/\0".as_slice(), xmp].concat();
+    std::fs::create_dir_all(lib.join("2024/Trip")).unwrap();
+    std::fs::write(lib.join("2024/Trip/phone.jpg"), tiny_jpeg(&app, &[7; 3000])).unwrap();
+    let before = originals(&lib);
+    let state = crate::build_state(test_config(tmp.path())).await.unwrap();
+    {
+        let st = state.clone();
+        tokio::task::spawn_blocking(move || scan_all(&st)).await.unwrap();
+    }
+    let id = photo_id(&state, "2024/Trip", "phone.jpg");
+    let r = ops::apply_meta(&state, &[id], &Patch { rating: Some(4), ..Default::default() }, None).await.unwrap();
+    assert!(r.failed.is_empty(), "{:?}", r.failed);
+    let x = sidecar(&lib, "2024/Trip/phone.xmp");
+    assert_eq!(x.rating, Some(4));
+    assert_eq!(x.description.as_deref(), Some("First line\nSecond line \\ with a backslash"));
+    assert_eq!(x.title.as_deref(), Some("Dinner"));
+    assert_eq!(column::<i64>(&state, id, "rating"), Some(4));
+    assert_eq!(originals(&lib), before, "a metadata write changed an original");
+}

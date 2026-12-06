@@ -178,3 +178,69 @@ impl Drop for ExifTool {
         }
     }
 }
+
+/// A tag value for a command run with `-ec`: ExifTool then reads C escapes in every value
+/// it writes, so a value can hold line breaks (each argument is one line of the
+/// argument file, and a line break in one fails the write). Backslashes are doubled,
+/// line breaks and other control characters escaped; everything else stays as it is.
+pub fn escape_value(v: &str) -> std::borrow::Cow<'_, str> {
+    if !v.contains(|c: char| c == '\\' || c.is_ascii_control()) {
+        return std::borrow::Cow::Borrowed(v);
+    }
+    let mut out = String::with_capacity(v.len() + 8);
+    for c in v.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_ascii_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_for_escaped_writes() {
+        assert_eq!(escape_value("Plain $text @here \"quoted\""), "Plain $text @here \"quoted\"");
+        assert_eq!(escape_value("One\nTwo"), "One\\nTwo");
+        assert_eq!(escape_value("a\\b\r\n\tc\u{1}"), "a\\\\b\\r\\n\\tc\\x01");
+        assert_eq!(escape_value("Zürich ✓"), "Zürich ✓");
+    }
+
+    /// What ExifTool writes for escaped values is what was asked for, character for
+    /// character (needs exiftool on PATH; skipped without it).
+    #[tokio::test]
+    async fn exiftool_writes_escaped_values_literally() {
+        if std::process::Command::new("exiftool").arg("-ver").output().map(|o| !o.status.success()).unwrap_or(true) {
+            eprintln!("skipping: exiftool is not installed");
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let mut et = ExifTool::new("exiftool", t.path()).unwrap();
+        let side = t.path().join("a.xmp");
+        let caption = "First line\nSecond \\ line with \"quotes\", $HOME, @at and 100%\nThird";
+        let title = "#1 \\n is not a line break";
+        let args = vec![
+            "-overwrite_original".to_string(),
+            "-ec".to_string(),
+            format!("-XMP-dc:Description={}", escape_value(caption)),
+            format!("-XMP-dc:Title={}", escape_value(title)),
+            format!("-XMP-dc:Subject={}", escape_value("back\\slash")),
+            side.to_string_lossy().into_owned(),
+        ];
+        let out = et.exec(&args).await.unwrap();
+        assert_eq!(out.changed(), 1, "{out:?}");
+        let x = crate::meta::xmp::Xmp::parse(&std::fs::read(&side).unwrap());
+        assert_eq!(x.description.as_deref(), Some(caption));
+        assert_eq!(x.title.as_deref(), Some(title));
+        assert_eq!(x.subject, Some(vec!["back\\slash".to_string()]));
+        // A line break that was not escaped still fails at once, before ExifTool sees it.
+        assert!(et.exec(&["-XMP-dc:Title=a\nb".to_string(), side.to_string_lossy().into_owned()]).await.is_err());
+    }
+}
