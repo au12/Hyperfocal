@@ -844,8 +844,15 @@
       const dy = y - dragStart.y;
       const dt = performance.now() - dragStart.t;
       const dpr = window.devicePixelRatio || 1;
-      if (fit && e.pointerType !== 'mouse' && Math.abs(dx) > 50 * dpr && Math.abs(dx) > Math.abs(dy) * 1.5 && dt < 700) {
+      const touch = fit && e.pointerType !== 'mouse' && dt < 700;
+      if (touch && Math.abs(dx) > 50 * dpr && Math.abs(dx) > Math.abs(dy) * 1.5) {
         store.go(dx < 0 ? 1 : -1);
+      } else if (touch && e.type !== 'pointercancel' && !people.editing && Math.abs(dy) > 80 * dpr && Math.abs(dy) > Math.abs(dx) * 1.5) {
+        // As in the phone's own photo apps: a flick down goes back to the grid (the back
+        // arrow sits in the far corner from a thumb), a flick up shows the photo's info.
+        lastTap = 0;
+        if (dy > 0) store.closeLoupe();
+        else if (store.mobile) sheet = 'info';
       } else if (!moved && e.pointerType !== 'mouse' && e.type !== 'pointercancel') {
         const now = performance.now();
         if (secondTap) {
