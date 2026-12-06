@@ -830,6 +830,9 @@
     right: 0;
     top: 0;
     height: 3px;
+    /* Over the cursor and selection rings (::after), which had hidden the label of the
+       photo just labelled. */
+    z-index: 1;
   }
   /* Top right: what may be wrong (culling), then the pick flag. */
   .corner {
