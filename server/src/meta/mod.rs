@@ -316,10 +316,8 @@ fn apply_exif(e: &exif::Exif, out: &mut FileMeta) {
         out.height = num(Tag::PixelYDimension).or_else(|| num(Tag::ImageLength)).map(|v| v as u32);
     }
     if let Some(dt) = ascii(Tag::DateTimeOriginal).or_else(|| ascii(Tag::DateTimeDigitized)).or_else(|| ascii(Tag::DateTime)) {
-        // "YYYY:MM:DD HH:MM:SS" -> "YYYY-MM-DDTHH:MM:SS"
-        if dt.len() >= 19 {
-            let mut s = format!("{}-{}-{}T{}", &dt[0..4], &dt[5..7], &dt[8..10], &dt[11..19]);
-            if let Some(off) = ascii(Tag::OffsetTimeOriginal) {
+        if let Some(mut s) = exif_datetime(&dt) {
+            if let Some(off) = ascii(Tag::OffsetTimeOriginal).filter(|o| o.is_ascii()) {
                 s.push_str(&off);
             }
             out.taken = Some(s);
@@ -350,6 +348,17 @@ fn apply_exif(e: &exif::Exif, out: &mut FileMeta) {
             });
         }
     }
+}
+
+/// An EXIF date ("YYYY:MM:DD HH:MM:SS") as ISO 8601 ("YYYY-MM-DDTHH:MM:SS"). The parts
+/// are taken by byte position, so the first 19 bytes must be ASCII: a damaged date with
+/// other bytes in it (read as U+FFFD, three bytes) had split a character and panicked.
+fn exif_datetime(dt: &str) -> Option<String> {
+    let b = dt.as_bytes().get(..19)?;
+    if !b.is_ascii() {
+        return None;
+    }
+    Some(format!("{}-{}-{}T{}", &dt[0..4], &dt[5..7], &dt[8..10], &dt[11..19]))
 }
 
 /// Merge file metadata and XMP layers into a record (sidecar wins over embedded XMP,
@@ -467,6 +476,55 @@ pub fn read_sidecar(path: &Path) -> Option<Xmp> {
         return None;
     }
     Some(Xmp::parse(&data))
+}
+
+#[cfg(test)]
+mod date_tests {
+    use super::exif_datetime;
+
+    #[test]
+    fn exif_dates() {
+        assert_eq!(exif_datetime("2013:06:08 11:14:40").as_deref(), Some("2013-06-08T11:14:40"));
+        assert_eq!(exif_datetime("2013:06:08 11:14:40.123").as_deref(), Some("2013-06-08T11:14:40"));
+        assert_eq!(exif_datetime("2013:06:08"), None);
+        // A damaged date: bytes that are not ASCII used to panic (a character split).
+        assert_eq!(exif_datetime("2013:\u{fffd}\u{fffd}:08 11:14:40"), None);
+        assert_eq!(exif_datetime("20\u{e9}3:06:08 11:14:40"), None);
+        assert_eq!(exif_datetime("2013:06:08 11:14:4\u{e9}0"), None);
+    }
+
+    /// A JPEG whose EXIF date holds bytes that are not ASCII: its metadata reads (the
+    /// write path reads it outside the scanner's panic guard) and the date is left out.
+    #[test]
+    fn damaged_exif_date_does_not_panic() {
+        // EXIF (little endian): IFD0 -> ExifIFD with DateTimeOriginal "2013:\xff\xff:08 11:14:40".
+        let mut tiff: Vec<u8> = b"II*\0\x08\0\0\0".to_vec();
+        // IFD0: one entry, ExifIFD pointer (0x8769, LONG) -> offset 26.
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&0x8769u16.to_le_bytes());
+        tiff.extend_from_slice(&4u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&26u32.to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        // ExifIFD at 26: DateTimeOriginal (0x9003, ASCII, 20) -> offset 44.
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&0x9003u16.to_le_bytes());
+        tiff.extend_from_slice(&2u16.to_le_bytes());
+        tiff.extend_from_slice(&20u32.to_le_bytes());
+        tiff.extend_from_slice(&44u32.to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        assert_eq!(tiff.len(), 44);
+        tiff.extend_from_slice(b"2013:\xff\xff:08 11:14:40\0");
+        let app1 = [b"Exif\0\0".as_slice(), &tiff].concat();
+        let seg = |m: u8, body: &[u8]| [&[0xFF, m][..], &((body.len() + 2) as u16).to_be_bytes(), body].concat();
+        let jpeg = [vec![0xFF, 0xD8], seg(0xE1, &app1), seg(0xC0, &[8, 0, 8, 0, 8, 1, 1, 0x11, 0]), vec![0xFF, 0xD9]].concat();
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("damaged.jpg");
+        std::fs::write(&p, jpeg).unwrap();
+        let m = super::read_file_meta(&p, crate::model::Kind::Jpeg).unwrap();
+        assert_eq!(m.taken, None);
+        assert_eq!((m.width, m.height), (Some(8), Some(8)));
+    }
 }
 
 #[cfg(test)]
