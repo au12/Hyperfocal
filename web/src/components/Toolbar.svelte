@@ -199,7 +199,8 @@
   function deleteShown(close: () => void) {
     close();
     const a = album;
-    if (a && confirm(`Delete the album “${a.name}”? Its photos stay where they are: only the album goes.`)) albums.deleteAlbum(a);
+    // Undone from the toast that follows (or History): no "are you sure?" first.
+    if (a) albums.deleteAlbum(a);
   }
 
   function setRow(e: Event) {

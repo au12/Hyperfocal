@@ -210,9 +210,11 @@
     albums.rename(a, albumText);
   }
 
+  // No "are you sure?": deleting an album never touches a photo, and the toast that
+  // follows (and History) undoes it.
   function deleteAlbum(a: Album, close: () => void) {
     close();
-    if (confirm(`Delete the album “${a.name}”? Its ${a.count === 1 ? 'photo stays' : 'photos stay'} where ${a.count === 1 ? 'it is' : 'they are'}: only the album goes.`)) albums.deleteAlbum(a);
+    albums.deleteAlbum(a);
   }
 
   let dragAlbum = $state<number | null>(null);
