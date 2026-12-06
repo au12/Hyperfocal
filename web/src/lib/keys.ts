@@ -10,7 +10,9 @@ export type Action =
   | 'source' | 'peaking' | 'sharpen' | 'shadows' | 'highlights' | 'linear' | 'invert' | 'over' | 'under' | 'wb'
   | 'evToggle' | 'evUp' | 'evDown' | 'evUpBig' | 'evDownBig' | 'evReset'
   | 'rate0' | 'rate1' | 'rate2' | 'rate3' | 'rate4' | 'rate5' | 'rateReject' | 'rateUp' | 'rateDown'
+  | 'rate1Next' | 'rate2Next' | 'rate3Next' | 'rate4Next' | 'rate5Next'
   | 'labelRed' | 'labelYellow' | 'labelGreen' | 'labelBlue' | 'labelPurple'
+  | 'labelRedNext' | 'labelYellowNext' | 'labelGreenNext' | 'labelBlueNext'
   | 'pick' | 'unflag' | 'reject' | 'editTitle' | 'keywords' | 'location' | 'albumAdd' | 'albumPick' | 'albumRemove'
   | 'selectToggle' | 'selectNext' | 'selectPrev' | 'selectRight' | 'selectLeft' | 'selectDown' | 'selectUp'
   | 'selectFirst' | 'selectLast' | 'selectPageDown' | 'selectPageUp' | 'selectAll' | 'selectNone' | 'selectInvert'
@@ -80,6 +82,17 @@ const FRV: Bindings = {
   labelGreen: ['8', 'Alt+8'],
   labelBlue: ['9', 'Alt+9'],
   labelPurple: ['Alt+Shift+9'],
+  // Lightroom's Shift+number: rate (or label) and go on to the next photo, in one key,
+  // whatever "Next photo after rating" is set to.
+  rate1Next: ['Shift+1'],
+  rate2Next: ['Shift+2'],
+  rate3Next: ['Shift+3'],
+  rate4Next: ['Shift+4'],
+  rate5Next: ['Shift+5'],
+  labelRedNext: ['Shift+6'],
+  labelYellowNext: ['Shift+7'],
+  labelGreenNext: ['Shift+8'],
+  labelBlueNext: ['Shift+9'],
   pick: ['Alt+P', 'Backquote'],
   unflag: ['Alt+U'],
   reject: ['Ctrl+Shift+Delete', 'Delete'],
@@ -163,6 +176,8 @@ export const ACTION_LABELS: [string, [Action, string][]][] = [
   ['Culling & metadata', [
     ['rate1', 'Rating 1'], ['rate2', 'Rating 2'], ['rate3', 'Rating 3'], ['rate4', 'Rating 4'], ['rate5', 'Rating 5'], ['rate0', 'Clear rating'], ['rateUp', 'Rating +1'], ['rateDown', 'Rating −1'],
     ['labelRed', 'Red label'], ['labelYellow', 'Yellow label'], ['labelGreen', 'Green label'], ['labelBlue', 'Blue label'], ['labelPurple', 'Purple label'],
+    ['rate1Next', 'Rating 1 and next photo'], ['rate2Next', 'Rating 2 and next photo'], ['rate3Next', 'Rating 3 and next photo'], ['rate4Next', 'Rating 4 and next photo'], ['rate5Next', 'Rating 5 and next photo'],
+    ['labelRedNext', 'Red label and next photo'], ['labelYellowNext', 'Yellow label and next photo'], ['labelGreenNext', 'Green label and next photo'], ['labelBlueNext', 'Blue label and next photo'],
     ['pick', 'Pick flag'], ['unflag', 'Clear flag'], ['reject', 'Move to reject folder (restore when rejected)'], ['rateReject', 'Reject rating (−1)'],
     ['editTitle', 'Edit title & caption'], ['keywords', 'Add keywords'], ['location', 'Set location on map'],
     ['albumAdd', 'Add to the target album (the last one used)'], ['albumPick', 'Add to an album…'], ['albumRemove', 'Take out of the album shown'],

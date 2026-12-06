@@ -1859,12 +1859,14 @@ class Store {
     }
   };
 
-  rate = (r: number) => {
+  /** Rates the photos acted on. The same rating again clears it, unless `next`: then it is
+   * set as given and the view goes on to the next photo (Shift+1-5). */
+  rate = (r: number, next = false) => {
     const ids = this.targets();
     const cur = this.list.r[this.index.get(ids[0]) ?? -1];
-    const value = ids.length === 1 && cur === r && r > 0 ? 0 : r;
+    const value = !next && ids.length === 1 && cur === r && r > 0 ? 0 : r;
     this.patch(ids, { rating: value }, ids.length > 1 ? `Rated ${ids.length} photos ${value}★` : undefined);
-    if (this.settings.advanceAfterRate && ids.length === 1 && !this.compare) this.go(1);
+    if ((next || this.settings.advanceAfterRate) && ids.length === 1 && !this.compare) this.go(1);
   };
 
   bumpRating = (d: number) => {
@@ -1874,13 +1876,15 @@ class Store {
     this.rate(Math.max(0, Math.min(5, this.list.r[i] + d)));
   };
 
-  label = (color: LabelColor | null) => {
+  /** Labels the photos acted on. The same label again takes it off, unless `next`: then it
+   * is set and the view goes on to the next photo (Shift+6-9). */
+  label = (color: LabelColor | null, next = false) => {
     const ids = this.targets();
     const cur = this.list.lc[this.index.get(ids[0]) ?? -1];
     const name = color ? LABELS.find((l) => l.color === color)!.name : null;
-    const value = ids.length === 1 && cur === color ? null : name;
+    const value = !next && ids.length === 1 && cur === color ? null : name;
     this.patch(ids, { label: value }, ids.length > 1 ? `Labelled ${ids.length} photos` : undefined);
-    if (this.settings.advanceAfterRate && ids.length === 1 && !this.compare) this.go(1);
+    if ((next || this.settings.advanceAfterRate) && ids.length === 1 && !this.compare) this.go(1);
   };
 
   togglePick = (v = 1) => {

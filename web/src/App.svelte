@@ -285,6 +285,15 @@
       case 'labelGreen': store.label('green'); break;
       case 'labelBlue': store.label('blue'); break;
       case 'labelPurple': store.label('purple'); break;
+      case 'rate1Next': store.rate(1, true); break;
+      case 'rate2Next': store.rate(2, true); break;
+      case 'rate3Next': store.rate(3, true); break;
+      case 'rate4Next': store.rate(4, true); break;
+      case 'rate5Next': store.rate(5, true); break;
+      case 'labelRedNext': store.label('red', true); break;
+      case 'labelYellowNext': store.label('yellow', true); break;
+      case 'labelGreenNext': store.label('green', true); break;
+      case 'labelBlueNext': store.label('blue', true); break;
       case 'pick': store.togglePick(1); break;
       case 'unflag': store.patch(store.targets(), { pick: 0 }); break;
       case 'reject': store.reject(); break;

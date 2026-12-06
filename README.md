@@ -478,6 +478,7 @@ The FastRawViewer preset is the default. Press `?` or `F1` in the app for the fu
 | Sidebar / hide all panels | `F7` / `Tab` | same |
 | Rating | `0`–`5` | `0`–`5` |
 | Colour label | `6` red, `7` yellow, `8` green, `9` blue | same |
+| Rating, colour label and on to the next photo | `Shift+1`–`Shift+5`, `Shift+6`–`Shift+9` | same |
 | Pick / unflag | `Alt+P` or `` ` `` / `Alt+U` | `P` / `U` |
 | Reject (move to `_Rejected`) | `Delete` | `X` or `Delete` |
 | Keywords / location / title | `K` / `Shift+L` / `Alt+D` | same |
