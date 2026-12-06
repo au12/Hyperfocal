@@ -148,11 +148,12 @@ fn keep_min(best: &mut HashMap<String, (Key, usize)>, stem: &str, k: Key, i: usi
 
 /// The photo whose full name `name` extends: the longest `P` with `name` = `P.…`, in
 /// any case; at the same length, the photo named exactly `P` comes first (`photos` is
-/// by lowercase name, `exact` by name).
-fn named_after(name: &str, exact: &HashMap<&str, usize>, photos: &HashMap<String, usize>) -> Option<usize> {
+/// by lowercase name, `exact` by name). In another case only when one photo has that
+/// name in any case: next to `A.JPG` and `a.jpg`, `a.Jpg.pp3` is neither's.
+fn named_after(name: &str, exact: &HashMap<&str, usize>, photos: &HashMap<String, Option<usize>>) -> Option<usize> {
     name.match_indices('.').rev().find_map(|(pos, _)| {
         let p = &name[..pos];
-        exact.get(p).or_else(|| photos.get(&p.to_lowercase())).copied()
+        exact.get(p).copied().or_else(|| photos.get(&p.to_lowercase()).copied().flatten())
     })
 }
 
@@ -183,8 +184,9 @@ pub struct Plan<'a> {
     by_name: HashMap<&'a str, usize>,
     /// Lowercase name -> first matching file (the listing is sorted).
     by_lower: HashMap<String, usize>,
-    /// Lowercase name -> photo, for photo files.
-    photos: HashMap<String, usize>,
+    /// Lowercase name -> photo, for photo files (None when several photos have that name
+    /// in different cases: a case-sensitive disk).
+    photos: HashMap<String, Option<usize>>,
     /// Name -> photo, for photo files.
     exact: HashMap<&'a str, usize>,
     /// Lowercase name -> every `.xmp` file named so (in any case).
@@ -201,7 +203,7 @@ impl<'a> Plan<'a> {
         let mut files = Vec::with_capacity(local.len());
         let mut by_name = HashMap::with_capacity(local.len());
         let mut by_lower = HashMap::with_capacity(local.len());
-        let mut photos: HashMap<String, usize> = HashMap::new();
+        let mut photos: HashMap<String, Option<usize>> = HashMap::new();
         let mut exact: HashMap<&'a str, usize> = HashMap::new();
         let mut xmps: HashMap<String, Vec<usize>> = HashMap::new();
         let mut best: HashMap<String, (Key, usize)> = HashMap::new();
@@ -216,7 +218,7 @@ impl<'a> Plan<'a> {
                 if kind == Kind::Raw {
                     keep_min(&mut best_raw, &stem, key(name, rank), i);
                 }
-                photos.entry(lower.clone()).or_insert(i);
+                photos.entry(lower.clone()).and_modify(|p| *p = None).or_insert(Some(i));
                 exact.insert(name.as_str(), i);
                 stem_photos.entry(stem.clone()).or_default().push(i);
             } else if lower.ends_with(".xmp") {
@@ -296,12 +298,16 @@ impl<'a> Plan<'a> {
     }
 
     /// A photo's own sidecar, `name.ext.xmp`, if it exists: named after it exactly, else in
-    /// another case, unless that name is exactly another photo's (`a.jpg.xmp` is not
-    /// `A.JPG`'s next to a photo `a.jpg`: it had read and written `a.jpg`'s sidecar).
+    /// another case when no other photo has its name in another case (next to a photo
+    /// `a.jpg`, `a.jpg.xmp` is not `A.JPG`'s, and `a.Jpg.xmp` is neither's).
     fn own_sidecar(&self, name: &str) -> Option<&'a str> {
-        let all = self.xmps.get(&format!("{}.xmp", name.to_lowercase()))?;
+        let lower = name.to_lowercase();
+        let all = self.xmps.get(&format!("{lower}.xmp"))?;
         let base = |i: usize| self.local[i].get(..self.local[i].len().saturating_sub(4)).unwrap_or("");
-        let pick = all.iter().find(|&&i| base(i) == name).or_else(|| all.iter().find(|&&i| !self.exact.contains_key(base(i))));
+        let pick = all.iter().find(|&&i| base(i) == name).or_else(|| match self.photos.get(&lower) {
+            Some(Some(_)) => all.first(),
+            _ => None,
+        });
         pick.map(|&i| self.local[i].as_str())
     }
 
@@ -592,6 +598,15 @@ mod tests {
         assert_eq!(p.read_sidecar("a.jpg").as_deref(), Some("a.jpg.xmp"));
         assert_eq!(p.move_set("A.JPG").unwrap(), vec!["A.JPG", "A.JPG.xmp"]);
         assert_eq!(p.move_set("a.jpg").unwrap(), vec!["a.jpg", "a.jpg.xmp"]);
+        // A sidecar named after both in other cases is neither's (found by the `names`
+        // fuzz target: both had written a.Jpg.xmp).
+        let l = listing(&["A.JPG", "a.Jpg.pp3", "a.Jpg.xmp", "a.jpg"], &[]);
+        let p = Plan::new(&l);
+        assert_eq!(p.read_sidecar("A.JPG"), None);
+        assert_eq!(p.read_sidecar("a.jpg"), None);
+        assert_ne!(p.write_sidecar("A.JPG").unwrap(), p.write_sidecar("a.jpg").unwrap());
+        assert_eq!(p.move_set("A.JPG").unwrap(), vec!["A.JPG"]);
+        assert_eq!(p.move_set("a.jpg").unwrap(), vec!["a.jpg"]);
         // A sidecar named in another case than its only photo is still that photo's.
         let l = listing(&["IMG_1.CR3", "img_1.cr3.xmp"], &[]);
         let p = Plan::new(&l);
