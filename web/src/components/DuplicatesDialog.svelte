@@ -203,7 +203,12 @@
   const headline = $derived.by(() => {
     if (!r) return '';
     const n = groups.length;
-    if (!n) return dupes.mode === 'exact' ? 'No exact copies' : dupes.mode === 'near' ? 'No near-duplicates' : dupes.mode === 'visual' ? 'No look-alikes' : 'No series';
+    if (!n) {
+      // "None" only says something about the photos looked at: none yet is not a result.
+      if (partial && !r.covered) return dupes.mode === 'exact' ? 'No files hashed yet' : dupes.mode === 'visual' ? 'No photos looked at yet' : 'No photos fingerprinted yet';
+      const none = dupes.mode === 'exact' ? 'No exact copies' : dupes.mode === 'near' ? 'No near-duplicates' : dupes.mode === 'visual' ? 'No look-alikes' : 'No series';
+      return partial ? `${none} so far` : none;
+    }
     const g = dupes.mode === 'series' ? plural(n, 'series', 'series') : plural(n, 'group');
     const x = dupes.mode === 'series' ? plural(extra, 'other frame') : plural(extra, dupes.mode === 'exact' ? 'extra copy' : 'other photo', dupes.mode === 'exact' ? 'extra copies' : 'other photos');
     return `${g} · ${x} · ${fmtSize(extraBytes)}`;
@@ -257,7 +262,7 @@
       {:else}
         <div class="card" class:loading={dupes.loading}>
           <div class="big">
-            <Icon name={groups.length ? 'copy' : 'check'} size={26} />
+            <Icon name={groups.length ? 'copy' : partial ? 'clock' : 'check'} size={26} />
             <div class="grow">
               <div class="headline">{headline}</div>
               <div class="dim small">
