@@ -317,7 +317,7 @@
   function onClick(i: number, e: MouseEvent) {
     if (ranges.consumeLongPress()) return;
     if (store.mobile) {
-      if (store.selected.size > 0) store.select(i, 'toggle');
+      if (store.tapSelects()) store.select(i, 'toggle');
       else store.openLoupe(i);
       return;
     }

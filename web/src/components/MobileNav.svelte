@@ -11,8 +11,10 @@
   {#if people.enabled}
     <button class:on={store.view === 'people'} onclick={() => store.openPeople()}><Icon name="users" size={22} /><span>People</span></button>
   {/if}
-  <button class="sel" class:active={store.selected.size > 0} onclick={() => (store.selected.size ? store.clearSelection() : store.select(store.cursor, 'toggle'))} disabled={store.view !== 'grid'}>
-    <Icon name="selection" size={22} /><span class="tnum">{store.selected.size ? `${store.selected.size} sel.` : 'Select'}</span>
+  <!-- Select turns selection mode on with nothing chosen yet; tapped again (Cancel, or the
+       count) it ends, clearing the selection. -->
+  <button class="sel" class:active={store.tapSelects()} onclick={() => (store.tapSelects() ? store.clearSelection() : (store.selecting = true))} disabled={store.view !== 'grid'}>
+    <Icon name="selection" size={22} /><span class="tnum">{store.selected.size ? `${store.selected.size} sel.` : store.selecting ? 'Cancel' : 'Select'}</span>
   </button>
   <button onclick={() => (store.dialog = 'journal')}><Icon name="history" size={22} /><span>History</span></button>
 </nav>

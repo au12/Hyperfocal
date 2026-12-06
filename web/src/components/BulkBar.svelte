@@ -11,7 +11,14 @@
   const anyRejected = $derived([...store.selected].some((id) => store.folders.get(store.list.f[store.index.get(id) ?? -1])?.isReject));
 </script>
 
-{#if n > 0 && !store.loupe && !store.compare}
+{#if n === 0 && store.selecting && !store.loupe && !store.compare && store.view === 'grid'}
+  <!-- Selection mode on a touch screen, before the first photo is chosen. -->
+  <div class="bulk glass" role="toolbar" aria-label="Selection actions" transition:rise={{ y: 24, scale: 0.94, duration: 320 }}>
+    <span class="count hint">Tap photos to select them</span>
+    <button class="btn sm" onclick={() => store.selectAll()} disabled={!store.list.id.length}>Select all</button>
+    <button class="btn sm ghost icon" onclick={() => store.clearSelection()} title="Cancel" aria-label="Cancel selecting"><Icon name="x" /></button>
+  </div>
+{:else if n > 0 && !store.loupe && !store.compare}
   <div class="bulk glass" role="toolbar" aria-label="Selection actions" transition:rise={{ y: 24, scale: 0.94, duration: 320 }}>
     <span class="count tnum">{#key n}<b class="num">{n}</b>{/key} selected</span>
     <div class="stars">
@@ -78,6 +85,9 @@
   }
   .count {
     margin-right: 0.25rem;
+  }
+  .count.hint {
+    color: var(--text-2);
   }
   .stars button {
     border: 0;

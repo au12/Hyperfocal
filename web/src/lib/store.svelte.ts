@@ -437,6 +437,12 @@ class Store {
   /** Explicitly selected photos. Empty means the photo at the cursor is the selection,
    * as in a file manager where the focused item is the selected one. */
   selected = new SvelteSet<number>();
+  /** Touch screens: selection mode, turned on by the Select button before any photo is
+   * chosen. Taps then select photos instead of opening them, and it stays on when the
+   * last photo is taken off again, until Cancel (✕) or an action that used the selection.
+   * (Select used to pick the photo at the cursor for you, and a tap on that photo, the
+   * natural first one, ended selection mode again.) */
+  selecting = $state(false);
   cursor = $state(0);
   /** Shift ranges: the photo a range starts from, the photo it last ended on, and what
    * stays selected around the range (the selection when the anchor was set). Ids, so they
@@ -1534,9 +1540,13 @@ class Store {
   };
   clearSelection = () => {
     this.selected.clear();
+    this.selecting = false;
     this.rangeBase = new Set();
     this.headId = null;
   };
+
+  /** Touch: whether a tap on a photo selects it (selection mode) rather than opening it. */
+  tapSelects = (): boolean => this.selecting || this.selected.size > 0;
   invertSelection = () => {
     for (const id of this.list.id) {
       if (this.selected.has(id)) this.selected.delete(id);
@@ -1930,6 +1940,8 @@ class Store {
     if (r.ok.length) {
       this.toast(`${verb}: ${r.ok.length} photo${r.ok.length > 1 ? 's' : ''}`, 'ok', { label: 'Undo', run: () => this.undo(r.batch) });
       for (const id of r.ok) this.selected.delete(id);
+      // The selection was used up: selection mode ends with it.
+      if (!this.selected.size) this.selecting = false;
       // A photo rejected anywhere leaves its group in the Duplicates report.
       dupes.drop(r.ok);
       // Drop moved photos from the current list immediately (they changed folder).
