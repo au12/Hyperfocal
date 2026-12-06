@@ -420,6 +420,7 @@
       overSolid: s.overColor === 'red',
       underSolid: s.underDisplay === 'solid',
       underColor: hexToRgb(s.underColor),
+      underAll: s.underRule !== 'any',
       bg: s.bgGray ? [0.36, 0.36, 0.36] : [0.055, 0.07, 0.086],
       // RAW renders carry the correction already; JPEGs and thumbnails get it on screen.
       gain: shownKind === 'raw' ? 1 : 2 ** ev,
@@ -757,6 +758,7 @@
     void store.settings.overColor;
     void store.settings.underDisplay;
     void store.settings.underColor;
+    void store.settings.underRule;
     void store.settings.sharpen1;
     void store.settings.sharpen2;
     void o;

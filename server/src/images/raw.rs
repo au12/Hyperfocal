@@ -108,6 +108,9 @@ pub struct Developed {
     pub over: [f32; 4],
     /// Fraction of underexposed samples per channel and of pixels with any such channel.
     pub under: [f32; 4],
+    /// Fraction of pixels with every channel underexposed: what the underexposure display
+    /// marks by default (deep shadow with no usable signal left in any channel).
+    pub under_all: f32,
     pub wb: [f32; 3],
     pub baseline_ev: f32,
     pub decode_ms: f32,
@@ -277,11 +280,12 @@ struct Acc {
     any: u64,
     under: [u64; 3],
     under_any: u64,
+    under_all: u64,
 }
 
 impl Acc {
     fn new() -> Acc {
-        Acc { hist: [vec![0; HIST_BINS], vec![0; HIST_BINS], vec![0; HIST_BINS]], clipped: [0; 3], samples: [0; 3], any: 0, under: [0; 3], under_any: 0 }
+        Acc { hist: [vec![0; HIST_BINS], vec![0; HIST_BINS], vec![0; HIST_BINS]], clipped: [0; 3], samples: [0; 3], any: 0, under: [0; 3], under_any: 0, under_all: 0 }
     }
     fn merge(mut self, o: Acc) -> Acc {
         for c in 0..3 {
@@ -294,6 +298,7 @@ impl Acc {
         }
         self.any += o.any;
         self.under_any += o.under_any;
+        self.under_all += o.under_all;
         self
     }
 }
@@ -991,6 +996,9 @@ fn develop_bayer(f: &BayerFrame, wb_mode: WbMode, under_ev: f32, t0: Instant, de
                 if clip >> MASK_UNDER_SHIFT != 0 {
                     acc.under_any += 1;
                 }
+                if clip >> MASK_UNDER_SHIFT == 7 {
+                    acc.under_all += 1;
+                }
                 let r = (v[0] * rscale[0] * wb[0]).clamp(0.0, 1.0);
                 let g = (v[1] * rscale[1]).clamp(0.0, 1.0);
                 let b = (v[2] * rscale[2] * wb[2]).clamp(0.0, 1.0);
@@ -1043,6 +1051,7 @@ fn finish(
             acc.under[2] as f32 / acc.samples[2].max(1) as f32,
             acc.under_any as f32 / px,
         ],
+        under_all: acc.under_all as f32 / px,
         wb,
         baseline_ev: f.baseline_ev,
         decode_ms,
@@ -1091,6 +1100,7 @@ struct BlockStats {
     blocks: u64,
     any: u64,
     under_any: u64,
+    under_all: u64,
 }
 
 const CHUNK: usize = 64;
@@ -1131,7 +1141,7 @@ impl BlockKernel {
 
 impl BlockStats {
     fn new() -> Self {
-        BlockStats { hist: Box::new([[0; 256]; 8]), clipped: [0; 4], under: [0; 4], blocks: 0, any: 0, under_any: 0 }
+        BlockStats { hist: Box::new([[0; 256]; 8]), clipped: [0; 4], under: [0; 4], blocks: 0, any: 0, under_any: 0, under_all: 0 }
     }
 
     fn merge(mut self, o: BlockStats) -> BlockStats {
@@ -1147,6 +1157,7 @@ impl BlockStats {
         self.blocks += o.blocks;
         self.any += o.any;
         self.under_any += o.under_any;
+        self.under_all += o.under_all;
         self
     }
 
@@ -1163,6 +1174,7 @@ impl BlockStats {
         }
         acc.any = self.any;
         acc.under_any = self.under_any;
+        acc.under_all = self.under_all;
         acc
     }
 }
@@ -1233,14 +1245,16 @@ fn block_row_imp(k: &BlockKernel, r0: &[u16], r1: &[u16], rgb: &mut [MaybeUninit
             px[1].write(o[1][i]);
             px[2].write(o[2][i]);
         }
-        let (mut any, mut under_any) = (0u32, 0u32);
+        let (mut any, mut under_any, mut under_all) = (0u32, 0u32, 0u32);
         for (i, (d, (&c, &l))) in mask[start..start + len].iter_mut().zip(clip.iter().zip(&low)).enumerate() {
             d.write(c | (l << MASK_UNDER_SHIFT));
             any += (counted[i] != 0) as u32;
             under_any += (l != 0) as u32;
+            under_all += (l == 7) as u32;
         }
         st.any += any as u64;
         st.under_any += under_any as u64;
+        st.under_all += under_all as u64;
         // The RAW histogram: a table lookup and a count per sample.
         let h = &mut st.hist;
         for (i, (p, q)) in a.chunks_exact(2).zip(z.chunks_exact(2)).enumerate() {
@@ -1363,6 +1377,7 @@ fn finish_processed(mut rgb: Vec<u16>, mut w: usize, mut h: usize, under_ev: f32
                 }
                 acc.any += (clip & 7 != 0) as u64;
                 acc.under_any += (clip >> MASK_UNDER_SHIFT != 0) as u64;
+                acc.under_all += (clip >> MASK_UNDER_SHIFT == 7) as u64;
                 *m = clip;
             }
             acc
@@ -1377,6 +1392,7 @@ fn finish_processed(mut rgb: Vec<u16>, mut w: usize, mut h: usize, under_ev: f32
         hist: acc.hist,
         over: [acc.clipped[0] as f32 / px, acc.clipped[1] as f32 / px, acc.clipped[2] as f32 / px, acc.any as f32 / px],
         under: [acc.under[0] as f32 / px, acc.under[1] as f32 / px, acc.under[2] as f32 / px, acc.under_any as f32 / px],
+        under_all: acc.under_all as f32 / px,
         wb: [1.0, 1.0, 1.0],
         baseline_ev: baseline,
         decode_ms,
@@ -1685,6 +1701,8 @@ mod tests {
         for c in 0..3 {
             assert!((d.over[c] - 0.25).abs() < 1e-6 && (d.under[c] - 0.25).abs() < 1e-6, "{:?} {:?}", d.over, d.under);
         }
+        // Every channel of the last band is underexposed.
+        assert!((d.under_all - 0.25).abs() < 1e-6, "{}", d.under_all);
     }
 
     /// One channel underexposed: only its bit is set.
@@ -1717,6 +1735,8 @@ mod tests {
         let d = develop_bayer(&f, WbMode::Asshot, UE_EV, Instant::now(), 0.0, "test").unwrap();
         assert!(d.mask.iter().all(|&m| m == 1 << (MASK_UNDER_SHIFT + 2)), "{:?}", &d.mask[..4]);
         assert_eq!((d.under[0], d.under[1], d.under[2], d.under[3]), (0.0, 0.0, 1.0, 1.0));
+        // Red and green have signal: no pixel has every channel underexposed.
+        assert_eq!(d.under_all, 0.0);
     }
 
     /// A Bayer frame of a scene (RGGB, black 512, white 16383, raw response of a
@@ -1867,7 +1887,7 @@ mod tests {
         assert_eq!(fast.wb, slow.wb);
         assert_eq!(fast.mask, slow.mask);
         assert_eq!(fast.hist, slow.hist);
-        assert_eq!((fast.over, fast.under), (slow.over, slow.under));
+        assert_eq!((fast.over, fast.under, fast.under_all), (slow.over, slow.under, slow.under_all));
         assert!(fast.rgb == slow.rgb);
     }
 
@@ -2035,7 +2055,7 @@ mod tests {
             let under_thr = 2f32.powf(-under_ev.abs());
             let mut mask = vec![0u8; w * h];
             let mut hist = [vec![0u32; HIST_BINS], vec![0u32; HIST_BINS], vec![0u32; HIST_BINS]];
-            let (mut clipped, mut under, mut any, mut under_any) = ([0u64; 3], [0u64; 3], 0u64, 0u64);
+            let (mut clipped, mut under, mut any, mut under_any, mut under_all) = ([0u64; 3], [0u64; 3], 0u64, 0u64, 0u64);
             for i in 0..w * h {
                 let mut clip = 0u8;
                 for c in 0..3 {
@@ -2053,6 +2073,7 @@ mod tests {
                 }
                 any += (clip & 7 != 0) as u64;
                 under_any += (clip >> MASK_UNDER_SHIFT != 0) as u64;
+                under_all += (clip >> MASK_UNDER_SHIFT == 7) as u64;
                 mask[i] = clip;
             }
             let px = (w * h) as f32;
@@ -2060,6 +2081,7 @@ mod tests {
             assert_eq!(d.hist, hist);
             assert_eq!(d.over, [clipped[0] as f32 / px, clipped[1] as f32 / px, clipped[2] as f32 / px, any as f32 / px]);
             assert_eq!(d.under, [under[0] as f32 / px, under[1] as f32 / px, under[2] as f32 / px, under_any as f32 / px]);
+            assert_eq!(d.under_all, under_all as f32 / px);
             assert!(d.over[3] > 0.0 && d.under[3] > 0.0 && d.hist.iter().all(|h| h.iter().filter(|&&n| n > 0).count() > 100));
         }
     }

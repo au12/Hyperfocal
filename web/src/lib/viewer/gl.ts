@@ -130,7 +130,8 @@ void main() {
 }`;
 
 // Clipping mask (MASK_* bits per pixel) to per-channel coverage: overexposure in one
-// texture, underexposure in another (1 = that channel is flagged). Mipmaps of these average
+// texture, underexposure in another (1 = that channel is flagged; the underexposure
+// texture's alpha flags pixels with every channel underexposed). Mipmaps of these average
 // the flags, so a zoomed-out view reads the share of each footprint that is flagged.
 const FS_UNPACK = `#version 300 es
 precision highp float;
@@ -139,8 +140,9 @@ layout(location = 0) out vec4 oOver;
 layout(location = 1) out vec4 oUnder;
 void main() {
   int bits = int(texelFetch(u_src, ivec2(gl_FragCoord.xy), 0).r * 255.0 + 0.5);
+  int ub = (bits >> 3) & 7;
   oOver = vec4(float(bits & 1), float((bits >> 1) & 1), float((bits >> 2) & 1), 1.0);
-  oUnder = vec4(float((bits >> 3) & 1), float((bits >> 4) & 1), float((bits >> 5) & 1), 1.0);
+  oUnder = vec4(float(ub & 1), float((ub >> 1) & 1), float((ub >> 2) & 1), ub == 7 ? 1.0 : 0.0);
 }`;
 
 const FS = `#version 300 es
@@ -164,6 +166,7 @@ uniform bool u_under;
 uniform bool u_overSolid;
 uniform bool u_underSolid;
 uniform vec3 u_underColor;
+uniform bool u_underAll;    // underexposure only where every channel is (else any channel)
 uniform vec3 u_bg;
 out vec4 outColor;
 
@@ -201,10 +204,11 @@ void main() {
   vec2 st = orient(clamp(d, 0.0, 1.0));
   vec2 sd = orient(d);
   vec2 gx = dFdx(sd), gy = dFdy(sd);
-  vec3 overCov = vec3(0.0), underCov = vec3(0.0), overFw = vec3(0.0), underFw = vec3(0.0);
+  vec3 overCov = vec3(0.0), overFw = vec3(0.0);
+  vec4 underCov = vec4(0.0), underFw = vec4(0.0);
   if (u_hasMask && (u_over || u_under)) {
     overCov = textureGrad(u_overCov, st, gx, gy).rgb;
-    underCov = textureGrad(u_underCov, st, gx, gy).rgb;
+    underCov = textureGrad(u_underCov, st, gx, gy);
     overFw = fwidth(overCov);
     underFw = fwidth(underCov);
   }
@@ -250,9 +254,14 @@ void main() {
       // Underexposure first, overexposure over it. Colours as FastRawViewer: overexposure
       // removes the clipped channels from white (magenta = green, black = all),
       // underexposure adds the underexposed ones to black (blue = blue, white = all);
-      // where channels meet, the colours blend across the anti-aliased edge.
-      if (u_under) {
-        vec3 s = marks(underCov, underFw, 0.4);
+      // where channels meet, the colours blend across the anti-aliased edge. By default
+      // underexposure marks only pixels with every channel under (white): one channel
+      // alone is under in saturated colours and under warm or coloured light.
+      if (u_under && u_underAll) {
+        float a = marks(vec3(underCov.a), vec3(underFw.a), 0.4).x;
+        if (a > 0.0) c = mix(c, u_underSolid ? u_underColor : vec3(1.0), a);
+      } else if (u_under) {
+        vec3 s = marks(underCov.rgb, underFw.rgb, 0.4);
         float a = max(s.r, max(s.g, s.b));
         if (a > 0.0) c = mix(c, u_underSolid ? u_underColor : s / a, a);
       }
@@ -268,7 +277,7 @@ void main() {
       int ob = int(cl.r) | (int(cl.g) << 1) | (int(cl.b) << 2);
       int ub = int(cu.r) | (int(cu.g) << 1) | (int(cu.b) << 2);
       if (u_over && ob != 0) c = overColor(ob);
-      else if (u_under && ub != 0) c = underColor(ub);
+      else if (u_under && (u_underAll ? ub == 7 : ub != 0)) c = underColor(ub);
     }
   }
   outColor = vec4(c, 1.0);
@@ -299,6 +308,8 @@ export interface ViewParams {
   /** Underexposure in one colour instead of per channel. */
   underSolid: boolean;
   underColor: [number, number, number];
+  /** Underexposure marked only where every channel is underexposed (else where any is). */
+  underAll: boolean;
   bg: [number, number, number];
   /** Exposure gain applied on screen (2^EV), for images the server did not render with
    * the correction (JPEG previews, thumbnails). 1 or absent = none. */
@@ -394,7 +405,7 @@ export class GLView {
     const imgU = ['u_img', 'u_atlas', 'u_page', 'u_detail', 'u_full', 'u_tile', 'u_apron', 'u_layer', 'u_gain'];
     [this.prog, this.u] = program(FS, [
       ...imgU, 'u_overCov', 'u_underCov', 'u_blurH', 'u_hasImg', 'u_hasMask', 'u_maskOnly', ...mapU, 'u_texel', 'u_sharpen', 'u_sigma', 'u_invert',
-      'u_peak', 'u_peakColor', 'u_over', 'u_under', 'u_overSolid', 'u_underSolid', 'u_underColor', 'u_bg',
+      'u_peak', 'u_peakColor', 'u_over', 'u_under', 'u_overSolid', 'u_underSolid', 'u_underColor', 'u_underAll', 'u_bg',
     ]);
     [this.progView, this.uView] = program(FS_VIEW, [...imgU, ...mapU]);
     [this.progBlur, this.uBlur] = program(FS_BLUR, ['u_src', 'u_sigma']);
@@ -753,6 +764,7 @@ export class GLView {
     gl.uniform1i(u.u_overSolid, v.overSolid ? 1 : 0);
     gl.uniform1i(u.u_underSolid, v.underSolid ? 1 : 0);
     gl.uniform3fv(u.u_underColor, v.underColor);
+    gl.uniform1i(u.u_underAll, v.underAll ? 1 : 0);
     gl.uniform3fv(u.u_bg, v.bg);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }

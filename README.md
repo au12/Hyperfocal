@@ -63,6 +63,7 @@ Hyperfocal indexes a plain `Year/Event` folder library of RAW files (CR2, CR3, D
   - The exposure stats count a sample as clipped where FastRawViewer does: for Canon, from 1.083 times the level that renders white; otherwise within 0.05 EV of saturation. Underexposed means a signal of less than 62 above black (14-bit scale), FastRawViewer's default.
   - The overexposure overlay marks from 0.22–0.45 EV below saturation, like FastRawViewer's, and it **follows the exposure correction**: at +1 EV it shows what would have clipped with a stop more exposure, and a negative correction shrinks it to what is clipped in the RAW data, never less.
   - Overlays are per channel: cyan, magenta or yellow for a clipped channel, red, green or blue for an underexposed one.
+  - The underexposure overlay marks deep shadow, where every channel is underexposed (white). FastRawViewer marks a pixel when any one channel is, which also catches saturated colours and scenes under warm or coloured light (one channel is weak there though the picture is not dark); *Underexposure marks: Any channel* in Settings → Viewer shows it that way.
   - The RAW histogram is drawn in EV below clipping, with the share of clipped and underexposed samples per channel.
 - **Rate, label, pick, reject.** Ratings 0–5, colour labels, pick and reject flags.
   - Rejecting moves the photo, its sidecar and its JPEG/HEIF twin into a `_Rejected` sub-folder next to it, the way FastRawViewer does. A different photo that only shares the name (a TIFF saved as `IMG_1234.tif`, say) stays put.

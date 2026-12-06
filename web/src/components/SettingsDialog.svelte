@@ -174,6 +174,13 @@
         </div>
       </div>
       <div class="opt">
+        <span>Underexposure marks</span>
+        <div class="seg">
+          <button class:on={s.underRule !== 'any'} onclick={() => set('underRule', 'all')} title="Only where every channel is underexposed: deep shadow with no usable signal">Every channel dark</button>
+          <button class:on={s.underRule === 'any'} onclick={() => set('underRule', 'any')} title="Where any one channel is underexposed, as FastRawViewer marks it">Any channel</button>
+        </div>
+      </div>
+      <div class="opt">
         <span>Underexposure display</span>
         <span class="row">
           <div class="seg">
@@ -192,7 +199,7 @@
         </div>
       </div>
       <p class="note dim">Zoomed in to 75% or more, the RAW view shows the full sensor resolution, demosaiced (RCD) tile by tile: on this device's graphics chip (more data over the network, instant tone changes) or on the server (smaller JPEG tiles). Auto uses the graphics chip on computers and the server on phones and tablets.</p>
-      <p class="note dim">Per channel, as in FastRawViewer. Overexposed: cyan = red clipped, magenta = green, yellow = blue, black = all channels. Underexposed: red, green or blue for that channel, mixed when several are (magenta = red and blue), white = all. In RAW view both are measured on the raw data, before white balance: clipped within 0.05 EV of the sensor's saturation, underexposed 7.7 EV below it. Sharpening levels 1 and 2 use a 1 and 2 pixel radius.</p>
+      <p class="note dim">Per channel, as in FastRawViewer. Overexposed: cyan = red clipped, magenta = green, yellow = blue, black = all channels. Underexposed: red, green or blue for that channel, mixed when several are (magenta = red and blue), white = all. In RAW view both are measured on the raw data, before white balance: clipped within 0.05 EV of the sensor's saturation, underexposed 7.7 EV below it. By default only pixels with every channel underexposed are marked (white): with Any channel, as in FastRawViewer, saturated colours and scenes under warm or coloured light are marked too, because one channel there is weak although the picture is not dark. Sharpening levels 1 and 2 use a 1 and 2 pixel radius.</p>
       {:else if sec === 'openin'}
       <OpenInSettings />
       {:else if sec === 'offline'}

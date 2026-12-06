@@ -305,6 +305,10 @@ export interface Settings {
   overColor: 'channels' | 'red';
   underDisplay: 'channels' | 'solid';
   underColor: string;
+  /** Which pixels the underexposure display marks: those with every channel underexposed
+   * (deep shadow with no signal left), or those with any (FastRawViewer's display, which
+   * also marks saturated colours and warm or coloured light, where one channel is weak). */
+  underRule: 'all' | 'any';
   bgGray: boolean;
   /** Full-resolution RAW view when zoomed in: demosaiced on this device's GPU, on the
    * server, either (auto: the GPU on desktops, the server on phones and tablets), or off. */
@@ -342,6 +346,7 @@ const DEFAULT_SETTINGS: Settings = {
   overColor: 'channels',
   underDisplay: 'channels',
   underColor: '#2f6fff',
+  underRule: 'all',
   bgGray: false,
   rawDetail: 'auto',
   keyOverrides: {},

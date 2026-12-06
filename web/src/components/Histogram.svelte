@@ -88,7 +88,7 @@
   {#if raw}
     <div class="stats tnum">
       <span title="Overexposed samples per channel (within 0.05 EV of saturation)">OE <b class="r">{pct(raw.over[0])}</b> <b class="g">{pct(raw.over[1])}</b> <b class="b">{pct(raw.over[2])}</b></span>
-      {#if under}<span title="Underexposed samples per channel (more than 7.7 EV below saturation)">UE <b class="r">{pct(under[0])}</b> <b class="g">{pct(under[1])}</b> <b class="b">{pct(under[2])}</b></span>{/if}
+      {#if under}<span title={'Underexposed samples per channel (more than 7.7 EV below saturation)' + (raw.under_all != null ? `; every channel underexposed in ${pct(raw.under_all)} of the pixels` : '')}>UE <b class="r">{pct(under[0])}</b> <b class="g">{pct(under[1])}</b> <b class="b">{pct(under[2])}</b></span>{/if}
     </div>
   {/if}
 </div>

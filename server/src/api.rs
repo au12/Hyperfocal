@@ -1460,7 +1460,7 @@ async fn raw_info(State(state): St, Path(id): Path<i64>, Query(q): Query<ImgQuer
     let dev = state.images.developed(&state, &loc, q.wb.unwrap_or_default(), true).await.map_err(|e| ApiError(StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")))?;
     let v = json!({
         "w": dev.w, "h": dev.h, "hist": dev.hist, "hist_min_ev": images::raw::HIST_MIN_EV, "hist_per_ev": images::raw::HIST_PER_EV,
-        "over": dev.over, "under": dev.under, "wb": dev.wb, "baseline_ev": dev.baseline_ev, "boost_ev": images::RENDER_BOOST_EV,
+        "over": dev.over, "under": dev.under, "under_all": dev.under_all, "wb": dev.wb, "baseline_ev": dev.baseline_ev, "boost_ev": images::RENDER_BOOST_EV,
         "decode_ms": dev.decode_ms, "develop_ms": dev.develop_ms, "approximate": dev.approximate, "decoder": dev.decoder,
         "full": dev.full.map(|(w, h)| [w, h]), "tile": images::raw::TILE, "apron": images::raw::TILE_APRON,
     });

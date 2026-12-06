@@ -193,6 +193,8 @@ export interface RawInfo {
   /** Fractions of clipped / underexposed samples per channel (R, G, B), then of pixels with any. */
   over: [number, number, number, number];
   under: [number, number, number, number];
+  /** Fraction of pixels with every channel underexposed (absent from older servers). */
+  under_all?: number;
   wb: [number, number, number];
   baseline_ev: number;
   boost_ev: number;
@@ -720,8 +722,9 @@ const BASE = new URL('./api/', document.baseURI).pathname;
 
 /** Revision of the server's exposure analysis (clipping mask, stats). The mask and RAW
  * info are cached as immutable per photo version; bumping this makes browsers fetch them
- * again after the analysis changes. 2: FastRawViewer-calibrated thresholds (Nov 2026). */
-const ANALYSIS_REV = 2;
+ * again after the analysis changes. 2: FastRawViewer-calibrated thresholds (Nov 2026).
+ * 3: RAW info reports the pixels with every channel underexposed (Dec 2026). */
+const ANALYSIS_REV = 3;
 
 export function apiUrl(path: string, params?: Record<string, unknown>): string {
   let u = BASE + path.replace(/^\//, '');
