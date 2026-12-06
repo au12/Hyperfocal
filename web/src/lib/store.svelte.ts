@@ -1754,7 +1754,7 @@ class Store {
 
   /** Remember a culling edit until reads are sure to include it. `settle` marks it saved;
    * `drop` forgets it (failed). A later edit of the same photo takes over its entry. */
-  private trackPending(ids: number[], patch: Patch): { settle: () => void; drop: () => void } {
+  private trackPending(ids: number[], patch: Patch): { settle: (only?: Set<number>) => void; drop: (only?: Set<number>) => void } {
     const cull: CullPatch = {};
     if (patch.rating !== undefined) cull.rating = patch.rating;
     if (patch.label !== undefined) cull.label = patch.label;
@@ -1765,8 +1765,8 @@ class Store {
       const prev = this.pendingEdits.get(id);
       this.pendingEdits.set(id, { patch: { ...prev?.patch, ...cull }, token, settled: null });
     }
-    const each = (f: (id: number) => void) => () => {
-      for (const id of ids) if (this.pendingEdits.get(id)?.token === token) f(id);
+    const each = (f: (id: number) => void) => (only?: Set<number>) => {
+      for (const id of ids) if ((!only || only.has(id)) && this.pendingEdits.get(id)?.token === token) f(id);
     };
     return {
       settle: each((id) => (this.pendingEdits.get(id)!.settled = this.readSeq)),
@@ -1774,13 +1774,15 @@ class Store {
     };
   }
 
-  private optimistic(ids: number[], patch: Patch): () => void {
+  /** Shows a culling edit at once; returns what puts the photos back as they were (only
+   * `only` of them, when given). */
+  private optimistic(ids: number[], patch: Patch): (only?: Set<number>) => void {
     const L = this.list;
-    const undo: [number, number, LabelColor | null, number][] = [];
+    const undo: [number, number, number, LabelColor | null, number][] = [];
     for (const id of ids) {
       const i = this.index.get(id);
       if (i == null) continue;
-      undo.push([i, L.r[i], L.lc[i], L.p[i]]);
+      undo.push([id, i, L.r[i], L.lc[i], L.p[i]]);
       if (patch.rating !== undefined) L.r[i] = patch.rating;
       if (patch.label !== undefined) L.lc[i] = (patch.label?.toLowerCase() as LabelColor) ?? null;
       if (patch.pick !== undefined) L.p[i] = patch.pick;
@@ -1796,8 +1798,11 @@ class Store {
       this.detail = d;
     }
     this.rev++;
-    return () => {
-      for (const [i, r, lc, p] of undo) {
+    return (only?: Set<number>) => {
+      // Still the list the edit was made in (a reload since has its own values).
+      if (this.list !== L) return;
+      for (const [id, i, r, lc, p] of undo) {
+        if (only && !only.has(id)) continue;
         L.r[i] = r;
         L.lc[i] = lc;
         L.p[i] = p;
@@ -1823,8 +1828,11 @@ class Store {
       const r = await api.meta(ids, patch);
       pending.settle();
       if (r.failed.length) {
-        pending.drop();
-        revert();
+        // Only the photos that failed go back: the others were saved (one locked sidecar
+        // among a hundred had put every rating of the batch back on screen).
+        const failed = new Set(r.failed.map(([id]) => id));
+        pending.drop(failed);
+        revert(failed);
         this.toast(`${r.failed.length} of ${ids.length} not saved: ${r.failed[0][1]}`, 'error', undefined, 8000);
       } else if (describe) {
         this.toast(describe, 'ok', { label: 'Undo', run: () => this.undo(r.batch) });
