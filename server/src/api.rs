@@ -403,8 +403,13 @@ fn build_where(c: &Connection, q: &ListQuery, trigram: bool) -> anyhow::Result<(
         a.push(Box::new(v));
     }
     if let Some(lc) = q.lc.as_deref().filter(|s| !s.is_empty()) {
+        // Each colour once: a list repeating one thousands of times ran into SQLite's
+        // limit on bound values.
+        let mut colours: Vec<&str> = lc.split(',').collect();
+        colours.sort_unstable();
+        colours.dedup();
         let mut parts = Vec::new();
-        for c in lc.split(',') {
+        for c in colours {
             if c == "none" {
                 parts.push("p.lcolor IS NULL".to_string());
             } else {
@@ -419,7 +424,9 @@ fn build_where(c: &Connection, q: &ListQuery, trigram: bool) -> anyhow::Result<(
         a.push(Box::new(v));
     }
     if let Some(k) = q.kind.as_deref().filter(|s| !s.is_empty()) {
-        let ks: Vec<i64> = k.split(',').filter_map(|x| x.parse().ok()).collect();
+        let mut ks: Vec<i64> = k.split(',').filter_map(|x| x.parse().ok()).collect();
+        ks.sort_unstable();
+        ks.dedup();
         if !ks.is_empty() {
             w.push(format!("p.kind IN ({})", ks.iter().map(|_| "?").collect::<Vec<_>>().join(",")));
             for x in ks {
