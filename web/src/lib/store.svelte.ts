@@ -1380,6 +1380,17 @@ class Store {
     }
   };
 
+  /** Takes off every filter that narrows what is shown (sort order and "show rejected"
+   * stay; on the map, the location filter does). */
+  resetFilters = (onMap = this.view === 'map') => {
+    Object.assign(this.filters, {
+      rmin: 0, unrated: false, lc: [], pick: null, kinds: [], gps: onMap ? 1 : null, cam: '', lens: '', kw: '', onlyRejected: false,
+      dateFrom: '', dateTo: '', subj: [], ids: [], ppl: '', shot: '', eyes: '', issue: [], weak: false,
+    });
+    this.persist();
+    this.reload();
+  };
+
   setFilter = <K extends keyof Filters>(k: K, v: Filters[K]) => {
     if (k === 'sort') this.relevance = v === 'relevance';
     this.filters[k] = v;

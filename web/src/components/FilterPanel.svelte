@@ -45,14 +45,7 @@
     set('showRejected', v !== 'hide');
   }
 
-  function reset() {
-    Object.assign(store.filters, {
-      rmin: 0, unrated: false, lc: [], pick: null, kinds: [], gps: onMap ? 1 : null, cam: '', lens: '', kw: '', onlyRejected: false,
-      dateFrom: '', dateTo: '', subj: [], ids: [], ppl: '', shot: '', eyes: '', issue: [], weak: false,
-    });
-    store.persist();
-    store.reload();
-  }
+  const reset = () => store.resetFilters(onMap);
 
   const kindsKey = $derived(!f.kinds.length ? 'all' : f.kinds.length > 1 ? 'other' : String(f.kinds[0]));
   const rej = $derived(f.onlyRejected ? 'only' : f.showRejected ? 'show' : 'hide');

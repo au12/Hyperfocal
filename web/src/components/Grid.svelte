@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { store } from '../lib/store.svelte';
-  import { urls } from '../lib/api';
+  import { store, activeFilterCount } from '../lib/store.svelte';
+  import { api, urls } from '../lib/api';
   import { aspectOf, hitTest, indexAt, justify, rowAt } from '../lib/layout';
   import { RangeSelect } from '../lib/rangeSelect.svelte';
   import { gridCtl } from '../lib/ctl';
@@ -534,6 +534,49 @@
     return n > 0 ? '★'.repeat(n) : '';
   }
 
+  /** What an empty grid says, and the one-click ways out of it. It used to say "try Sub
+   * folders" for every empty view: a library with no photos yet, a search or filters
+   * that matched nothing, a folder whose photos are all in its sub folders. */
+  function emptyState(): { icon: string; text: string; hint?: string; actions: { label: string; run: () => void }[] } {
+    const st = store.status;
+    const err = store.listError;
+    if (err) return { icon: 'image', text: `The photos could not be loaded: ${err}`, actions: [{ label: 'Try again', run: () => store.reload(true) }] };
+    const libraryPhotos = store.roots.reduce((n, r) => n + r.total, 0);
+    const indexing = ['walking', 'indexing'].includes(st?.progress?.phase ?? '');
+    if (libraryPhotos === 0 && !store.collection && !store.query) {
+      if (st?.progress?.message) return { icon: 'image', text: st.progress.message, actions: [{ label: 'Look again', run: () => api.rescan().catch(() => {}) }] };
+      if (indexing || !st?.progress?.last_full_scan) return { icon: 'image', text: 'Looking for photos in your library…', actions: [] };
+      return {
+        icon: 'image',
+        text: 'No photos in the library yet.',
+        hint: 'Hyperfocal shows the RAW, JPEG, HEIC, TIFF and PNG files of the folder mounted as the photo library (/photos in the container). Add photos there, or check that it is mapped.',
+        actions: [{ label: 'Look again', run: () => api.rescan().catch(() => {}) }],
+      };
+    }
+    const filtered = activeFilterCount(store.filters) > 0;
+    const clearFilters = { label: 'Clear filters', run: () => store.resetFilters() };
+    if (store.query.trim()) {
+      return {
+        icon: 'search',
+        text: `No photos match “${store.query.trim()}”${filtered ? ' with these filters' : ''}.`,
+        actions: [{ label: 'Clear the search', run: () => store.search('') }, ...(filtered ? [clearFilters] : [])],
+      };
+    }
+    if (filtered) return { icon: 'filter', text: 'No photos here match the filters.', actions: [clearFilters] };
+    const here = store.folderId != null ? store.folders.get(store.folderId) : undefined;
+    const below = here && !store.recursive && !store.collection && !store.dateRange ? here.total - here.count : 0;
+    if (below > 0) {
+      return {
+        icon: 'folder',
+        text: 'No photos in this folder itself.',
+        actions: [{ label: `Show the ${below.toLocaleString()} in its sub folders`, run: () => ((store.recursive = true), store.reload()) }],
+      };
+    }
+    if (albums.currentId != null) return { icon: 'album-plus', text: 'This album is empty.', hint: `Select photos anywhere and add them with Album${store.keyHint('albumPick')}.`, actions: [] };
+    if (store.collection) return { icon: 'image', text: 'No photos in this collection yet.', actions: [] };
+    return { icon: 'image', text: 'No photos here.', actions: [] };
+  }
+
   /** Is tile `i` the first of an unfolded stack (where its pill sits)? */
   function firstOfOpen(i: number, key: number): boolean {
     return (store.list.sk?.[i - 1] ?? 0) !== key;
@@ -562,14 +605,15 @@
   role="grid"
 >
   {#if store.list.id.length === 0 && !store.loading}
+    {@const e = emptyState()}
     <div class="empty">
-      <Icon name="image" size={40} />
-      {#if store.listError}
-        <p>{store.listError}</p>
-      {:else if store.query}
-        <p>No photos match “{store.query}”.</p>
-      {:else}
-        <p>No photos here{store.recursive ? '' : ' — try “Sub folders”'}.</p>
+      <Icon name={e.icon} size={40} />
+      <p>{e.text}</p>
+      {#if e.hint}<p class="hint">{e.hint}</p>{/if}
+      {#if e.actions.length}
+        <div class="acts">
+          {#each e.actions as a (a.label)}<button class="btn sm" onclick={a.run}>{a.label}</button>{/each}
+        </div>
       {/if}
     </div>
   {/if}
@@ -1147,5 +1191,20 @@
     color: var(--text-3);
     text-align: center;
     gap: 0.5rem;
+    padding: 1.5rem;
+  }
+  .empty p {
+    margin: 0;
+    max-width: 30rem;
+  }
+  .empty .hint {
+    font-size: 0.8125rem;
+  }
+  .empty .acts {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.5rem;
+    margin-top: 0.25rem;
   }
 </style>
