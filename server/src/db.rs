@@ -334,7 +334,9 @@ pub struct Search {
 pub fn search_query(q: &str, trigram: bool) -> Search {
     let mut prefix = Vec::new();
     let mut substring = Vec::new();
-    for w in q.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-').filter(|w| !w.is_empty()) {
+    // A word of only '-' or '_' ("Paris - France") holds no token: as a phrase of its
+    // own it matched nothing, and so did the whole search.
+    for w in q.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-').filter(|w| w.chars().any(char::is_alphanumeric)) {
         let w = w.replace('"', "");
         let n = w.chars().count();
         let digit = w.chars().any(|c| c.is_ascii_digit());
@@ -378,6 +380,37 @@ mod tests {
         // Without the trigram index everything is a prefix match.
         assert_eq!(search_query("Lisbon 042", false).prefix.as_deref(), Some("\"Lisbon\"* \"042\"*"));
         assert_eq!(search_query("a\"b", true).prefix.as_deref(), Some("\"a\"* \"b\"*"));
+        // Dashes and underscores on their own are no words (they matched nothing at all).
+        let s = search_query("Paris - France __ -- 2019", true);
+        assert_eq!(s.prefix, None);
+        assert_eq!(s.substring.as_deref(), Some("\"Paris\" \"France\" \"2019\""));
+        assert_eq!(search_query(" - _ ", true), Search::default());
+        assert_eq!(search_query("e-bike", false).prefix.as_deref(), Some("\"e-bike\"*"));
+    }
+
+    /// Every query `search_query` writes is valid FTS5 and finds the photo it should.
+    #[test]
+    fn search_queries_match() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE VIRTUAL TABLE f USING fts5(t, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2');
+             CREATE VIRTUAL TABLE tri USING fts5(t, content='', contentless_delete=1, tokenize='trigram remove_diacritics 1');
+             INSERT INTO f(rowid, t) VALUES(1, 'IMG_1234 Paris France 2019 e-bike');
+             INSERT INTO tri(rowid, t) VALUES(1, 'IMG_1234 Paris France 2019 e-bike');",
+        )
+        .unwrap();
+        for q in ["Paris - France", "paris _ 2019", "IMG_1234 -", "e-bike", "Fr - - 20", "- Paris"] {
+            let s = search_query(q, true);
+            let mut n = 0;
+            if let Some(p) = &s.prefix {
+                n += c.query_row("SELECT count(*) FROM f WHERE f MATCH ?1", [p], |r| r.get::<_, i64>(0)).unwrap();
+            }
+            if let Some(t) = &s.substring {
+                n += c.query_row("SELECT count(*) FROM tri WHERE tri MATCH ?1", [t], |r| r.get::<_, i64>(0)).unwrap();
+            }
+            let parts = s.prefix.is_some() as i64 + s.substring.is_some() as i64;
+            assert_eq!(n, parts, "{q:?}: {s:?}");
+        }
     }
 
     #[test]
