@@ -41,6 +41,15 @@ export const LABELS: { color: LabelColor; name: string; key: string }[] = [
   { color: 'purple', name: 'Purple', key: '' },
 ];
 
+/** The shortcut action of each colour label. */
+export const LABEL_ACTION: Record<LabelColor, Action> = {
+  red: 'labelRed',
+  yellow: 'labelYellow',
+  green: 'labelGreen',
+  blue: 'labelBlue',
+  purple: 'labelPurple',
+};
+
 type CullPatch = Pick<Patch, 'rating' | 'label' | 'pick'>;
 
 export type SortKey = 'taken' | 'name' | 'rating' | 'modified' | 'size' | 'album' | 'relevance' | 'focus';

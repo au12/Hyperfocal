@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { store, LABELS, fmtSettings, cameraName, SHARPEN_SIGMA } from '../lib/store.svelte';
+  import { store, LABELS, LABEL_ACTION, fmtSettings, cameraName, SHARPEN_SIGMA } from '../lib/store.svelte';
+  import type { Action } from '../lib/keys';
   import { api, urls, type Pyramid, type RawInfo } from '../lib/api';
   import { GLView, hexToRgb } from '../lib/viewer/gl';
   import { ImageCache, type Decoded } from '../lib/viewer/loader';
@@ -978,7 +979,7 @@
 
 <div class="loupe" class:chrome-off={!chrome} class:no-zoom={toolsOpen}>
   <header class="top">
-    <button class="btn ghost icon" onclick={() => store.closeLoupe()} title="Back to grid (G / Esc)"><Icon name="arrow-left" /></button>
+    <button class="btn ghost icon" onclick={() => store.closeLoupe()} title={'Back to the grid' + store.keyHint('escape')}><Icon name="arrow-left" /></button>
     <div class="title">
       <div class="fname ellipsis">{L.n[i] ?? ''}</div>
       <div class="sub dim tnum">{[span ? `Frame ${i - lo + 1} of ${hi - lo} in the series` : `${i + 1} / ${L.id.length}`, exif ? exif.folder || 'Library' : ''].filter(Boolean).join(' · ')}</div>
@@ -1018,7 +1019,7 @@
 
     <div class="right">
       {#if !store.mobile}
-        <button class="btn sm icon" class:on={store.panels.histogram} onclick={() => { store.panels.histogram = !store.panels.histogram; store.persist(); }} title="Histogram (F2 / H)"><Icon name="histogram" /></button>
+        <button class="btn sm icon" class:on={store.panels.histogram} onclick={() => { store.panels.histogram = !store.panels.histogram; store.persist(); }} title={'Histogram' + store.keyHint('histogram')}><Icon name="histogram" /></button>
         <button class="btn sm icon" onclick={() => store.rotate(-90)} title={'Rotate left' + store.keyHint('rotateCcw')}><Icon name="rotate-ccw" /></button>
         <button class="btn sm icon" onclick={() => store.rotate(90)} title={'Rotate right' + store.keyHint('rotateCw')}><Icon name="rotate-cw" /></button>
         <button class="btn sm icon" onclick={() => store.openLocation()} title={'Set location' + store.keyHint('location')}><Icon name="pin" /></button>
@@ -1048,10 +1049,10 @@
         {#if culling.on()}
           <button class="btn sm icon" class:on={store.panels.closeups} onclick={() => { store.panels.closeups = !store.panels.closeups; store.persist(); }} title={'Faces side by side, across the series' + store.keyHint('closeups')}><Icon name="users" /></button>
         {/if}
-        <button class="btn sm {inReject ? '' : 'danger'}" onclick={() => store.reject()} title={inReject ? 'Restore from reject folder' : 'Move to reject folder (Del / Ctrl+Shift+Del)'}>
+        <button class="btn sm {inReject ? '' : 'danger'}" onclick={() => store.reject()} title={(inReject ? 'Restore from the reject folder' : 'Move to the reject folder') + store.keyHint('reject')}>
           <Icon name={inReject ? 'restore' : 'reject'} /> {inReject ? 'Restore' : 'Reject'}
         </button>
-        <button class="btn sm icon" class:on={store.panels.info} onclick={() => { store.panels.info = !store.panels.info; store.persist(); }} title="Info (I / F3)"><Icon name="info" /></button>
+        <button class="btn sm icon" class:on={store.panels.info} onclick={() => { store.panels.info = !store.panels.info; store.persist(); }} title={'Info' + store.keyHint('info')}><Icon name="info" /></button>
         <button class="btn sm icon" class:on={fullscreen.on} onclick={toggleFullscreen} title={(fullscreen.on ? 'Leave full screen' : 'Full screen') + store.keyHint('fullscreen')}><Icon name={fullscreen.on ? 'fullscreen-exit' : 'fullscreen'} /></button>
       {:else}
         <button class="btn ghost icon" class:on={store.panels.histogram} onclick={() => (store.panels.histogram = !store.panels.histogram)} aria-label="Histogram"><Icon name="histogram" /></button>
@@ -1129,12 +1130,12 @@
       {#key id}
         <div class="rate">
           {#each [1, 2, 3, 4, 5] as r}
-            <button class="star" class:on={cull.r >= r} style:--k={r} use:bump={cull.r >= r ? cull.r : null} onclick={() => store.rate(r)} title={`${r} star${r > 1 ? 's' : ''} (${r})`}>★</button>
+            <button class="star" class:on={cull.r >= r} style:--k={r} use:bump={cull.r >= r ? cull.r : null} onclick={() => store.rate(r)} title={`${r} star${r > 1 ? 's' : ''}${store.keyHint(`rate${r}` as Action)}`}>★</button>
           {/each}
         </div>
         <div class="labels">
           {#each LABELS as l}
-            <button class="lbl" class:on={cull.lc === l.color} onclick={() => store.label(l.color)} title={`${l.name}${l.key ? ` (${l.key})` : ''}`}><span class="label-dot label-{l.color}" use:bump={cull.lc === l.color || null}></span></button>
+            <button class="lbl" class:on={cull.lc === l.color} onclick={() => store.label(l.color)} title={l.name + store.keyHint(LABEL_ACTION[l.color])}><span class="label-dot label-{l.color}" use:bump={cull.lc === l.color || null}></span></button>
           {/each}
         </div>
         <button class="btn sm pickbtn" class:pick={cull.p === 1} onclick={() => store.togglePick(1)} title={'Pick' + store.keyHint('pick')}>
