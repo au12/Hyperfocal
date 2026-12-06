@@ -277,6 +277,8 @@ export interface JournalEntry {
   summary: string | null;
   undone: boolean;
   undo_of: string | null;
+  /** The photo, for a change to one photo. */
+  name?: string | null;
 }
 
 export interface Cluster {

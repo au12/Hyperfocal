@@ -36,7 +36,7 @@
         <div class="je" class:undone={e.undone}>
           <Icon name={e.undo_of ? 'undo' : icon(e.kind)} />
           <div class="grow">
-            <div>{e.summary || e.kind}{#if e.count > 1} <span class="dim">· {e.count} photos</span>{/if}</div>
+            <div>{e.summary || e.kind}{#if e.count > 1}{' '}<span class="dim">· {e.count} photos</span>{:else if e.name}{' '}<span class="dim">· {e.name}</span>{/if}</div>
             <div class="dim small">{new Date(e.ts).toLocaleString()}{#if e.undone}{' · undone'}{/if}</div>
           </div>
           {#if !e.undone && !store.status?.readonly}

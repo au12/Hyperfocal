@@ -1196,16 +1196,25 @@ async fn undo_rename(state: &Arc<AppState>, jid: i64, v: &Value) -> Result<Optio
 }
 
 pub fn recent_journal(state: &AppState, limit: usize) -> Result<Vec<Value>> {
-    let c = state.db.get()?;
+    journal_rows(&*state.db.get()?, limit)
+}
+
+/// The newest batches of the journal, one entry each, with the number of photos it
+/// changed. A change to one photo says which (its current name).
+fn journal_rows(c: &rusqlite::Connection, limit: usize) -> Result<Vec<Value>> {
     let mut st = c.prepare(
-        "SELECT batch, min(ts), kind, count(*), max(summary), min(undone), max(json_extract(data, '$.undo_of'))
-         FROM journal GROUP BY batch ORDER BY min(id) DESC LIMIT ?1",
+        "SELECT g.batch, g.ts, g.kind, g.n, g.summary, g.undone, g.undo_of, p.name FROM (
+             SELECT batch, min(ts) AS ts, kind, max(count(DISTINCT photo_id), 1) AS n, max(summary) AS summary, min(undone) AS undone,
+                    max(json_extract(data, '$.undo_of')) AS undo_of, min(id) AS first,
+                    CASE WHEN count(DISTINCT photo_id) = 1 THEN max(photo_id) END AS one
+             FROM journal GROUP BY batch ORDER BY min(id) DESC LIMIT ?1
+         ) g LEFT JOIN photos p ON p.id = g.one ORDER BY g.first DESC",
     )?;
     let rows = st.query_map([limit as i64], |r| {
         Ok(json!({
             "batch": r.get::<_, String>(0)?, "ts": r.get::<_, i64>(1)?, "kind": r.get::<_, String>(2)?,
             "count": r.get::<_, i64>(3)?, "summary": r.get::<_, Option<String>>(4)?, "undone": r.get::<_, i64>(5)? != 0,
-            "undo_of": r.get::<_, Option<String>>(6)?,
+            "undo_of": r.get::<_, Option<String>>(6)?, "name": r.get::<_, Option<String>>(7)?,
         }))
     })?;
     Ok(rows.filter_map(|r| r.ok()).collect())
@@ -1268,5 +1277,42 @@ mod undo_tests {
         assert!(p.keywords_set.is_none());
         assert!(p.gps.is_none());
         assert!(p.city.is_none());
+    }
+}
+
+#[cfg(test)]
+mod journal_tests {
+    use super::*;
+
+    #[test]
+    fn history_names_the_photo_of_a_one_photo_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::db::open(&dir.path().join("index.db")).unwrap();
+        let c = pool.get().unwrap();
+        c.execute("INSERT INTO folders(id, parent_id, path, name, scanned_at) VALUES(1, NULL, '', 'Library', 1)", []).unwrap();
+        let mut ids = Vec::new();
+        for name in ["IMG_1.CR3", "IMG_2.CR3"] {
+            let rec = PhotoRec { folder_id: 1, name: name.into(), stem: name[..5].into(), ext: "cr3".into(), kind: 1, ..Default::default() };
+            ids.push(repo::upsert(&c, &rec).unwrap());
+        }
+        let add = |batch: &str, id: Option<i64>, summary: &str| {
+            c.execute(
+                "INSERT INTO journal(batch, ts, kind, photo_id, summary, data) VALUES(?1, 1, 'meta', ?2, ?3, '{}')",
+                params![batch, id, summary],
+            )
+            .unwrap();
+        };
+        add("a", Some(ids[0]), "rating 3");
+        add("b", Some(ids[0]), "rating 4");
+        add("b", Some(ids[1]), "rating 4");
+        add("c", None, "keyword renamed");
+        add("d", Some(ids[1]), "title");
+        add("d", Some(ids[1]), "caption");
+        let rows = journal_rows(&c, 10).unwrap();
+        let got: Vec<(&str, i64, Option<&str>)> =
+            rows.iter().map(|r| (r["batch"].as_str().unwrap(), r["count"].as_i64().unwrap(), r["name"].as_str())).collect();
+        // Newest first; a batch of one photo (even in several entries) names it.
+        assert_eq!(got, vec![("d", 1, Some("IMG_2.CR3")), ("c", 1, None), ("b", 2, None), ("a", 1, Some("IMG_1.CR3"))]);
+        assert_eq!(journal_rows(&c, 2).unwrap().len(), 2);
     }
 }
