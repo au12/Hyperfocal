@@ -134,7 +134,8 @@ pub fn series(shots: &mut [Shot], rules: Rules, looks: Option<&dyn Looks>) -> Ve
             if a.folder != b.folder || (!rules.cameras && a.camera != b.camera) {
                 true
             } else {
-                let gap = (b.taken - a.taken) as f64;
+                // As floats: a subtraction of two far-apart times cannot overflow.
+                let gap = b.taken as f64 - a.taken as f64;
                 match rules.needed(gap) {
                     None => true,
                     Some(need) => {
