@@ -11,7 +11,8 @@ use super::simd;
 use super::tone::f16_bits;
 use crate::native::{self, LibrawRaw};
 use anyhow::{Result, anyhow};
-use flashraw::{CfaColor, DecodeOptions, Demosaic, FlashRaw, Highlights, OutputFormat, WhiteBalanceMode};
+use flashraw::{CfaColor, DecodeOptions, Demosaic, FlashRaw, Highlights, Limits, OpcodeState, OutputFormat, WhiteBalanceMode};
+use flashraw_codecs::dng_opcodes::{self, PlaneImage};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::mem::MaybeUninit;
@@ -27,6 +28,25 @@ pub fn catch<T, E: std::fmt::Display>(f: impl FnOnce() -> std::result::Result<T,
         Ok(Err(e)) => Err(format!("{e:#}")),
         Err(_) => Err("the decoder failed on this file".into()),
     }
+}
+
+/// How much a RAW file may hold for FlashRaw to open and decode it. FlashRaw 0.7 lowered its
+/// default to 320 million samples (a 200 MP mosaic, or about 100 MP stored as three colours);
+/// Hyperfocal keeps the 1.2 billion of earlier versions, so the files that opened before
+/// still do: 400 MP multi-shot medium format, and panoramas or HDR merges saved as linear
+/// DNGs (three samples per pixel).
+pub fn limits() -> Limits {
+    Limits::default().with_max_samples(1_200_000_000)
+}
+
+/// Opens a RAW file on disk with FlashRaw (memory-mapped), within [`limits`].
+pub fn open_path(path: &Path) -> flashraw::Result<FlashRaw<'static>> {
+    FlashRaw::open_path_with_options(path, flashraw::OpenOptions::default().with_limits(limits()))
+}
+
+/// Opens a RAW file held in memory with FlashRaw, within [`limits`].
+pub fn open(data: Vec<u8>) -> flashraw::Result<FlashRaw<'static>> {
+    FlashRaw::open_with(data, limits())
 }
 
 pub const HIST_BINS: usize = 224;
@@ -471,10 +491,17 @@ fn plain_bayer(cfa: Option<&flashraw::CfaPattern>, wb_applied: bool) -> Option<f
     cfa.filter(|c| c.is_bayer() && c.width() == 2 && c.height() == 2 && !wb_applied).copied()
 }
 
+/// Whether the RAW view of a file FlashRaw opened is Hyperfocal's own development of its
+/// Bayer data ([`develop_bayer`]) rather than FlashRaw's.
+pub fn develops_bayer(raw: &FlashRaw) -> bool {
+    let info = raw.frame_info();
+    plain_bayer(info.cfa.as_ref(), info.white_balance_applied).is_some()
+}
+
 /// FlashRaw's sensor data as a [`Bayer`] frame, or (for other sensors) the opened file
 /// and its baseline exposure, to develop otherwise.
 fn flash_bayer(data: Vec<u8>, t0: Instant) -> Result<std::result::Result<Bayer, (FlashRaw<'static>, f32)>> {
-    let raw = FlashRaw::open(data).map_err(|e| anyhow!("{e}"))?;
+    let raw = open(data).map_err(|e| anyhow!("{e}"))?;
     let baseline = raw.metadata().dng.as_ref().and_then(|d| d.baseline_exposure).unwrap_or(0.0) as f32;
     // The sensor layout is known once the file is open (the decoded frame carries the same
     // pattern and flag): X-Trans, sRAW/mRAW, linear DNGs and the like go straight to
@@ -486,9 +513,8 @@ fn flash_bayer(data: Vec<u8>, t0: Instant) -> Result<std::result::Result<Bayer, 
     }
     let canon = super::canon::white_levels(raw.bytes()).unwrap_or_default();
     let mut frame = raw
-        .decode(DecodeOptions { output: OutputFormat::RawU16, cancel: cancel::current(), ..Default::default() })
+        .decode(DecodeOptions { cancel: cancel::current(), limits: limits(), ..DecodeOptions::new(OutputFormat::RawU16) })
         .map_err(|e| anyhow!("{e}"))?;
-    let decode_ms = t0.elapsed().as_secs_f32() * 1000.0;
 
     let bayer = match frame.as_u16() {
         Some(_) if frame.cpp == 1 => plain_bayer(frame.cfa.as_ref(), frame.white_balance_applied),
@@ -524,10 +550,18 @@ fn flash_bayer(data: Vec<u8>, t0: Instant) -> Result<std::result::Result<Bayer, 
     let daylight = wb_from_matrix(&frame);
     let cam_to_srgb = flashraw::process::camera_to_srgb(&frame.color_matrices);
     let (stride, rows) = (frame.width as usize, frame.height as usize);
-    let data = match std::mem::replace(&mut frame.data, flashraw::RawPixelData::U16(Vec::new())) {
+    let mut data = match std::mem::replace(&mut frame.data, flashraw::RawPixelData::U16(Vec::new())) {
         flashraw::RawPixelData::U16(v) => v,
         _ => return Err(anyhow!("unexpected sample format")),
     };
+    if let Some(list) = info.opcodes.as_ref().map(|o| o.lists[0].as_slice()).filter(|l| l.len() > 4) {
+        let pending = |k: u32| frame.opcodes.iter().any(|s| s.list == 1 && s.index == k && s.state == OpcodeState::Pending);
+        let period = cfa.width().max(cfa.height()) as usize;
+        if apply_stored_opcodes(&mut data, stride, rows, period, list, pending) > 0 {
+            cancel::check()?;
+        }
+    }
+    let decode_ms = t0.elapsed().as_secs_f32() * 1000.0;
     Ok(Ok(Bayer {
         data,
         stride,
@@ -545,6 +579,33 @@ fn flash_bayer(data: Vec<u8>, t0: Instant) -> Result<std::result::Result<Bayer, 
         decoder: "FlashRaw",
         decode_ms,
     }))
+}
+
+/// Applies the entries of a DNG OpcodeList1 (`list`, as stored) that `pending` names by their
+/// position to the samples of a whole `w` x `h` frame (one sample per pixel, the colour filter
+/// repeating every `period` samples). Returns how many it applied.
+///
+/// List 1 works on the samples as stored: it repairs the pixels a camera mapped out (Leica
+/// stores them as 0, which would show as dark specks) and remaps values with tables. FlashRaw
+/// applied it to raw-u16 frames up to 0.6; since 0.7 it returns the samples as stored and
+/// reports the list as pending, so it is applied here as FlashRaw did: integer tables and
+/// repairs on the integers, anything else in floating point rounded back. A list that does
+/// not parse is left out, as FlashRaw leaves it out.
+fn apply_stored_opcodes(data: &mut [u16], w: usize, h: usize, period: usize, list: &[u8], pending: impl Fn(u32) -> bool) -> usize {
+    let Ok(entries) = dng_opcodes::parse_entries(list) else { return 0 };
+    let ops: Vec<dng_opcodes::Opcode> = entries.into_iter().enumerate().filter(|(k, e)| e.op.is_pixel_opcode() && pending(*k as u32)).map(|(_, e)| e.op).collect();
+    if ops.is_empty() || w == 0 || data.len() < w * h {
+        return 0;
+    }
+    let data = &mut data[..w * h];
+    if dng_opcodes::u16_exact(&ops) {
+        dng_opcodes::apply_u16(&ops, &mut PlaneImage::new(data, w, h, 1), period, true);
+    } else {
+        let mut f: Vec<f32> = data.par_iter().map(|&v| v as f32).collect();
+        dng_opcodes::apply(&ops, &mut PlaneImage::new(&mut f[..], w, h, 1), period, 1.0, true);
+        data.par_iter_mut().zip(f.par_iter()).for_each(|(d, &s)| *d = s.round().clamp(0.0, 65535.0) as u16);
+    }
+    ops.len()
 }
 
 fn libraw_bayer(info: native::BayerInfo, data: Vec<u16>, t0: Instant) -> Bayer {
@@ -1202,15 +1263,16 @@ fn develop_fallback(raw: &FlashRaw, wb_mode: WbMode, under_ev: f32, baseline: f3
         WbMode::Daylight => WhiteBalanceMode::Daylight,
         WbMode::Auto => WhiteBalanceMode::Auto,
     };
+    // Linear output has no tone curve (FlashRaw's `Tone::Auto`), the RAW view brings its own.
+    // FlashRaw falls back to the embedded preview only for rgba8 and linear-rgb f32 outputs,
+    // so `preview_fallback` is not asked for: a file it cannot develop goes to LibRaw.
     let mut opts = DecodeOptions {
-        output: OutputFormat::LinearRgbF16,
         demosaic: Demosaic::HalfSize,
-        crop: true,
         white_balance: wbm,
         highlights: Highlights::Clip,
-        preview_fallback: true,
         cancel: cancel::current(),
-        ..Default::default()
+        limits: limits(),
+        ..DecodeOptions::new(OutputFormat::LinearRgbF16)
     };
     let frame = match raw.decode(opts.clone()) {
         Ok(f) => f,
@@ -2000,6 +2062,72 @@ mod tests {
             assert_eq!(d.under, [under[0] as f32 / px, under[1] as f32 / px, under[2] as f32 / px, under_any as f32 / px]);
             assert!(d.over[3] > 0.0 && d.under[3] > 0.0 && d.hist.iter().all(|h| h.iter().filter(|&&n| n > 0).count() > 100));
         }
+    }
+
+    /// A DNG opcode list as stored (big-endian): (id, flags, parameters) per entry.
+    fn opcode_list(entries: &[(u32, u32, &[u32])]) -> Vec<u8> {
+        let mut out = (entries.len() as u32).to_be_bytes().to_vec();
+        for (id, flags, params) in entries {
+            for v in [*id, 0x0103_0000, *flags, params.len() as u32 * 4] {
+                out.extend_from_slice(&v.to_be_bytes());
+            }
+            for p in *params {
+                out.extend_from_slice(&p.to_be_bytes());
+            }
+        }
+        out
+    }
+
+    /// OpcodeList1, which FlashRaw 0.7 leaves to the caller of a raw-u16 decode, repairs the
+    /// pixels the camera mapped out from their neighbours of the same colour, as FlashRaw did
+    /// before; only the entries it reports as pending, and nothing from a damaged list.
+    #[test]
+    fn stored_opcodes_repair_mapped_out_pixels() {
+        const FIX_BAD_PIXELS_CONSTANT: u32 = 4;
+        let (w, h) = (16usize, 12usize);
+        // RGGB: red 1000, greens 2000, blue 3000; one green and one red mapped out (0).
+        let frame = || {
+            let mut d: Vec<u16> = (0..w * h).map(|i| [[1000, 2000], [2000, 3000]][(i / w) % 2][(i % w) % 2]).collect();
+            d[6 * w + 5] = 0;
+            d[4 * w + 8] = 0;
+            d
+        };
+        let one = opcode_list(&[(FIX_BAD_PIXELS_CONSTANT, 0, &[0, 0])]);
+        let mut d = frame();
+        assert_eq!(apply_stored_opcodes(&mut d, w, h, 2, &one, |_| true), 1);
+        assert_eq!((d[6 * w + 5], d[4 * w + 8]), (2000, 1000));
+        assert_eq!(d, frame().iter().enumerate().map(|(i, &v)| if v == 0 { [[1000, 2000], [2000, 3000]][(i / w) % 2][(i % w) % 2] } else { v }).collect::<Vec<u16>>());
+        // Two repairs take the floating-point path, rounded back to the same integers.
+        let two = opcode_list(&[(FIX_BAD_PIXELS_CONSTANT, 0, &[0, 0]), (FIX_BAD_PIXELS_CONSTANT, 1, &[65535, 0])]);
+        let mut d2 = frame();
+        d2[2 * w + 2] = 65535;
+        assert_eq!(apply_stored_opcodes(&mut d2, w, h, 2, &two, |_| true), 2);
+        assert_eq!(d2, d);
+        // Entries FlashRaw applied itself are not applied again.
+        let mut d3 = frame();
+        assert_eq!(apply_stored_opcodes(&mut d3, w, h, 2, &one, |_| false), 0);
+        assert_eq!(d3, frame());
+        // A list that does not parse is left out.
+        assert_eq!(apply_stored_opcodes(&mut d3, w, h, 2, &one[..20], |_| true), 0);
+        assert_eq!(d3, frame());
+    }
+
+    /// A DNG whose camera mapped pixels out (stored as 0, with an OpcodeList1 asking for
+    /// their repair, as Leica's do) develops as if they had never been: the samples, the
+    /// image and the exposure marks all match the same file without them.
+    #[test]
+    fn mapped_out_pixels_develop_repaired() {
+        let fixture = |n: &str| std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(n)).unwrap();
+        let t0 = Instant::now();
+        let plain = flash_bayer(fixture("tiny.dng"), t0).unwrap().ok().unwrap();
+        let mapped = flash_bayer(fixture("tiny-mapped.dng"), t0).unwrap().ok().unwrap();
+        for (x, y) in [(10usize, 10usize), (12, 7), (21, 15)] {
+            let i = y * mapped.stride + x;
+            assert!(plain.data[i] > 0 && mapped.data[i] == plain.data[i], "({x}, {y}): {} vs {}", mapped.data[i], plain.data[i]);
+        }
+        assert!(mapped.data == plain.data);
+        let (a, b) = (plain.develop(WbMode::Asshot, UE_EV, t0).unwrap(), mapped.develop(WbMode::Asshot, UE_EV, t0).unwrap());
+        assert!(a.rgb == b.rgb && a.mask == b.mask && a.under == b.under);
     }
 
     /// Only a 2x2 pattern of red, two greens and blue, not balanced by the camera, takes

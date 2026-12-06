@@ -670,9 +670,9 @@ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 
 [[package]]
 name = "flashraw"
-version = "0.5.3"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5160c1c7a8664d38a06a8fdf2812f0d285be0d420eb3e426ece60901318db15f"
+checksum = "95f3b6ae098b2e99e4863646f5422b3aa5ca9d2f5441644537c6132351978a80"
 dependencies = [
  "flashraw-camera-db",
  "flashraw-codecs",
@@ -684,9 +684,9 @@ dependencies = [
 
 [[package]]
 name = "flashraw-camera-db"
-version = "0.5.3"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dcfab67e956050313a3cafd9d7a25d8ea78f5a1fcae018a6cd40e261210eeef4"
+checksum = "29cb3ebcdeab3053156060fefd1c061a0efb07efadc3b27e36b91a4277f3e04b"
 dependencies = [
  "serde",
  "serde_json",
@@ -694,9 +694,9 @@ dependencies = [
 
 [[package]]
 name = "flashraw-codecs"
-version = "0.5.3"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3a9d79299778a24d04c6b6c50b54b06f2044494462c22a13f81ec1d7c0e21c9"
+checksum = "af5036045c076a0bdc03f18c3403367adaa25e9a35225c5f39514ee3c2121a9d"
 dependencies = [
  "flashraw-core",
  "rayon",
@@ -707,9 +707,9 @@ dependencies = [
 
 [[package]]
 name = "flashraw-core"
-version = "0.5.3"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "39085aacf1b01a26232a65044a4c530e7d67413ab2399180b3f3e8277c9058a4"
+checksum = "3a1059608a9f1ccecaf983ec0fda260411e5e04dceac7982641afff94dacdd94"
 dependencies = [
  "libc",
  "rayon",
@@ -718,9 +718,9 @@ dependencies = [
 
 [[package]]
 name = "flashraw-formats"
-version = "0.5.3"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c2faa81afb145f26176b323a5f83d169e8e6b5effe1d1b0abe1c1c3a0751a58"
+checksum = "eb61476b0f85b9bc279b137e74b9631d5a6b25fcfa25da6fa3331b88a3d28be6"
 dependencies = [
  "flashraw-camera-db",
  "flashraw-codecs",
@@ -1011,6 +1011,7 @@ dependencies = [
  "crc32fast",
  "fast_image_resize",
  "flashraw",
+ "flashraw-codecs",
  "flashraw-core",
  "flashraw-formats",
  "flate2",

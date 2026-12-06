@@ -91,6 +91,28 @@ fn dev_json(r: anyhow::Result<raw::Developed>, t: Instant, stem: &str, render: O
     }
 }
 
+/// The DNG opcodes a file carries and what the RAW view does with each; `None` without any.
+/// The RAW view of Bayer data is Hyperfocal's development, which applies list 1 (bad pixels,
+/// tables) and shows the sensor data without lists 2 and 3 (lens shading gains, vignetting,
+/// distortion); other files (linear DNGs, X-Trans, sRAW) are FlashRaw's development, which
+/// does what it reports.
+fn dng_opcodes(path: &Path) -> Option<Value> {
+    let r = raw::catch(|| raw::open_path(path)).ok()?;
+    let ops = r.opcodes();
+    let bayer = raw::develops_bayer(&r);
+    (!ops.is_empty()).then(|| {
+        json!(ops
+            .iter()
+            .map(|o| {
+                let why = if o.reason.is_empty() { String::new() } else { format!(" ({})", o.reason) };
+                let flashraw = format!("{}{why}", o.state.name());
+                let view = if bayer && o.list > 1 { format!("not in the RAW view (FlashRaw's development: {flashraw})") } else { flashraw };
+                format!("list {} {}{}: {view}", o.list, o.name, if o.optional { " (optional)" } else { "" })
+            })
+            .collect::<Vec<_>>())
+    })
+}
+
 fn inspect(path: &Path, render: Option<&Path>) -> Value {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let (stem, ext) = split_name(&name);
@@ -102,6 +124,9 @@ fn inspect(path: &Path, render: Option<&Path>) -> Value {
         Kind::Raw => {
             let t = Instant::now();
             v["flashraw"] = meta_json(raw::catch(|| meta::read_raw_meta_flashraw(path)), t);
+            if let Some(ops) = dng_opcodes(path) {
+                v["dng_opcodes"] = ops;
+            }
             let t = Instant::now();
             v["libraw"] = meta_json(meta::read_raw_meta_libraw(path), t);
             let t = Instant::now();

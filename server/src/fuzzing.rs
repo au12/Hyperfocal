@@ -98,7 +98,7 @@ fn tolerating_panics<T>(f: impl FnOnce() -> T) -> T {
 pub fn raw(data: &[u8]) {
     let previews = tolerating_panics(|| {
         crate::images::raw::catch(|| -> Result<Vec<Vec<u8>>, String> {
-            let raw = flashraw::FlashRaw::open(data).map_err(|e| e.to_string())?;
+            let raw = flashraw::FlashRaw::open_with(data, crate::images::raw::limits()).map_err(|e| e.to_string())?;
             let _ = crate::meta::flashraw_meta(&raw);
             let mut out = Vec::new();
             for p in raw.previews().iter().filter(|p| p.encoding == flashraw::PreviewEncoding::Jpeg).take(4) {

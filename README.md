@@ -583,6 +583,7 @@ On the same VM, the LibRaw helper starts in a few milliseconds, and a LibRaw dev
 
 - The RAW view is developed at half resolution (a 2×2 Bayer quad per pixel) until you zoom in to 75% or more; then Bayer sensors are shown at full resolution, tile by tile. X-Trans and other non-Bayer sensors stay at half resolution: for pixel-level checks on those, the embedded JPEG view shows the camera JPEG at full resolution.
 - Fujifilm X-Trans, Canon sRAW/mRAW, monochrome and linear DNG files use an approximate development path (FlashRaw develops them, and clipping and the histogram come from the developed values), about 0.2–0.4 s.
+- Phone, drone and some Leica DNGs carry lens corrections as DNG opcodes (shading gains, vignetting, distortion). The RAW view of a Bayer DNG shows the sensor data without them, so its corners can look darker and straight lines bent next to the JPEG view; the camera's bad-pixel repairs are applied. `hyperfocal inspect` lists a file's opcodes.
 - HEIC/HEIF files get the image view, metadata and every culling feature, but none of the RAW tools: they hold no sensor data.
 - LibRaw 0.21, the version in the Docker image, has no colour data for some cameras released after 2022. FlashRaw handles those, but if LibRaw has to take over for one, its RAW view can look flat in colour.
 - The AI features download their models once (about 1.7 GB with all of them on), and a first analysis takes a while on a CPU (see [Speed](#speed)). Telling apart two pets of the same breed and colour is harder than telling people apart: expect more suggestions to review.
@@ -592,7 +593,7 @@ On the same VM, the LibRaw helper starts in a few milliseconds, and a LibRaw dev
 
 ## Troubleshooting a file
 
-`hyperfocal inspect` shows what every decoder makes of a file: metadata from FlashRaw and LibRaw, both developments with timings and clipping, the embedded previews, and for HEIC the decoded size and colour space. It only reads the file.
+`hyperfocal inspect` shows what every decoder makes of a file: metadata from FlashRaw and LibRaw, both developments with timings and clipping, the embedded previews, the DNG opcodes a DNG carries (bad-pixel repairs, lens shading gains, distortion) and what FlashRaw does with each, and for HEIC the decoded size and colour space. It only reads the file.
 
 ```bash
 docker exec hyperfocal hyperfocal inspect "/photos/2024/Trip/IMG_0001.CR3"

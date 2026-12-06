@@ -416,7 +416,7 @@ fn load_raw_display(path: &Path, min_long: usize) -> Result<Rgb> {
 
 /// FlashRaw's embedded JPEG: Ok(None) when the file has none that is big enough.
 fn flash_preview(path: &Path, min_long: usize) -> Result<Option<Rgb>> {
-    let raw = flashraw::FlashRaw::open_path(path).map_err(|e| anyhow!("{e}"))?;
+    let raw = raw::open_path(path).map_err(|e| anyhow!("{e}"))?;
     let mut jpegs: Vec<&flashraw::PreviewInfo> =
         raw.previews().iter().filter(|p| p.encoding == flashraw::PreviewEncoding::Jpeg && p.width > 0).collect();
     jpegs.sort_by_key(|p| p.width as u64 * p.height as u64);
@@ -434,7 +434,7 @@ fn flash_preview(path: &Path, min_long: usize) -> Result<Option<Rgb>> {
 /// The largest embedded JPEG of a RAW file, if it is at least 1000 pixels wide.
 fn full_embedded_jpeg(path: &Path) -> Option<Vec<u8>> {
     if !native::prefer_libraw() {
-        match raw::catch(|| flashraw::FlashRaw::open_path(path)) {
+        match raw::catch(|| raw::open_path(path)) {
             Ok(raw) => {
                 let best = raw
                     .previews()

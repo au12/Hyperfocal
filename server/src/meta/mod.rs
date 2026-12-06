@@ -110,7 +110,7 @@ pub fn read_raw_meta_libraw(path: &Path) -> Result<FileMeta, String> {
 }
 
 pub fn read_raw_meta_flashraw(path: &Path) -> Result<FileMeta, String> {
-    let raw = flashraw::FlashRaw::open_path(path).map_err(|e| e.to_string())?;
+    let raw = crate::images::raw::open_path(path).map_err(|e| e.to_string())?;
     Ok(flashraw_meta(&raw))
 }
 

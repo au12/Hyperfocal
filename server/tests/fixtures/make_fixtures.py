@@ -57,11 +57,18 @@ def display_p3_icc():
     return struct.pack(">I", len(icc)) + icc[4:]
 
 
-def tiny_dng(path):
+# Pixels of tiny-mapped.dng the camera mapped out (stored as 0), one of each colour, in the
+# flat grey left half: (x, y).
+MAPPED_OUT = [(10, 10), (12, 7), (21, 15)]
+
+
+def tiny_dng(path, mapped_out=False):
     """64x48 RGGB Bayer DNG, 16-bit uncompressed. Black 256, white 4095, as-shot white
     balance R x2, B x1.5, EXIF orientation 6. Left half a neutral grey at 25% of the
     range; right half four times brighter, so green sits at the white level (clipped)
-    while red and blue do not; the top-right 8x8 corner is clipped in every channel."""
+    while red and blue do not; the top-right 8x8 corner is clipped in every channel.
+    With `mapped_out`, the MAPPED_OUT pixels are stored as 0 and an OpcodeList1 asks
+    readers to repair them (FixBadPixelsConstant 0), as Leica cameras do."""
     w, h, black, white = 64, 48, 256, 4095
     rng = white - black
     gain = {0: 0.5, 1: 1.0, 2: 1 / 1.5}  # raw response of a neutral, per channel (R, G, B)
@@ -73,6 +80,8 @@ def tiny_dng(path):
             v = black + rng * level * gain[c]
             if x >= w - 8 and y < 8:
                 v = white
+            if mapped_out and (x, y) in MAPPED_OUT:
+                v = 0
             data += struct.pack("<H", min(white, round(v)))
 
     def rat(n, d=1):
@@ -113,6 +122,11 @@ def tiny_dng(path):
     add(50721, SRATIONAL, 9, b"".join(srat(v) for v in xyz_to_srgb))
     add(50728, RATIONAL, 3, rat(1, 2) + rat(1, 1) + rat(2, 3))
     add(50778, SHORT, 1, struct.pack("<H", 21))
+    if mapped_out:
+        # OpcodeList1 (big-endian): one FixBadPixelsConstant (id 4, DNG 1.3), constant 0,
+        # Bayer phase 0.
+        ops = struct.pack(">I", 1) + struct.pack(">IIII", 4, 0x01030000, 0, 8) + struct.pack(">II", 0, 0)
+        add(51008, 7, len(ops), ops)
     exif = [(33434, RATIONAL, 1, rat(1, 250)), (33437, RATIONAL, 1, rat(28, 10)), (34855, SHORT, 1, struct.pack("<H", 200)),
             (36867, ASCII, 20, asc("2024:07:04 18:30:05")), (37386, RATIONAL, 1, rat(35, 1))]
 
@@ -147,6 +161,7 @@ def tiny_dng(path):
 def main():
     tmp = tempfile.mkdtemp()
     tiny_dng(os.path.join(HERE, "tiny.dng"))
+    tiny_dng(os.path.join(HERE, "tiny-mapped.dng"), mapped_out=True)
     # 1. Stored 96x64 (left half red, right half blue), shown rotated 90° clockwise: an
     #    iPhone-style file with a container rotation *and* EXIF orientation 6, EXIF, GPS, XMP.
     src = os.path.join(tmp, "rot.png")
@@ -183,7 +198,7 @@ def main():
     src = os.path.join(tmp, "thumb.png")
     png(src, 1200, 800, ([(40, 160, 60)] * 600 + [(240, 140, 20)] * 600 for _ in range(800)))
     run("heif-enc", "-q", "60", "-t", "320", src, "-o", os.path.join(HERE, "thumbnail.heic"))
-    for f in ("rotated.heic", "display-p3.heic", "pq-hdr.heic", "thumbnail.heic", "tiny.dng"):
+    for f in ("rotated.heic", "display-p3.heic", "pq-hdr.heic", "thumbnail.heic", "tiny.dng", "tiny-mapped.dng"):
         print(f, os.path.getsize(os.path.join(HERE, f)), "bytes")
 
 
