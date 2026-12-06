@@ -34,10 +34,13 @@
   const ro = $derived(!!store.status?.readonly);
   const ids = $derived(multi ? [...store.selected] : d ? [d.id] : []);
 
-  function save(p: Patch) {
-    if (!ids.length) return;
-    store.patch(ids, p, ids.length > 1 ? `Updated ${ids.length} photos` : undefined);
+  function save(p: Patch, to: number[] = ids) {
+    if (!to.length) return;
+    store.patch(to, p, to.length > 1 ? `Updated ${to.length} photos` : undefined);
   }
+  /** A text field's save, to the photos its editing started on (see EditField). */
+  const field = (key: 'title' | 'description' | 'creator' | 'rights' | 'sublocation' | 'city' | 'state' | 'country') =>
+    (v: string | null, to: number[] | undefined) => save({ [key]: v }, to);
 
   function filterKeyword(k: string) {
     store.filters.kw = k;
@@ -184,13 +187,13 @@
     </section>
   {:else if id === 'text'}
     <section class="fields">
-      <EditField label="Title" value={null} placeholder="Set title for all" onsave={(v) => save({ title: v })} readonly={ro} />
-      <EditField label="Caption" value={null} placeholder="Set caption for all" multiline onsave={(v) => save({ description: v })} readonly={ro} />
+      <EditField label="Title" value={null} placeholder="Set title for all" target={ids} onsave={field('title')} readonly={ro} />
+      <EditField label="Caption" value={null} placeholder="Set caption for all" multiline target={ids} onsave={field('description')} readonly={ro} />
     </section>
   {:else if id === 'credits'}
     <section class="fields">
-      <EditField label="Creator" value={null} placeholder="Set creator for all" onsave={(v) => save({ creator: v })} readonly={ro} />
-      <EditField label="Copyright" value={null} placeholder="Set copyright for all" onsave={(v) => save({ rights: v })} readonly={ro} />
+      <EditField label="Creator" value={null} placeholder="Set creator for all" target={ids} onsave={field('creator')} readonly={ro} />
+      <EditField label="Copyright" value={null} placeholder="Set copyright for all" target={ids} onsave={field('rights')} readonly={ro} />
     </section>
   {/if}
 {/snippet}
@@ -222,8 +225,8 @@
     <CullInfo photo={d.id} />
   {:else if id === 'text'}
     <section class="fields">
-      <EditField label="Title" value={d.title} onsave={(v) => save({ title: v })} readonly={ro} bind:inputRef={titleRef} />
-      <EditField label="Caption" value={d.description} multiline onsave={(v) => save({ description: v })} readonly={ro} />
+      <EditField label="Title" value={d.title} target={ids} onsave={field('title')} readonly={ro} bind:inputRef={titleRef} />
+      <EditField label="Caption" value={d.description} multiline target={ids} onsave={field('description')} readonly={ro} />
     </section>
   {:else if id === 'people'}
     <section>
@@ -291,10 +294,10 @@
         <div class="dim small">No GPS position</div>
       {/if}
       <div class="grid2">
-        <EditField label="Place" value={d.sublocation} onsave={(v) => save({ sublocation: v })} readonly={ro} />
-        <EditField label="City" value={d.city} onsave={(v) => save({ city: v })} readonly={ro} />
-        <EditField label="State / Province" value={d.state} onsave={(v) => save({ state: v })} readonly={ro} />
-        <EditField label="Country" value={d.country} onsave={(v) => save({ country: v })} readonly={ro} />
+        <EditField label="Place" value={d.sublocation} target={ids} onsave={field('sublocation')} readonly={ro} />
+        <EditField label="City" value={d.city} target={ids} onsave={field('city')} readonly={ro} />
+        <EditField label="State / Province" value={d.state} target={ids} onsave={field('state')} readonly={ro} />
+        <EditField label="Country" value={d.country} target={ids} onsave={field('country')} readonly={ro} />
       </div>
     </section>
   {:else if id === 'capture'}
@@ -334,8 +337,8 @@
     </section>
   {:else if id === 'credits'}
     <section class="fields">
-      <EditField label="Creator" value={d.creator} onsave={(v) => save({ creator: v })} readonly={ro} />
-      <EditField label="Copyright" value={d.rights} onsave={(v) => save({ rights: v })} readonly={ro} />
+      <EditField label="Creator" value={d.creator} target={ids} onsave={field('creator')} readonly={ro} />
+      <EditField label="Copyright" value={d.rights} target={ids} onsave={field('rights')} readonly={ro} />
     </section>
   {/if}
 {/snippet}
