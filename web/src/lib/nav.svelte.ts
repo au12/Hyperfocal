@@ -208,6 +208,11 @@ async function run() {
 }
 
 async function restore(s: Snap) {
+  // Back from the single view (or the compare view) to the grid of the same place lands
+  // on the photo that was on screen, as Esc does, not on the one it was opened on: after
+  // going through a shoot photo by photo, a phone's back gesture had jumped the grid back
+  // to where the single view began.
+  const viewing = store.loupe || store.compare != null;
   if (store.dialog && store.dialog !== s.dialog) store.dialog = null;
   if (store.compare && !s.compare) store.closeCompare();
   const placeChanged = placeKey(store.place()) !== placeKey(s.place) || store.query !== s.q;
@@ -232,7 +237,7 @@ async function restore(s: Snap) {
     } else if (store.loupe) store.closeLoupe();
   } else {
     if (store.loupe) store.closeLoupe();
-    if (s.cursor != null && !s.compare) {
+    if (s.cursor != null && !s.compare && !(viewing && !placeChanged)) {
       const i = store.index.get(s.cursor);
       if (i != null) store.cursor = i;
     }
