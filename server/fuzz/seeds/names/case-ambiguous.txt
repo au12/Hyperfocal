@@ -1,0 +1,9 @@
+A.JPG
+a.jpg
+a.Jpg.xmp
+img_1.cr3
+IMG_1.JPG
+Img_1.XMP
+IMG_1.JPG.tif
+IMG_1.JPG.tif.xmp
+IMG_1.edit.jpg

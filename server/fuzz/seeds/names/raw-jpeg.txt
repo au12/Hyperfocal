@@ -1,0 +1,8 @@
+IMG_1.CR3
+IMG_1.JPG
+IMG_1.xmp
+IMG_1.CR3.pp3
+IMG_1.JPG.xmp
+IMG_10.CR3
+IMG_1.WAV
+other.txt

@@ -1,10 +1,11 @@
 name: Fuzz
 
-# The parsers that read untrusted file contents (HEIF, XMP, JPEG, TIFF/DNG, GPS tracks,
-# the native helper's output), under libFuzzer with AddressSanitizer. On every release
-# (tag vX.Y.Z), weekly, and on demand; the corpus carries over between runs. A crash
-# fails the run and its input is uploaded. (The server tests already run the stable
-# smoke test, src/fuzzing.rs.)
+# The parsers that read untrusted file contents (HEIF, XMP, EXIF, JPEG, TIFF/DNG, RAW
+# files through FlashRaw, GPS tracks, the native helper's output), the rules for which
+# files belong to which photo, the photo list's queries and the series grouping, under
+# libFuzzer with AddressSanitizer. On every release (tag vX.Y.Z), weekly, and on demand;
+# the corpus carries over between runs. A crash fails the run and its input is uploaded.
+# (The server tests already run the stable smoke test, src/fuzzing.rs.)
 
 on:
   push:
@@ -25,7 +26,8 @@ jobs:
   fuzz:
     name: Fuzz the parsers
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # Eleven targets at 5 minutes each, after a build of about 15.
+    timeout-minutes: 120
     env:
       SECONDS_PER_TARGET: ${{ github.event.inputs.seconds || '300' }}
     steps:

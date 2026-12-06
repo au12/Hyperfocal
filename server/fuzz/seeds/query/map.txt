@@ -1,0 +1,1 @@
+folder=2&rec=1&west=-10&south=30&east=20&north=50&gps=1&from=1700000000&to=1800000000&nodate=1&cam=EOS%20R6&lens=RF

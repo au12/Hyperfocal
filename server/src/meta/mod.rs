@@ -111,6 +111,11 @@ pub fn read_raw_meta_libraw(path: &Path) -> Result<FileMeta, String> {
 
 pub fn read_raw_meta_flashraw(path: &Path) -> Result<FileMeta, String> {
     let raw = flashraw::FlashRaw::open_path(path).map_err(|e| e.to_string())?;
+    Ok(flashraw_meta(&raw))
+}
+
+/// The metadata of a RAW file FlashRaw opened.
+pub fn flashraw_meta(raw: &flashraw::FlashRaw) -> FileMeta {
     let m = raw.metadata();
     let mut out = FileMeta {
         width: Some(m.width).filter(|w| *w > 0),
@@ -144,7 +149,7 @@ pub fn read_raw_meta_flashraw(path: &Path) -> Result<FileMeta, String> {
             out.xmp = Some(p);
         }
     }
-    Ok(out)
+    out
 }
 
 /// Header segments of a JPEG, read without touching the compressed image data.
@@ -218,8 +223,12 @@ pub fn read_jpeg_headers<R: Read + Seek>(r: &mut R) -> std::io::Result<JpegHeade
 
 fn read_jpeg_meta(path: &Path) -> Result<FileMeta, String> {
     let f = File::open(path).map_err(|e| e.to_string())?;
-    let mut r = BufReader::with_capacity(64 * 1024, f);
-    let h = read_jpeg_headers(&mut r).map_err(|e| e.to_string())?;
+    jpeg_meta(&mut BufReader::with_capacity(64 * 1024, f))
+}
+
+/// The metadata of a JPEG (EXIF and embedded XMP).
+pub fn jpeg_meta<R: Read + Seek>(r: &mut R) -> Result<FileMeta, String> {
+    let h = read_jpeg_headers(r).map_err(|e| e.to_string())?;
     let mut out = FileMeta { orientation: 1, width: h.width, height: h.height, ..Default::default() };
     if let Some(ex) = h.exif {
         if let Ok(e) = exif::Reader::new().read_raw(ex) {
@@ -240,7 +249,11 @@ fn read_jpeg_meta(path: &Path) -> Result<FileMeta, String> {
 /// rotate it again: the file's own orientation is always 1. A sidecar orientation
 /// (a rotation made in Hyperfocal or another app) still applies on top.
 fn read_heif_meta(path: &Path) -> Result<FileMeta, String> {
-    let h = heif::read(path)?;
+    heif_meta(heif::read(path)?)
+}
+
+/// The metadata of a HEIF file from what its container holds.
+pub fn heif_meta(h: heif::HeifMeta) -> Result<FileMeta, String> {
     let mut out = FileMeta { orientation: 1, width: h.width, height: h.height, ..Default::default() };
     if let Some(ex) = h.exif {
         if let Ok(e) = exif::Reader::new().read_raw(ex) {
@@ -260,12 +273,26 @@ fn read_heif_meta(path: &Path) -> Result<FileMeta, String> {
 
 fn read_container_meta(path: &Path) -> Result<FileMeta, String> {
     let f = File::open(path).map_err(|e| e.to_string())?;
-    let mut r = BufReader::new(f);
+    Ok(container_meta(&mut BufReader::new(f)))
+}
+
+/// The EXIF metadata of a TIFF or PNG file.
+pub fn container_meta<R: std::io::BufRead + Seek>(r: &mut R) -> FileMeta {
     let mut out = FileMeta { orientation: 1, ..Default::default() };
-    if let Ok(e) = exif::Reader::new().read_from_container(&mut r) {
+    if let Ok(e) = exif::Reader::new().read_from_container(r) {
         apply_exif(&e, &mut out);
     }
-    Ok(out)
+    out
+}
+
+/// The metadata of raw EXIF data (starting at its TIFF header), as a photo's file
+/// metadata takes it.
+pub fn exif_meta(data: &[u8]) -> FileMeta {
+    let mut out = FileMeta { orientation: 1, ..Default::default() };
+    if let Ok(e) = exif::Reader::new().read_raw(data.to_vec()) {
+        apply_exif(&e, &mut out);
+    }
+    out
 }
 
 fn apply_exif(e: &exif::Exif, out: &mut FileMeta) {

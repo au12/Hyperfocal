@@ -1,0 +1,1 @@
+folder=1&rec=1&q=Paris%20-%20France&rmin=3&lc=red,none&kind=1,2&kw=Places%7CPortugal&sort=focus&desc=1

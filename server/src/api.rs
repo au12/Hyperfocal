@@ -573,6 +573,28 @@ fn people_filters(q: &ListQuery, w: &mut Vec<String>, a: &mut Vec<Box<dyn ToSql>
     }
 }
 
+/// Builds and runs the SQL of a photo list for a query string, as `list_photos` would
+/// (fuzzing and tests): whatever a browser sends, the server must never write SQL that
+/// fails. Search by content is left out (it asks the AI engine). The photos matched, or
+/// None for a query the API refuses (or a folder that does not exist).
+#[cfg(any(fuzzing, test))]
+pub(crate) fn run_list_query(c: &Connection, query: &str) -> anyhow::Result<Option<i64>> {
+    let Ok(uri) = format!("/api/photos?{query}").parse::<axum::http::Uri>() else { return Ok(None) };
+    let Ok(Query(mut q)) = Query::<ListQuery>::try_from_uri(&uri) else { return Ok(None) };
+    q.vq = None;
+    q.like = None;
+    let (wh, args) = match build_where(c, &q, true) {
+        Err(e) if e.chain().any(|x| x.is::<Missing>()) => return Ok(None),
+        r => r?,
+    };
+    let params = || params_from_iter(args.iter().map(|b| b.as_ref()));
+    let n: i64 = c.query_row(&format!("SELECT count(*) FROM photos p JOIN folders f ON f.id = p.folder_id WHERE {wh}"), params(), |r| r.get(0))?;
+    let sql = format!("SELECT p.id FROM photos p JOIN folders f ON f.id = p.folder_id WHERE {wh} ORDER BY {} LIMIT 5", order_by(&q));
+    let ids: Vec<i64> = c.prepare(&sql)?.query_map(params(), |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    anyhow::ensure!(ids.len() as i64 == n.min(5), "the list ({} photos) and its count ({n}) disagree", ids.len());
+    Ok(Some(n))
+}
+
 fn order_by(q: &ListQuery) -> String {
     let desc = q.desc.unwrap_or(0) == 1;
     let d = if desc { "DESC" } else { "ASC" };

@@ -1,0 +1,5 @@
+IMG_1.TIF
+IMG_1.TIF.xmp
+>IMG_1.CR3
+>IMG_1.JPG
+>IMG_1.xmp
