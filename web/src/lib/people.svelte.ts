@@ -400,13 +400,13 @@ class People {
   /** The photos of a subject in the grid. */
   showPhotos = (s: Subject) => {
     this.open = null;
-    store.showSubject(s.id, subjectLabel(s));
+    store.showSubject(s.id, subjectLabel(s), s.kind);
   };
 
   /** Open the photo a detection is in, in the single view (among the subject's photos). */
   openPhoto = async (s: Subject, d: Detection) => {
     this.open = null;
-    await store.showSubject(s.id, subjectLabel(s));
+    await store.showSubject(s.id, subjectLabel(s), s.kind);
     const i = store.index.get(d.photo);
     if (i != null) store.openLoupe(i);
   };

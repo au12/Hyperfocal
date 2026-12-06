@@ -344,16 +344,20 @@ pub struct ListQuery {
     issue: Option<String>,
 }
 
+/// The most people and pets one photo list filters by (`subj`): the photos with all of
+/// them. More are ignored (the web app stops at this many).
+pub(crate) const SUBJ_MAX: usize = 8;
+
 impl ListQuery {
     /// A search by content: its hits are staged in `temp.vq` before the query runs.
-    fn visual(&self) -> bool {
+    pub(crate) fn visual(&self) -> bool {
         self.vq.as_deref().is_some_and(|s| !s.trim().is_empty()) || self.like.is_some()
     }
 }
 
 /// The hits of a search by content (blocking: may ask the AI engine), staged for SQL
 /// on this connection.
-fn stage_visual(st: &AppState, c: &Connection, q: &ListQuery) -> anyhow::Result<()> {
+pub(crate) fn stage_visual(st: &AppState, c: &Connection, q: &ListQuery) -> anyhow::Result<()> {
     let hits = match (&q.vq, q.like) {
         (_, Some(id)) => crate::visual::search_like(st, id)?,
         (Some(text), None) => crate::visual::search_text(st, text)?,
@@ -371,7 +375,9 @@ fn subtree(path: &str, a: &mut Vec<Box<dyn ToSql>>) -> String {
     "(f.path = ? OR (f.path >= ? AND f.path < ?))".into()
 }
 
-fn build_where(c: &Connection, q: &ListQuery, trigram: bool) -> anyhow::Result<(String, Vec<Box<dyn ToSql>>)> {
+/// The WHERE of a photo list (over `photos p JOIN folders f`) and its arguments. The
+/// people filter's list of who is in the photos (`people::api::in_photos`) uses it too.
+pub(crate) fn build_where(c: &Connection, q: &ListQuery, trigram: bool) -> anyhow::Result<(String, Vec<Box<dyn ToSql>>)> {
     let mut w: Vec<String> = vec!["p.pair_of IS NULL".into()];
     let mut a: Vec<Box<dyn ToSql>> = Vec::new();
     let mut folder_is_reject = false;
@@ -467,8 +473,13 @@ fn build_where(c: &Connection, q: &ListQuery, trigram: bool) -> anyhow::Result<(
         a.push(Box::new(format!("{v}}}")));
     }
     if let Some(v) = q.subj.as_deref().filter(|s| !s.is_empty()) {
-        for id in v.split(',').filter_map(|x| x.trim().parse::<i64>().ok()).take(8) {
-            w.push("p.id IN (SELECT photo_id FROM detections WHERE subject_id = ?)".into());
+        // Each of them in the photo (suggestions count, as in their photo counts; a face
+        // marked "not a face" does not).
+        let mut ids: Vec<i64> = v.split(',').filter_map(|x| x.trim().parse::<i64>().ok()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids.into_iter().take(SUBJ_MAX) {
+            w.push(format!("p.id IN (SELECT photo_id FROM detections WHERE subject_id = ? AND state != {})", crate::people::IGNORED));
             a.push(Box::new(id));
         }
     }

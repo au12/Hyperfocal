@@ -1,5 +1,6 @@
 <script lang="ts">
   import { store, LABELS, LOCATIONS, activeFilterCount, type SortKey, type Filters } from '../lib/store.svelte';
+  import type { Folder } from '../lib/api';
     import Icon from './Icon.svelte';
   import Popover from './Popover.svelte';
   import FilterPanel from './FilterPanel.svelte';
@@ -15,6 +16,8 @@
 
   const crumbs = $derived(store.folderPath(store.folderId));
   const f = $derived(store.filters);
+  /** A search in a folder (not the whole library): it can go on to the whole library. */
+  const scopeFolder = $derived(store.searchFolder());
   /** Locations: the map takes only the filters (no folders, culling, order or sizes). */
   const onMap = $derived(store.view === 'map');
   /** Photos shown: a folded series counts all its frames. */
@@ -51,6 +54,7 @@
     label: string;
     icon: string;
     tone?: string;
+    title?: string;
     clear: () => void;
   }
   const KIND_NAMES: Record<number, string> = { 1: 'RAW', 2: 'JPEG', 5: 'HEIC' };
@@ -60,6 +64,13 @@
       <K extends keyof Filters>(k: K, v: Filters[K]) =>
       () =>
         store.setFilter(k, v);
+    // People and pets first: photos with all of them in.
+    const subj = f.subj ?? [];
+    for (const id of subj) {
+      const pet = (store.subjKinds[id] ?? 'person') !== 'person';
+      const name = store.subjLabels[id] ?? (pet ? 'Pet' : 'Person');
+      out.push({ key: 'subj-' + id, label: name, icon: pet ? 'paw' : 'user', title: subj.length > 1 ? `Photos with all ${subj.length} of them` : `Photos with ${name}`, clear: () => store.removeSubject(id) });
+    }
     if (f.rmin > 0) out.push({ key: 'rmin', label: f.rmin === 5 ? '5★' : `${f.rmin}★ and up`, icon: 'star', clear: set('rmin', 0) });
     if (f.unrated) out.push({ key: 'unrated', label: 'Unrated', icon: 'star', clear: set('unrated', false) });
     if (f.pick === 1) out.push({ key: 'pick', label: 'Picks', icon: 'flag', clear: set('pick', null) });
@@ -113,7 +124,7 @@
     for (const k of f.issue ?? []) parts.push(ISSUES.find((x) => x.key === k)?.label ?? k);
     if (f.weak) parts.push('Weaker frames');
     const folder = store.folders.get(store.folderId ?? -1);
-    if (folder && folder.path && !store.dateRange && !(store.query.trim() && !coll)) parts.push(folder.name);
+    if (folder && folder.path && !store.dateRange && !(store.query.trim() && !coll && store.searchWide)) parts.push(folder.name);
     return parts.join(' · ').slice(0, 120) || 'New collection';
   }
 
@@ -209,6 +220,19 @@
   }
 </script>
 
+<!-- Where a search in a folder looks: the folder shown (and its sub folders), or the whole
+     library. In the path on a desktop; a row of its own under the toolbar on a phone. -->
+{#snippet scopeSwitch(folder: Folder)}
+  <div class="seg small scope" use:segmented role="group" aria-label="Where to search">
+    <button class:on={!store.searchWide} onclick={store.searchInFolder} aria-pressed={!store.searchWide} title={`Search in ${folder.name}${folder.children.some((c) => !c.isReject) ? ' and its sub folders' : ''}`}>
+      <Icon name="folder" size={13} /><span class="ellipsis">{folder.name}</span>
+    </button>
+    <button class:on={store.searchWide} onclick={store.searchWholeLibrary} aria-pressed={store.searchWide} title="Search every folder of the library">
+      <Icon name="library" size={13} /><span class="wl">Whole library</span><span class="wl-short">Library</span>
+    </button>
+  </div>
+{/snippet}
+
 <div class="toolbar">
   <div class="crumbs">
     {#if coll}
@@ -267,12 +291,13 @@
     {:else if store.query}
       {#if store.dateRange}<button class="crumb" onclick={() => store.search('')}>{store.dateRange.label}</button><Icon name="chevron" size={14} class="sep" />{/if}
       <span class="crumb current" class:smart-crumb={visual}><Icon name={visual ? 'sparkles' : 'search'} size={14} /> “{store.query}”</span>
-      <button class="btn sm ghost" onclick={() => store.search('')}>Clear</button>
+      {#if scopeFolder && !store.mobile}{@render scopeSwitch(scopeFolder)}{/if}
+      <button class="btn sm ghost clear-q" onclick={() => store.search('')}>Clear</button>
     {:else if store.dateRange}
       <span class="crumb"><Icon name="calendar" size={14} /> Timeline</span>
       <Icon name="chevron" size={14} class="sep" />
       <span class="crumb current">{store.dateRange.label}</span>
-    {:else if !(f.subj?.length && crumbs.length === 1)}
+    {:else}
       {#each crumbs as c, i (c.id)}
         {@const last = i === crumbs.length - 1}
         {#if i > 0}<Icon name="chevron" size={14} class="sep" />{/if}
@@ -281,9 +306,6 @@
         </button>
       {/each}
     {/if}
-    {#each f.subj ?? [] as sid (sid)}
-      <span class="chip who" title="Photos with this person or pet"><Icon name="user" size={12} /><span class="ellipsis">{store.subjLabels[sid] ?? 'Person'}</span><button onclick={() => store.setFilter('subj', f.subj.filter((x) => x !== sid))} aria-label="Remove"><Icon name="x" size={12} /></button></span>
-    {/each}
     <span class="count tnum">{Math.round(shown.current).toLocaleString()} {count === 1 ? 'photo' : 'photos'}</span>
     {#if onMap && store.mapInView != null && store.mapInView < count}
       <span class="inview tnum" title="Photos within the part of the map on screen">{store.mapInView.toLocaleString()} in view</span>
@@ -296,6 +318,10 @@
     {#if albums.arranging && !store.mobile && count > 1}<span class="hint-arrange" title="Drag photos (or a selection) to put them in order"><Icon name="grip" size={13} /><span class="txt">Drag to arrange</span></span>{/if}
     {#if store.loading}<span class="spinner"></span>{/if}
   </div>
+
+  {#if store.mobile && store.query.trim() && scopeFolder && !coll}
+    <div class="scope-row">{@render scopeSwitch(scopeFolder)}</div>
+  {/if}
 
   {#if cull.on()}
     <div class="cullbar">
@@ -326,7 +352,7 @@
   {#if fchips.length}
     <div class="fchips" aria-label="Filters in effect">
       {#each fchips as c (c.key)}
-        <span class="fchip" data-tone={c.tone}>
+        <span class="fchip" data-tone={c.tone} title={c.title}>
           <Icon name={c.icon} size={12} />
           <span class="ellipsis">{c.label}</span>
           <button onclick={c.clear} aria-label={`Remove the filter: ${c.label}`} title="Remove"><Icon name="x" size={11} stroke={2.4} /></button>
@@ -850,11 +876,66 @@
   .notebox .field {
     flex: 1;
   }
-  .chip.who {
-    margin-left: 0.25rem;
+  /* Where the search looks: the folder shown, or the whole library. */
+  .seg.scope {
     flex: none;
+    margin-left: 0.5rem;
+    max-width: min(24rem, 60%);
+  }
+  .seg.scope > button {
+    height: 1.625rem;
+    padding: 0 0.5625rem;
+    font-size: var(--fs-sm);
+    min-width: 0;
+    white-space: nowrap;
+  }
+  .seg.scope > button:first-of-type {
+    flex: 0 1 auto;
     max-width: 14rem;
-    font-weight: 600;
+  }
+  .seg.scope > button:last-of-type {
+    flex: none;
+  }
+  .seg.scope :global(svg) {
+    flex: none;
+    width: 0.8125rem;
+    height: 0.8125rem;
+  }
+  .seg.scope .wl-short {
+    display: none;
+  }
+  /* A phone: the switch on a row of its own, the two places side by side. */
+  .scope-row {
+    order: 9;
+    flex-basis: 100%;
+    display: flex;
+    margin: 0 0 0.125rem;
+    animation: cullbar-in var(--dur-slow) var(--ease-out);
+  }
+  .scope-row .seg.scope {
+    flex: 1;
+    max-width: none;
+    margin: 0;
+  }
+  .scope-row .seg.scope > button {
+    flex: 1 1 0;
+    max-width: none;
+    height: 2rem;
+    font-size: var(--fs);
+  }
+  .scope-row .seg.scope .wl {
+    display: inline;
+  }
+  .scope-row .seg.scope .wl-short {
+    display: none;
+  }
+  @container (max-width: 34rem) {
+    .seg.scope .wl {
+      display: none;
+    }
+    .seg.scope .wl-short {
+      display: inline;
+    }
   }
   .count {
     margin-left: 0.625rem;
@@ -957,6 +1038,13 @@
   @media (max-width: 760px) {
     .crumb.current {
       display: none;
+    }
+    /* The search field in the header has its own ✕. */
+    .clear-q {
+      display: none;
+    }
+    .seg.scope {
+      margin-left: 0;
     }
     .count {
       margin-left: 0.25rem;

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { store, activeFilterCount } from '../lib/store.svelte';
-  import { api, urls } from '../lib/api';
+  import { api, urls, type Folder } from '../lib/api';
   import { aspectOf, hitTest, indexAt, justify, rowAt } from '../lib/layout';
   import { RangeSelect } from '../lib/rangeSelect.svelte';
   import { gridCtl } from '../lib/ctl';
@@ -537,7 +537,7 @@
   /** What an empty grid says, and the one-click ways out of it. It used to say "try Sub
    * folders" for every empty view: a library with no photos yet, a search or filters
    * that matched nothing, a folder whose photos are all in its sub folders. */
-  function emptyState(): { icon: string; text: string; hint?: string; actions: { label: string; run: () => void }[] } {
+  function emptyState(): { icon: string; text: string; hint?: string; actions: { label: string; run: () => void; primary?: boolean; icon?: string }[] } {
     const st = store.status;
     const err = store.listError;
     if (err) return { icon: 'image', text: `The photos could not be loaded: ${err}`, actions: [{ label: 'Try again', run: () => store.reload(true) }] };
@@ -556,9 +556,24 @@
     const filtered = activeFilterCount(store.filters) > 0;
     const clearFilters = { label: 'Clear filters', run: () => store.resetFilters() };
     if (store.query.trim()) {
+      const q = store.query.trim();
+      const scope = store.searchFolder();
+      // Nothing in the folder: the whole library is one click away.
+      if (scope && !store.searchWide) {
+        return {
+          icon: 'search',
+          text: `No photos in ${scope.name} match “${q}”${filtered ? ' with these filters' : ''}.`,
+          hint: hasSubfolders(scope) ? 'The search looked in this folder and its sub folders.' : undefined,
+          actions: [
+            { label: 'Search the whole library', run: store.searchWholeLibrary, primary: true, icon: 'search' },
+            { label: 'Clear the search', run: () => store.search('') },
+            ...(filtered ? [clearFilters] : []),
+          ],
+        };
+      }
       return {
         icon: 'search',
-        text: `No photos match “${store.query.trim()}”${filtered ? ' with these filters' : ''}.`,
+        text: `No photos ${scope ? 'in the whole library ' : ''}match “${q}”${filtered ? ' with these filters' : ''}.`,
         actions: [{ label: 'Clear the search', run: () => store.search('') }, ...(filtered ? [clearFilters] : [])],
       };
     }
@@ -576,6 +591,13 @@
     if (store.collection) return { icon: 'image', text: 'No photos in this collection yet.', actions: [] };
     return { icon: 'image', text: 'No photos here.', actions: [] };
   }
+
+  /** The folder has sub folders a search goes into (reject folders aside). */
+  const hasSubfolders = (f: Folder) => f.children.some((c) => !c.isReject);
+
+  /** A search with results, in a folder (not the whole library): under the last photo it
+   * says where it looked, with the way on to the whole library (or back). */
+  const searchEnd = $derived(store.list.id.length > 0 && store.query.trim() && store.view === 'grid' ? store.searchFolder() : null);
 
   /** Is tile `i` the first of an unfolded stack (where its pill sits)? */
   function firstOfOpen(i: number, key: number): boolean {
@@ -612,7 +634,7 @@
       {#if e.hint}<p class="hint">{e.hint}</p>{/if}
       {#if e.actions.length}
         <div class="acts">
-          {#each e.actions as a (a.label)}<button class="btn sm" onclick={a.run}>{a.label}</button>{/each}
+          {#each e.actions as a (a.label)}<button class="btn sm" class:primary={a.primary} onclick={a.run}>{#if a.icon}<Icon name={a.icon} size={14} />{/if}{a.label}</button>{/each}
         </div>
       {/if}
     </div>
@@ -708,6 +730,19 @@
       <div class="band" style:left={`${pad + band.x}px`} style:top={`${pad + band.y}px`} style:width={`${band.w}px`} style:height={`${band.h}px`}></div>
     {/if}
   </div>
+  {#if searchEnd}
+    <!-- The end of a search's results: where it looked, and the way to look everywhere
+         (or back in the folder). -->
+    <div class="search-end" style:padding-inline={`${pad}px`}>
+      {#if store.searchWide}
+        <span class="where"><Icon name="library" size={14} />Searched the whole library</span>
+        <button class="btn sm ghost" onclick={store.searchInFolder}><Icon name="folder" size={14} />Only in {searchEnd.name}</button>
+      {:else}
+        <span class="where"><Icon name="folder" size={14} />Searched {searchEnd.name}{hasSubfolders(searchEnd) ? ' and its sub folders' : ''}</span>
+        <button class="btn sm" onclick={store.searchWholeLibrary}><Icon name="search" size={14} />Search the whole library</button>
+      {/if}
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -1206,5 +1241,26 @@
     justify-content: center;
     gap: 0.5rem;
     margin-top: 0.25rem;
+  }
+  .search-end {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem 0.875rem;
+    padding-top: 0.75rem;
+    padding-bottom: 2rem;
+    color: var(--text-3);
+    font-size: var(--fs-sm);
+    text-align: center;
+  }
+  .search-end .where {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 0;
+  }
+  .search-end .where :global(svg) {
+    flex: none;
   }
 </style>

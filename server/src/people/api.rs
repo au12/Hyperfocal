@@ -26,6 +26,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/people/status", get(status))
         .route("/people", get(list))
         .route("/people/names", get(names))
+        .route("/people/in-photos", get(in_photos))
         .route("/people/merge", post(merge))
         .route("/people/assign", post(assign))
         .route("/people/confirm", post(confirm))
@@ -419,6 +420,46 @@ async fn names(State(state): St, Query(q): Query<NamesQuery>) -> ApiResult<Json<
             v["cover"] = cover(&c, id)?;
         }
         Ok(json!(rows))
+    })
+    .await
+    .map(Json)
+}
+
+/// The most people and pets `in_photos` lists.
+const IN_PHOTOS_MAX: usize = 500;
+
+/// The people and pets named in the photos of a list (the query of `/api/photos`: the
+/// folder, the search, the filters, the people already picked), each with how many of
+/// those photos they are in, most first. The photo filter offers them: who is in the
+/// photos shown, and once someone is picked, who else is in photos with them and in how
+/// many, so a pick never ends in an empty grid. Hidden subjects are left out.
+///
+/// Counted over the list's photos as the WHERE has them, before culling folds series into
+/// stacks or keeps only their weaker frames.
+async fn in_photos(State(state): St, Query(q): Query<crate::api::ListQuery>) -> ApiResult<Json<Value>> {
+    let st = state.clone();
+    blocking(move || {
+        let c = st.db.get()?;
+        if q.visual() {
+            crate::api::stage_visual(&st, &c, &q)?;
+        }
+        let (wh, args) = crate::api::build_where(&c, &q, st.trigram_ready())?;
+        // Photos are counted, not detections: the number is what the grid shows once they
+        // are picked too.
+        let mut stmt = c.prepare(&format!(
+            "SELECT s.id, s.kind, s.species, s.name, count(DISTINCT d.photo_id) n
+             FROM photos p JOIN folders f ON f.id = p.folder_id JOIN detections d ON d.photo_id = p.id JOIN subjects s ON s.id = d.subject_id
+             WHERE {wh} AND d.state != {IGNORED} AND s.name IS NOT NULL AND s.hidden = 0
+             GROUP BY s.id ORDER BY n DESC, s.name COLLATE NOCASE, s.id LIMIT {IN_PHOTOS_MAX}"
+        ))?;
+        let rows: Vec<(i64, i64, i64, String, i64)> = stmt
+            .query_map(params_from_iter(args.iter().map(|b| b.as_ref())), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (id, k, species, name, n) in rows {
+            out.push(json!({ "id": id, "kind": kind_label(k, species), "name": name, "photos": n, "cover": cover(&c, id)? }));
+        }
+        Ok(json!({ "subjects": out }))
     })
     .await
     .map(Json)
@@ -1400,6 +1441,134 @@ mod tests {
         let (st, _) = call(&app, "DELETE", &format!("/api/people/{g1}"), None).await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(call(&app, "GET", &format!("/api/people/{g1}"), None).await.0, StatusCode::NOT_FOUND);
+    }
+
+    /// The people filter: photos with all of the people and pets picked, and who is in the
+    /// photos shown (a folder, a search, the people already picked), through the real
+    /// router.
+    #[tokio::test]
+    async fn people_filter_and_who_is_in_the_photos() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("photos")).unwrap();
+        let mut cfg = crate::config::Config::for_tests(tmp.path());
+        cfg.readonly = true;
+        let state = crate::build_state(cfg).await.unwrap();
+        let (clara, jonas, viktor, rex) = {
+            let c = state.db.get().unwrap();
+            for (id, parent, path, name, rej) in [(1, None, "", "Library", 0), (2, Some(1), "A", "A", 0), (3, Some(1), "B", "B", 0), (4, Some(2), "A/_Rejected", "_Rejected", 1)] {
+                c.execute(
+                    "INSERT INTO folders(id, parent_id, path, name, is_reject, scanned_at) VALUES(?1, ?2, ?3, ?4, ?5, 1)",
+                    params![id, parent, path, name, rej],
+                )
+                .unwrap();
+            }
+            // Photos 1-4 in A (1 and 2 of a beach), 5 and 6 in B (5 of a beach), 7 rejected.
+            for (i, folder, path, title) in [(1, 2, "A", "beach"), (2, 2, "A", "beach"), (3, 2, "A", ""), (4, 2, "A", ""), (5, 3, "B", "beach"), (6, 3, "B", ""), (7, 4, "A/_Rejected", "")] {
+                let rec = crate::model::PhotoRec {
+                    folder_id: folder,
+                    name: format!("{i}.CR3"),
+                    stem: format!("{i}"),
+                    ext: "cr3".into(),
+                    kind: 1,
+                    title: (!title.is_empty()).then(|| title.to_string()),
+                    ..Default::default()
+                };
+                let id = crate::repo::upsert(&c, &rec).unwrap();
+                assert_eq!(id, i);
+                crate::repo::index_text(&c, id, &rec, path).unwrap();
+            }
+            for f in 1..=4 {
+                crate::repo::refresh_folder(&c, f).unwrap();
+            }
+            let subject = |kind: i64, species: i64, name: Option<&str>, hidden: i64| -> i64 {
+                c.query_row(
+                    "INSERT INTO subjects(kind, species, name, hidden, created, updated) VALUES(?1, ?2, ?3, ?4, 0, 0) RETURNING id",
+                    params![kind, species, name, hidden],
+                    |r| r.get(0),
+                )
+                .unwrap()
+            };
+            let clara = subject(PERSON, FACE, Some("Clara"), 0);
+            let jonas = subject(PERSON, FACE, Some("Jonas"), 0);
+            let viktor = subject(PERSON, FACE, Some("Viktor"), 0);
+            let rex = subject(PET, DOG, Some("Rex"), 0);
+            let hidden = subject(PERSON, FACE, Some("Zed"), 1);
+            let group = subject(PERSON, FACE, None, 0);
+            // Jonas is only a suggestion in photo 1 (it counts), and in photo 3 a face of his
+            // was marked "not a face" (it does not).
+            for (photo, kind, s, st) in [
+                (1, FACE, clara, CONFIRMED),
+                (1, FACE, jonas, AUTO),
+                (1, FACE, viktor, CONFIRMED),
+                (1, FACE, hidden, CONFIRMED),
+                (1, FACE, group, AUTO),
+                (2, FACE, clara, CONFIRMED),
+                (2, FACE, jonas, CONFIRMED),
+                (2, DOG, rex, CONFIRMED),
+                (3, FACE, clara, CONFIRMED),
+                (3, DOG, rex, CONFIRMED),
+                (3, FACE, jonas, IGNORED),
+                (5, FACE, clara, CONFIRMED),
+                (5, FACE, jonas, CONFIRMED),
+                (6, FACE, viktor, CONFIRMED),
+                (7, FACE, clara, CONFIRMED),
+                (7, FACE, jonas, CONFIRMED),
+                (7, FACE, viktor, CONFIRMED),
+            ] {
+                c.execute(
+                    "INSERT INTO detections(photo_id, kind, x, y, w, h, score, quality, subject_id, state, created) VALUES(?1, ?2, 0.1, 0.1, 0.2, 0.2, 0.9, 0.9, ?3, ?4, 0)",
+                    params![photo, kind, s, st],
+                )
+                .unwrap();
+            }
+            (clara, jonas, viktor, rex)
+        };
+        let app = crate::api::router(state.clone());
+        let count = |q: String| {
+            let app = app.clone();
+            async move {
+                let (st, v) = call(&app, "GET", &format!("/api/photos?{q}&count=1"), None).await;
+                assert_eq!(st, StatusCode::OK, "{q}: {v}");
+                v["count"].as_i64().unwrap()
+            }
+        };
+        // Photos with all of them in it.
+        assert_eq!(count(format!("folder=1&rec=1&subj={clara},{jonas},{viktor}")).await, 1);
+        assert_eq!(count(format!("folder=1&rec=1&subj={clara},{rex}")).await, 2);
+        assert_eq!(count(format!("folder=1&rec=1&subj={clara},{jonas}")).await, 3, "photo 3's Jonas is not a face");
+        assert_eq!(count(format!("folder=1&rec=1&subj={clara},{jonas},{clara}")).await, 3, "a person twice is once");
+        assert_eq!(count(format!("folder=1&rec=1&rej=1&subj={clara},{jonas},{viktor}")).await, 2, "and the rejected photo");
+        assert_eq!(count(format!("folder=3&rec=1&subj={clara},{jonas}")).await, 1);
+
+        // Who is in the photos shown: (name, photos), most first; hidden people and unnamed
+        // groups are left out.
+        let who = |q: String| {
+            let app = app.clone();
+            async move {
+                let (st, v) = call(&app, "GET", &format!("/api/people/in-photos?{q}"), None).await;
+                assert_eq!(st, StatusCode::OK, "{q}: {v}");
+                v["subjects"].as_array().unwrap().iter().map(|s| (s["name"].as_str().unwrap().to_string(), s["photos"].as_i64().unwrap())).collect::<Vec<_>>()
+            }
+        };
+        let pairs = |v: &[(&str, i64)]| v.iter().map(|(n, k)| (n.to_string(), *k)).collect::<Vec<_>>();
+        assert_eq!(who("folder=1&rec=1".into()).await, pairs(&[("Clara", 4), ("Jonas", 3), ("Rex", 2), ("Viktor", 2)]));
+        // With Clara picked: who else is in her photos, and in how many.
+        assert_eq!(who(format!("folder=1&rec=1&subj={clara}")).await, pairs(&[("Clara", 4), ("Jonas", 3), ("Rex", 2), ("Viktor", 1)]));
+        assert_eq!(who(format!("folder=1&rec=1&subj={clara},{rex}")).await, pairs(&[("Clara", 2), ("Rex", 2), ("Jonas", 1)]));
+        // A folder, and a search in it.
+        assert_eq!(who("folder=2&rec=1".into()).await, pairs(&[("Clara", 3), ("Jonas", 2), ("Rex", 2), ("Viktor", 1)]));
+        assert_eq!(who("folder=2&rec=1&q=beach".into()).await, pairs(&[("Clara", 2), ("Jonas", 2), ("Rex", 1), ("Viktor", 1)]));
+        // The reject folders count when shown.
+        assert_eq!(who("folder=1&rec=1&rej=1".into()).await[0], ("Clara".to_string(), 5));
+        // Nobody in the photos: an empty list. A folder that is not there: not found.
+        assert!(who("folder=1&rec=1&q=nothingmatchesthis".into()).await.is_empty());
+        assert_eq!(call(&app, "GET", "/api/people/in-photos?folder=99&rec=1", None).await.0, StatusCode::NOT_FOUND);
+        // Each with what it is and the face (or the animal) that shows it.
+        let (_, v) = call(&app, "GET", "/api/people/in-photos?folder=1&rec=1", None).await;
+        let rex_row = v["subjects"].as_array().unwrap().iter().find(|s| s["id"] == rex).unwrap();
+        assert_eq!(rex_row["kind"], "dog");
+        assert!(rex_row["cover"]["id"].is_i64(), "{rex_row}");
+        assert_eq!(v["subjects"][0]["kind"], "person");
     }
 
     /// Your corrections of the detectors: "not a face", "it's a cat" and taking both back.

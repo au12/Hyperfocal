@@ -311,8 +311,9 @@ fn generate(state: &AppState, n: usize) -> Generated {
 
 /// People and pets: faces in about half the photos (1 to 4 each), a family of 12 seen
 /// everywhere, 300 friends, 2,000 unnamed groups and unknown faces; dogs and cats in a
-/// few. Returns (a family member, a pet, an unnamed group, a photo with faces).
-fn generate_people(state: &AppState) -> (i64, i64, i64, i64, usize) {
+/// few. Returns (a family member, a pet, an unnamed group, a photo with faces, the number
+/// of faces and pets, two more of the family).
+fn generate_people(state: &AppState) -> (i64, i64, i64, i64, usize, [i64; 2]) {
     let mut rng = Rng(0xface_5eed_0042_1234);
     let mut c = state.db.get().unwrap();
     let tx = c.transaction().unwrap();
@@ -372,7 +373,7 @@ fn generate_people(state: &AppState) -> (i64, i64, i64, i64, usize) {
     }
     drop(ins);
     tx.commit().unwrap();
-    (family[0], pets[0], groups[0], with_faces, n)
+    (family[0], pets[0], groups[0], with_faces, n, [family[1], family[2]])
 }
 
 /// Duplicates: an integrity hash for every file (about 3% copies of an earlier one) and
@@ -528,7 +529,7 @@ async fn large_library() {
         let st = state.clone();
         tokio::task::spawn_blocking(move || generate(&st, n)).await.unwrap()
     };
-    let (ann, rex, group, face_photo, detections) = {
+    let (ann, rex, group, face_photo, detections, [ben, chris]) = {
         let st = state.clone();
         tokio::task::spawn_blocking(move || generate_people(&st)).await.unwrap()
     };
@@ -634,6 +635,22 @@ async fn large_library() {
             assert!(pa["id"].as_array().unwrap().len() > 1000);
         }
         b.get("photos: person and pet", &format!("/api/photos?folder={root}&rec=1&subj={ann},{rex}"), ms(600)).await;
+        b.get("photos: three people", &format!("/api/photos?folder={root}&rec=1&subj={ann},{ben},{chris}"), ms(600)).await;
+        // The people filter's list: who is in the photos shown, and who is with someone.
+        let who = b.get("people: who is in the library", &format!("/api/people/in-photos?folder={root}&rec=1"), ms(800)).await;
+        b.get("people: who is in a year", &format!("/api/people/in-photos?folder={year}&rec=1"), ms(150)).await;
+        b.get("people: who is in an event", &format!("/api/people/in-photos?folder={event}"), ms(50)).await;
+        let with_ann = b.get("people: who is with a person", &format!("/api/people/in-photos?folder={root}&rec=1&subj={ann}"), ms(400)).await;
+        b.get("people: who is in a search", &format!("/api/people/in-photos?folder={root}&rec=1&q=lisbon"), ms(500)).await;
+        if round == 0 {
+            // Each with the number of photos the grid then shows.
+            let photos_of = |v: &Value, id: i64| v["subjects"].as_array().unwrap().iter().find(|s| s["id"] == id).map(|s| s["photos"].as_u64().unwrap());
+            assert!(who["subjects"].as_array().unwrap().len() >= 300, "{}", who["subjects"].as_array().unwrap().len());
+            assert_eq!(photos_of(&who, ann), Some(pa["id"].as_array().unwrap().len() as u64));
+            assert_eq!(photos_of(&with_ann, ann), Some(pa["id"].as_array().unwrap().len() as u64));
+            let both = b.get("photos: two people", &format!("/api/photos?folder={root}&rec=1&subj={ann},{ben}"), ms(600)).await;
+            assert_eq!(photos_of(&with_ann, ben), Some(both["id"].as_array().unwrap().len() as u64));
+        }
         // Duplicates.
         let ex = b.get("dupes: exact copies", "/api/dupes?mode=exact", ms(1000)).await;
         if round == 0 {

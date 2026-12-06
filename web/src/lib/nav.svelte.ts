@@ -77,7 +77,7 @@ function snapshot(): Snap {
 function placeKey(p: Place): string {
   if (p.k === 'c') return PASSING.has(String(p.c.id)) ? `c:${p.c.id}:${JSON.stringify(p.c.spec)}` : `c:${p.c.id}`;
   if (p.k === 'd') return p.r.nodate ? 'd:none' : `d:${p.r.from}_${p.r.to}`;
-  return `f:${p.id}:${p.subj.join(',')}:${p.kw}`;
+  return `f:${p.id}:${p.subj.join(',')}:${p.kw}${p.wide ? ':wide' : ''}`;
 }
 
 /** The screen without its dialog or sheet. */

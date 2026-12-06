@@ -62,7 +62,7 @@
   function show(d: Detection) {
     if (!d.who?.name) return;
     store.loupe = false;
-    store.showSubject(d.who.id, d.who.name);
+    store.showSubject(d.who.id, d.who.name, d.who.kind);
   }
 
   function openMenu(d: Detection, e: MouseEvent) {

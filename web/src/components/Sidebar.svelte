@@ -33,7 +33,10 @@
   const root = $derived(store.roots[0]);
   /** The grid is shown: what it shows is highlighted (not while the map or People is up). */
   const browsing = $derived(store.view === 'grid');
-  const inFolders = $derived(browsing && !store.query && !store.dateRange && !store.collection);
+  /** A search gone on to the whole library: All photos is what it covers. */
+  const wideSearch = $derived(browsing && store.searchWide && !!store.query.trim() && !store.dateRange && !store.collection);
+  /** A folder's photos, or a search in them (it covers the folder and the ones below). */
+  const inFolders = $derived(browsing && !store.dateRange && !store.collection && !wideSearch);
   const peopleCount = $derived(people.status ? people.status.people + people.status.pets : undefined);
 
   function toggle(f: Folder, e: MouseEvent) {
@@ -269,7 +272,7 @@
   }
 
   const libEntries = $derived<Entry[]>([
-    { id: 'all', name: 'All photos', icon: 'library', count: root?.total, active: inFolders && store.folderId === root?.id, run: openAll },
+    { id: 'all', name: 'All photos', icon: 'library', count: root?.total, active: (inFolders && store.folderId === root?.id) || wideSearch, run: openAll },
     ...(people.enabled ? [{ id: 'people', name: 'People & pets', icon: 'users', count: peopleCount, active: store.view === 'people', run: openPeople }] : []),
     { id: 'locations', name: LOCATIONS.name, icon: LOCATIONS.icon, count: store.counts[LOCATIONS.id], active: store.view === 'map', title: 'Every photo with a location, on a map' + store.keyHint('map'), run: openLocations },
     ...QUICK.map((q) => ({ id: q.id, name: q.name, icon: q.icon, count: store.counts[q.id], active: browsing && store.collection?.id === q.id, run: () => quick(q) })),

@@ -7,7 +7,9 @@
   import { api, type Facets } from '../lib/api';
   import { ISSUES } from '../lib/cull.svelte';
   import { segmented } from '../lib/motion';
+  import { people } from '../lib/people.svelte';
   import Icon from './Icon.svelte';
+  import PeopleFilter from './PeopleFilter.svelte';
 
   let { onMap = false, count, close }: { onMap?: boolean; count: number; close: () => void } = $props();
 
@@ -169,7 +171,8 @@
     </section>
 
     <section>
-      <h4>People</h4>
+      <h4>{people.enabled ? 'People & pets' : 'People'}</h4>
+      {#if people.enabled}<PeopleFilter {close} />{/if}
       <div class="r">
         <span class="lab">How many</span>
         <div class="seg small" use:segmented>

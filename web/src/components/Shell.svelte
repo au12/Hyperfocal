@@ -43,7 +43,19 @@
   }
 
   const smart = $derived(store.smartOn());
-  const placeholder = $derived(smart ? 'Describe what is in the photo: a dog on the beach, candles on a cake…' : 'Search file names, folders, titles, keywords, places, cameras…');
+  /** Where a search here looks (the folder shown, a collection, a period), in the
+   * placeholder: a search no longer covers the whole library from inside a folder. */
+  const scope = $derived(store.searchScopeName());
+  const placeholder = $derived(
+    smart
+      ? scope
+        ? `Describe a photo in ${scope}: a dog on the beach, candles on a cake…`
+        : 'Describe what is in the photo: a dog on the beach, candles on a cake…'
+      : scope
+        ? `Search in ${scope}: file names, titles, keywords, places…`
+        : 'Search file names, folders, titles, keywords, places, cameras…',
+  );
+  const shortPlaceholder = $derived(scope ? `${smart ? 'Describe a photo in' : 'Search in'} ${scope}` : smart ? 'Describe the photo' : 'Search photos');
 
   function toggleSmart() {
     store.setSmartSearch(!store.settings.smartSearch);
@@ -80,7 +92,7 @@
     {#if mobileSearch || store.query}
       <div class="search grow" class:smart in:pop={{ y: 0, scale: 0.98 }}>
         <Icon name={smart ? 'sparkles' : 'search'} size={16} />
-        <input bind:this={input} bind:value={q} oninput={onInput} placeholder={smart ? 'Describe the photo' : 'Search photos'} enterkeyhint="search" />
+        <input bind:this={input} bind:value={q} oninput={onInput} placeholder={shortPlaceholder} enterkeyhint="search" />
         {#if store.visualReady()}
           <button class="smart-toggle" class:on={smart} onclick={toggleSmart} aria-label="Search by what the photos show" aria-pressed={smart}><Icon name="sparkles" size={16} /></button>
         {/if}

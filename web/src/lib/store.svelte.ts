@@ -18,6 +18,7 @@ import {
   type PhotoDetail,
   type PhotoList,
   type Status,
+  type SubjectKind,
   type Timeline,
   type TrackInfo,
   type ToneMode,
@@ -146,11 +147,16 @@ export const PANEL = {
 };
 
 /** Where the photos on screen come from: a collection (Locations included), a period of
- * the timeline, or a folder (with the person or keyword a link may have filtered by). */
+ * the timeline, or a folder (with the person or keyword a link may have filtered by, and
+ * whether its search went on to the whole library). */
 export type Place =
   | { k: 'c'; c: ActiveCollection }
   | { k: 'd'; r: DateRange }
-  | { k: 'f'; id: number | null; rec: boolean; subj: number[]; kw: string };
+  | { k: 'f'; id: number | null; rec: boolean; subj: number[]; kw: string; wide?: boolean };
+
+/** The most people and pets the photos can be filtered by at once (the server's
+ * `SUBJ_MAX`): photos with all of them. */
+export const SUBJ_MAX = 8;
 
 export interface ActiveCollection {
   /** A saved collection's id, or a built-in one's name. */
@@ -189,8 +195,14 @@ export function viewParams(v: {
   query: string;
   filters: Filters;
   dateRange: DateRange | null;
-  /** A collection's scope applies to its search; a plain search covers the whole library. */
+  /** A collection's scope applies to its search. */
   scoped: boolean;
+  /** Outside a collection, a search covers the folder shown and every folder below it;
+   * `wide`: the whole library instead. */
+  wide?: boolean;
+  /** The folder shown is a reject folder: a search in it stays in it (its photos are left
+   * out of every search that goes below a folder). */
+  rejectFolder?: boolean;
   /** The search describes what the photos show (search by content). */
   smart?: boolean;
   /** A search by content in order of relevance (false: in the order chosen). */
@@ -203,7 +215,11 @@ export function viewParams(v: {
   const q = v.query.trim();
   const smart = !!v.smart && q.length > 0;
   const visual = smart || f.like != null;
-  const wide = q.length > 0 && !v.scoped;
+  const search = q.length > 0 && !v.scoped;
+  const wide = search && !!v.wide;
+  // A search in a folder looks in its sub folders too, whatever the Sub folders switch says
+  // (it is not shown while searching).
+  const deep = wide || (search && !v.rejectFolder);
   let from: number | undefined;
   let to: number | undefined;
   const d = v.dateRange;
@@ -217,7 +233,7 @@ export function viewParams(v: {
   if (dt != null) to = to == null ? dt + DAY : Math.min(to, dt + DAY);
   return {
     folder: wide ? v.root : (v.folderId ?? v.root),
-    rec: wide ? 1 : v.recursive,
+    rec: deep ? 1 : v.recursive,
     rej: f.onlyRejected ? 2 : f.showRejected ? 1 : undefined,
     rmin: f.rmin > 0 ? f.rmin : undefined,
     rmax: f.unrated ? 0 : undefined,
@@ -403,6 +419,10 @@ class Store {
   folderId = $state<number | null>(null);
   recursive = $state(false);
   query = $state('');
+  /** The search covers the whole library, not only the folder shown (and the folders
+   * below it). Set by "Search the whole library"; back to the folder once the search is
+   * cleared or another place is opened. */
+  searchWide = $state(false);
   view = $state<'grid' | 'map' | 'people'>('grid');
   /** Locations: the photos within the part of the map on screen (null: all of them). */
   mapInView = $state<number | null>(null);
@@ -520,6 +540,8 @@ class Store {
   offline = $state(false);
   /** Names of the people and pets in the photo filter, by id. */
   subjLabels = $state<Record<number, string>>(loadLocal('hf.subj', {} as Record<number, string>));
+  /** What they are (person, dog, cat), by id: the filter's chips show it. */
+  subjKinds = $state<Record<number, SubjectKind>>(loadLocal('hf.subjk', {} as Record<number, SubjectKind>));
 
   private es: EventSource | null = null;
   private reloadTimer: ReturnType<typeof setTimeout> | null = null;
@@ -934,6 +956,7 @@ class Store {
       this.keepPeople = false;
       this.toGrid();
       this.query = '';
+      this.searchWide = false;
       this.dateRange = null;
       this.leaveCollection();
     }
@@ -964,6 +987,7 @@ class Store {
     this.toGrid();
     this.leaveCollection();
     this.query = '';
+    this.searchWide = false;
     this.dateRange = null;
     prepare?.();
     this.folderId = root;
@@ -982,14 +1006,33 @@ class Store {
   };
 
   /** The photos of a person or pet (a group), across the library. */
-  showSubject = (id: number, label: string) => {
-    this.subjLabels[id] = label;
-    saveLocal('hf.subj', this.subjLabels);
+  showSubject = (id: number, label: string, kind?: SubjectKind) => {
+    this.noteSubject(id, label, kind);
     return this.openLibrary(() => {
       this.filters.subj = [id];
       this.persist();
     });
   };
+
+  /** Remembers a person's or pet's name (and what it is) for the filter's chips. */
+  noteSubject = (id: number, label: string, kind?: SubjectKind) => {
+    this.subjLabels[id] = label;
+    saveLocal('hf.subj', this.subjLabels);
+    if (kind && this.subjKinds[id] !== kind) {
+      this.subjKinds[id] = kind;
+      saveLocal('hf.subjk', this.subjKinds);
+    }
+  };
+
+  /** Adds a person or pet to the photo filter (photos with all of the people picked). */
+  addSubject = (id: number, label: string, kind?: SubjectKind) => {
+    const cur = this.filters.subj ?? [];
+    if (cur.includes(id) || cur.length >= SUBJ_MAX) return;
+    this.noteSubject(id, label, kind);
+    this.setFilter('subj', [...cur, id]);
+  };
+
+  removeSubject = (id: number) => this.setFilter('subj', (this.filters.subj ?? []).filter((x) => x !== id));
 
   /** Switch to (or leave) the People & pets view. */
   openPeople = () => {
@@ -1005,6 +1048,7 @@ class Store {
     folderId: number | null;
     recursive: boolean;
     query: string;
+    wide: boolean;
     dateRange: DateRange | null;
     cursorId: number | undefined;
   } | null = null;
@@ -1025,6 +1069,7 @@ class Store {
             folderId: this.folderId,
             recursive: this.recursive,
             query: this.query,
+            wide: this.searchWide,
             dateRange: this.dateRange,
             cursorId: this.list.id[this.cursor],
           }
@@ -1056,6 +1101,7 @@ class Store {
       this.toGrid();
       this.leaveCollection();
       this.query = b.query;
+      this.searchWide = b.wide && b.query.trim() !== '';
       this.dateRange = b.dateRange;
       this.folderId = b.folderId;
       this.recursive = b.recursive;
@@ -1073,7 +1119,10 @@ class Store {
   place = (): Place => {
     if (this.collection) return { k: 'c', c: $state.snapshot(this.collection) as ActiveCollection };
     if (this.dateRange) return { k: 'd', r: $state.snapshot(this.dateRange) as DateRange };
-    return { k: 'f', id: this.folderId, rec: this.recursive, subj: [...(this.filters.subj ?? [])], kw: this.filters.kw ?? '' };
+    const p: Place = { k: 'f', id: this.folderId, rec: this.recursive, subj: [...(this.filters.subj ?? [])], kw: this.filters.kw ?? '' };
+    // "Search the whole library" is a step of its own: Back comes back to the folder's results.
+    if (this.searchWide && this.query.trim()) p.wide = true;
+    return p;
   };
 
   /** Shows the photos of a place again (Back or Forward), with the search that was in the
@@ -1099,6 +1148,7 @@ class Store {
     this.toGrid();
     this.leaveCollection();
     this.query = q;
+    this.searchWide = !!p.wide && q.trim() !== '';
     this.dateRange = null;
     const id = p.id != null && this.folders.has(p.id) ? p.id : (this.lastFolder() ?? this.roots[0]?.id ?? null);
     this.folderId = id;
@@ -1161,12 +1211,52 @@ class Store {
       filters: this.filters,
       dateRange: this.dateRange,
       scoped: this.collection != null,
+      wide: this.searchWide,
+      rejectFolder: !!this.folders.get(this.folderId ?? -1)?.isReject,
       smart: this.smartOn(),
       relevance: this.relevance,
       // The map shows every frame of a series: culling's stacks are for the grid.
       cull: this.settings.cull && this.collection?.id !== LOCATIONS.id,
       open: [...cull.open],
     });
+
+  /** The folder a search here covers (with the folders below it) unless it was taken to
+   * the whole library (`searchWholeLibrary`, `searchWide`): a folder other than the
+   * library's own, shown outside a collection or a period. Null for the library itself
+   * and for collections and periods (their search stays in them). */
+  searchFolder = (): Folder | null => {
+    if (this.collection || this.dateRange) return null;
+    const f = this.folders.get(this.folderId ?? -1);
+    return f && f.path !== '' ? f : null;
+  };
+
+  /** Where the search field searches, in words, for its placeholder (null: everywhere). */
+  searchScopeName = (): string | null => {
+    if (this.view === 'people') return null;
+    const c = this.collection;
+    if (c) return c.id === 'dupes' || c.id === 'like' ? null : c.name;
+    if (this.dateRange) return this.dateRange.label;
+    if (this.searchWide && this.query.trim()) return null;
+    return this.searchFolder()?.name ?? null;
+  };
+
+  /** The search, across the whole library (from the folder shown). */
+  searchWholeLibrary = () => {
+    if (!this.query.trim() || this.searchWide) return;
+    this.searchWide = true;
+    this.loupe = false;
+    this.compare = null;
+    this.reload();
+  };
+
+  /** The search, back in the folder shown (and its sub folders). */
+  searchInFolder = () => {
+    if (!this.searchWide) return;
+    this.searchWide = false;
+    this.loupe = false;
+    this.compare = null;
+    this.reload();
+  };
 
   /** Search by content can run (it is on; its models may still be downloading). */
   visualReady = () => !!this.status?.visual?.enabled;
@@ -1199,6 +1289,7 @@ class Store {
     this.toGrid();
     this.leaveCollection();
     this.query = '';
+    this.searchWide = false;
     this.dateRange = range;
     this.folderId = this.roots[0]?.id ?? null;
     this.recursive = true;
@@ -1229,6 +1320,7 @@ class Store {
     this.collection = c;
     this.filters = { ...DEFAULT_FILTERS, sort: base.sort, desc: base.desc, ...(sp.filters as Partial<Filters>) };
     this.query = sp.q ?? '';
+    this.searchWide = false;
     this.dateRange = sp.date ?? null;
     const root = this.roots[0]?.id ?? null;
     const fid = sp.folder ? this.pathIds.get(sp.folder) : root;
@@ -1243,13 +1335,16 @@ class Store {
     this.writeHash();
   };
 
-  /** What the current view would save as. */
+  /** What the current view would save as. A search saves where it searched: the folder
+   * shown and the folders below it, or the whole library. */
   currentSpec = (): CollectionSpec => {
-    const wide = this.query.trim() !== '' && !this.collection;
+    const search = this.query.trim() !== '' && !this.collection;
+    const wide = search && this.searchWide;
+    const deep = wide || (search && !this.folders.get(this.folderId ?? -1)?.isReject);
     return {
       q: this.query.trim() || undefined,
       folder: wide ? '' : (this.folders.get(this.folderId ?? -1)?.path ?? ''),
-      rec: wide ? true : this.recursive,
+      rec: deep ? true : this.recursive,
       filters: $state.snapshot(this.filters) as unknown as Record<string, unknown>,
       date: this.dateRange ? ($state.snapshot(this.dateRange) as DateRange) : null,
     };
@@ -1410,6 +1505,8 @@ class Store {
   search = (q: string) => {
     if (q.trim() !== this.query.trim()) this.relevance = true;
     this.query = q;
+    // A new search starts in the folder shown again once the last one was cleared.
+    if (!q.trim()) this.searchWide = false;
     this.loupe = false;
     this.compare = null;
     this.reload();

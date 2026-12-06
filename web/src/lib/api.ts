@@ -890,6 +890,10 @@ export const api = {
   /** "It's a dog / a cat": faces the face detector found on an animal; `face` takes it back. */
   setKind: (who: { ids?: number[]; subject?: number }, kind: DetKind) => req<{ changed: number; ids: number[] }>('POST', 'people/kind', { ...who, kind }),
   peopleNames: (q: string, kind: DetKind | 'pet', signal?: AbortSignal) => req<PersonName[]>('GET', 'people/names', undefined, { q, kind }, signal),
+  /** The people and pets named in the photos of a list (its own query: the folder, the
+   * search, the filters, the people already picked), most photos first. `photos`: how
+   * many of the list's photos each is in. */
+  peopleIn: (params: Record<string, unknown>, signal?: AbortSignal) => req<{ subjects: PersonName[] }>('GET', 'people/in-photos', undefined, params, signal),
   peopleAnalyze: (ids: number[]) => req<{ ok: boolean }>('POST', 'people/analyze', { ids }),
   peopleControl: (b: { pause?: boolean; regroup?: boolean; reanalyze?: number }) => req<{ ok: boolean; paused: boolean }>('POST', 'people/control', b),
   photoPeople: (id: number, signal?: AbortSignal) => req<PhotoPeople>('GET', `photo/${id}/people`, undefined, undefined, signal),

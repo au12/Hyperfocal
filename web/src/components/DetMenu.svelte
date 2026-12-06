@@ -164,7 +164,7 @@
     </button>
   {/if}
   {#if name && who && showAll}
-    <button class="menu-item" role="menuitem" onclick={() => run(() => { store.loupe = false; people.open = null; store.showSubject(who.id, name); })}><Icon name="grid" />All photos of {name}</button>
+    <button class="menu-item" role="menuitem" onclick={() => run(() => { store.loupe = false; people.open = null; store.showSubject(who.id, name, det.kind === 'face' ? 'person' : det.kind); })}><Icon name="grid" />All photos of {name}</button>
   {/if}
   {#if !many && who && det.state !== 3}
     {#if isCover}
