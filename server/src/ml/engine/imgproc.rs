@@ -417,7 +417,10 @@ pub fn umeyama(src: &[[f32; 2]], dst: &[[f32; 2]]) -> [f64; 6] {
 /// Greedy non-maximum suppression on (x, y, w, h) boxes, best score first: the indices kept.
 pub fn nms(boxes: &[[f32; 4]], scores: &[f32], iou: f32) -> Vec<usize> {
     let mut order: Vec<usize> = (0..boxes.len().min(scores.len())).collect();
-    order.sort_by(|&i, &j| scores[j].partial_cmp(&scores[i]).unwrap_or(std::cmp::Ordering::Equal));
+    // A total order, with a NaN score (a model gone wrong) last: NaN compared Equal to
+    // everything, which is no order at all, and Rust's sort may panic on such a comparison.
+    let key = |i: usize| if scores[i].is_nan() { f32::NEG_INFINITY } else { scores[i] };
+    order.sort_by(|&i, &j| key(j).total_cmp(&key(i)));
     let area = |b: &[f32; 4]| b[2].max(0.0) * b[3].max(0.0);
     let mut keep = Vec::new();
     while let Some((&i, rest)) = order.split_first() {
@@ -481,6 +484,15 @@ mod tests {
         let boxes = [[0.0, 0.0, 10.0, 10.0], [1.0, 1.0, 10.0, 10.0], [50.0, 50.0, 10.0, 10.0]];
         assert_eq!(nms(&boxes, &[0.8, 0.9, 0.7], 0.3), vec![1, 2]);
         assert!(nms(&[], &[], 0.3).is_empty());
+        // NaN scores (a model gone wrong) sort without panicking, and every box is kept
+        // or suppressed once.
+        let many: Vec<[f32; 4]> = (0..64).map(|i| [(i % 8) as f32 * 3.0, (i / 8) as f32 * 3.0, 10.0, 10.0]).collect();
+        let scores: Vec<f32> = (0..64).map(|i| if i % 3 == 0 { f32::NAN } else { (i as f32 * 0.37).fract() }).collect();
+        let kept = nms(&many, &scores, 0.3);
+        assert!(!kept.is_empty() && kept.len() <= 64);
+        // A NaN box counts as the worst: it never suppresses a scored one.
+        assert_eq!(nms(&boxes[..2], &[f32::NAN, 0.5], 0.3), vec![1]);
+        assert_eq!(nms(&boxes[..2], &[-f32::NAN, 0.5], 0.3), vec![1]);
     }
 
     #[test]
