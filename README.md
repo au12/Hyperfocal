@@ -265,13 +265,13 @@ Sending runs in the background, with progress in the header and a summary at the
 
 ## Send to Lenticular
 
-[Lenticular](https://github.com/au12/lenticular) merges a handheld burst (8 or more frames of the same scene) into one image with real extra detail: up to twice the resolution, less noise. Run its Docker image next to Hyperfocal, set `HYPERFOCAL_LENTICULAR_URL` to Lenticular's address as your browser reaches it (for example `http://192.168.1.10:8090`), and *Send to Lenticular* appears:
+[Lenticular](https://github.com/au12/lenticular) merges a handheld burst (8 or more frames of the same scene) into one image with real extra detail: up to twice the resolution, less noise. Run its Docker image next to Hyperfocal, set `HYPERFOCAL_LENTICULAR_URL` to Lenticular's address as your browser reaches it (for example `http://192.168.1.10:8090`, or `https://lenticular.example.com` behind your reverse proxy), and *Send to Lenticular* appears:
 
 - in the photo menu and the selection bar's menu, for the selected frames (two or more);
 - on a single photo of a series (culling on), for the whole series;
 - in the series review, for the series or the frames selected in it.
 
-Lenticular opens in a new tab with the frames and its verdict on the burst; you choose the settings and start the merge there. Map the same photo share into both containers (read-only is fine for both). Lenticular matches paths whose leading folders differ, so the two mount points can differ; only if Hyperfocal's photo folder is a subfolder of Lenticular's, set `HYPERFOCAL_LENTICULAR_LIBRARY_PATH` to that subfolder (for example `Raw`).
+Lenticular opens in a new tab with the frames and its verdict on the burst; you choose the settings and start the merge there. Map the same photo share into both containers (read-only is fine for both). Lenticular matches paths whose leading folders differ, so the two mount points can differ; only if Hyperfocal's photo folder is a subfolder of Lenticular's, set `HYPERFOCAL_LENTICULAR_LIBRARY_PATH` to that subfolder (for example `Raw`). The merged images come back through the share: Lenticular saves them in its output folder, and when that folder is inside the photo share (its template's default is `Photos/Lenticular`), Hyperfocal lists them after its next rescan, or as soon as you open the folder.
 
 ## Open in your editor (Mac)
 
@@ -424,7 +424,7 @@ services:
 
 Add a proxy host pointing at `http://<unraid-ip>:8080`. Nothing else is required. The live-update stream sends `X-Accel-Buffering: no`, so nginx does not buffer it.
 
-To keep it LAN-only, add an Access List in NPM that allows only your LAN subnet and denies everything else, and attach it to the host, or give it a DNS name that only resolves inside your network. Set `HYPERFOCAL_PASSWORD` if other people share the network.
+To keep it LAN-only, add an Access List in NPM that allows only your LAN subnet and denies everything else, attach it to the host, then check from a phone on mobile data that you get *403 Forbidden*. A DNS name that only resolves inside your network doesn't do this on its own: if NPM serves anything to the internet, anyone who knows or guesses the name can still ask it for Hyperfocal. NPM also believes the `X-Real-IP` header of requests that arrive from Cloudflare and Amazon CloudFront addresses, so a request relayed through either can claim a LAN address and pass the access list; unless one of them sits in front of NPM, set `IP_RANGES_FETCH_ENABLED=false` on the NPM container. Set `HYPERFOCAL_PASSWORD` if other people share the network, or as a second lock.
 
 The browser fetches the map tiles and the place search directly from OpenStreetMap (`tile.openstreetmap.org`, `nominatim.openstreetmap.org`). Nothing else leaves your network.
 
