@@ -32,8 +32,8 @@ const EYE_SIZE: usize = 320;
 
 pub struct Image {
     pub img: Rgb,
-    /// Shares of pixels with a clipped channel and underexposed (from the sensor data
-    /// for a RAW).
+    /// Shares of pixels with a clipped channel, and with every channel underexposed (from
+    /// the sensor data for a RAW).
     pub over: f64,
     pub under: f64,
 }
@@ -44,7 +44,7 @@ pub fn load(path: &Path, kind: Kind, orientation: u8, lut: &[u8]) -> Result<Imag
         match raw::catch(|| raw::develop_path(path, WbMode::Asshot, raw::UE_EV)) {
             Ok(dev) => {
                 let img = raw::render(&dev, lut, dev.w.max(dev.h) as usize);
-                return Ok(Image { img: jpeg::orient(img, orientation), over: dev.over[3] as f64, under: dev.under[3] as f64 });
+                return Ok(Image { img: jpeg::orient(img, orientation), over: dev.over[3] as f64, under: dev.under_all as f64 });
             }
             // Stopped for the viewer (see worker::one): measured again later, never from
             // the embedded preview instead.

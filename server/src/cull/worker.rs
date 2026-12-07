@@ -3,7 +3,8 @@
 //! people analysis (its faces are what is measured) and its faces' eyes are checked by
 //! the AI engine; a photo measured without them is measured again once they come. It
 //! steps aside whenever someone is waiting on an image and while the library is being
-//! scanned.
+//! scanned. With nothing left to measure, it counts the deep shadows of RAWs measured
+//! by v0.5.0 or older again ([`refresh`]): only their exposure, not their faces or focus.
 
 use super::measure::{self, Subject};
 use super::thresholds;
@@ -39,6 +40,12 @@ const NEEDS: &str = "p.pair_of IS NULL AND f.is_reject = 0
           OR (?2 = 1 AND c.eyes IS NULL AND c.error IS NULL
               AND EXISTS (SELECT 1 FROM cull_faces cf WHERE cf.photo_id = p.id)))";
 const FROM: &str = "photos p JOIN folders f ON f.id = p.folder_id LEFT JOIN cull c ON c.photo_id = p.id LEFT JOIN analysis a ON a.photo_id = p.id";
+
+/// Measured photos whose deep-shadow share was counted the old way (a pixel with any
+/// channel underexposed: RAWs measured by v0.5.0 or older) and that are still the file measured.
+const STALE_UNDER: &str = "cull c JOIN photos p ON p.id = c.photo_id JOIN folders f ON f.id = p.folder_id
+     WHERE c.under_rule = 1 AND c.error IS NULL AND p.pair_of IS NULL AND f.is_reject = 0
+       AND c.size = p.size AND c.mtime = p.mtime AND c.orientation = p.orientation";
 
 pub fn spawn(state: Arc<AppState>) {
     std::thread::Builder::new()
@@ -83,7 +90,9 @@ fn counts(c: &Connection, mode: Mode) -> Result<(i64, i64)> {
     } else {
         0
     };
-    Ok(((total - todo - waiting).max(0), total))
+    // Deep shadows to count again: done when they are.
+    let stale: i64 = c.query_row(&format!("SELECT count(*) FROM {STALE_UNDER}"), [], |r| r.get(0))?;
+    Ok(((total - todo - waiting - stale).max(0), total))
 }
 
 fn update_counts(state: &AppState, mode: Mode) {
@@ -193,6 +202,7 @@ fn worker(state: &Arc<AppState>) {
         state.cull.status.write().eyes = mode.eyes;
         update_counts(state, mode);
         let mut queue: Option<VecDeque<i64>> = None;
+        let mut stale: Option<VecDeque<i64>> = None;
         let mut counted = Instant::now();
         let mut fresh: Vec<i64> = Vec::new();
         let mut told = Instant::now();
@@ -230,6 +240,20 @@ fn worker(state: &Arc<AppState>) {
                     }
                 }
             };
+            if batch.is_empty() && refresh_batch(state, &lut, &mut stale, &mut fresh) {
+                if told.elapsed() > Duration::from_secs(2) {
+                    tell(state, &mut fresh);
+                    told = Instant::now();
+                }
+                if counted.elapsed() > Duration::from_secs(15) {
+                    update_counts(state, mode);
+                    counted = Instant::now();
+                }
+                if started.elapsed() > Duration::from_secs(600) {
+                    break;
+                }
+                continue;
+            }
             if batch.is_empty() {
                 tell(state, &mut fresh);
                 update_counts(state, mode);
@@ -343,32 +367,7 @@ fn one_inner(state: &AppState, client: Option<&Client>, mode: Mode, lut: &[u8], 
     let faces_at: i64 = c.query_row("SELECT at FROM analysis WHERE photo_id = ?1", [rec.id], |r| r.get(0)).optional()?.unwrap_or(0);
     let subs = subjects(&c, rec.id)?;
     drop(c);
-    let src = crate::scan::photo_path(state, &loc.folder_path, &loc.rec.name);
-    let kind = Kind::from_i32(loc.rec.kind);
-    let image = loop {
-        // The viewer outranks the pass: a development it needs the cores for is stopped
-        // (FlashRaw lets go within milliseconds) and made again at the next quiet moment,
-        // never recorded as an error.
-        let token = if yields { state.images.background_token() } else { CancelToken::new() };
-        if yields && state.images.busy() {
-            yield_to_others(state);
-            continue;
-        }
-        let mut t = crate::tel_op!("cull.load", 3000);
-        t.detail(|| src.display().to_string());
-        match cancel::scope(&token, || measure::load(&src, kind, loc.rec.orientation as u8, lut)) {
-            Err(_) if token.is_cancelled() => {
-                // The viewer took the cores: measured again at the next quiet moment.
-                t.discard();
-                crate::tel_count!("cull.preempted");
-                yield_to_others(state)
-            }
-            r => {
-                t.check(&r);
-                break r;
-            }
-        }
-    };
+    let image = load(state, &loc, lut, yields);
     let image = match image {
         Ok(i) => i,
         Err(e) => {
@@ -421,11 +420,11 @@ fn one_inner(state: &AppState, client: Option<&Client>, mode: Mode, lut: &[u8], 
         return Ok(false);
     }
     tx.execute(
-        "INSERT INTO cull(photo_id, size, mtime, orientation, faces_at, at, error, focus, focus_on, over, under, eyes, closed, issues)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+        "INSERT INTO cull(photo_id, size, mtime, orientation, faces_at, at, error, focus, focus_on, over, under, under_rule, eyes, closed, issues)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, 2, ?11, ?12, ?13)
          ON CONFLICT(photo_id) DO UPDATE SET size = excluded.size, mtime = excluded.mtime, orientation = excluded.orientation,
             faces_at = excluded.faces_at, at = excluded.at, error = NULL, focus = excluded.focus, focus_on = excluded.focus_on,
-            over = excluded.over, under = excluded.under, eyes = excluded.eyes, closed = excluded.closed, issues = excluded.issues",
+            over = excluded.over, under = excluded.under, under_rule = 2, eyes = excluded.eyes, closed = excluded.closed, issues = excluded.issues",
         params![
             rec.id,
             loc.rec.size,
@@ -458,6 +457,92 @@ fn one_inner(state: &AppState, client: Option<&Client>, mode: Mode, lut: &[u8], 
     Ok(true)
 }
 
+/// The photo upright with its exposure, as culling measures it. `yields`: the viewer
+/// outranks it, so a development it needs the cores for is stopped (FlashRaw lets go
+/// within milliseconds) and made again at the next quiet moment, never recorded as an
+/// error.
+fn load(state: &AppState, loc: &repo::Located, lut: &[u8], yields: bool) -> Result<measure::Image> {
+    let src = crate::scan::photo_path(state, &loc.folder_path, &loc.rec.name);
+    let kind = Kind::from_i32(loc.rec.kind);
+    loop {
+        let token = if yields { state.images.background_token() } else { CancelToken::new() };
+        if yields && state.images.busy() {
+            yield_to_others(state);
+            continue;
+        }
+        let mut t = crate::tel_op!("cull.load", 3000);
+        t.detail(|| src.display().to_string());
+        match cancel::scope(&token, || measure::load(&src, kind, loc.rec.orientation as u8, lut)) {
+            Err(_) if token.is_cancelled() => {
+                // The viewer took the cores: measured again at the next quiet moment.
+                t.discard();
+                crate::tel_count!("cull.preempted");
+                yield_to_others(state)
+            }
+            r => {
+                t.check(&r);
+                return r;
+            }
+        }
+    }
+}
+
+/// Counts the deep shadows of the next few photos measured the old way again (see
+/// [`STALE_UNDER`]): those marked *Too dark* first, so a mark the new rule takes away goes
+/// soonest, then newest folders first. False when none are left.
+fn refresh_batch(state: &AppState, lut: &[u8], list: &mut Option<VecDeque<i64>>, fresh: &mut Vec<i64>) -> bool {
+    let Ok(c) = state.db.get() else { return false };
+    let q = list.get_or_insert_with(|| {
+        let sql = format!("SELECT c.photo_id FROM {STALE_UNDER} ORDER BY (c.issues & {}) DESC, f.path DESC, p.id", super::ISSUE_DARK);
+        c.prepare(&sql)
+            .and_then(|mut st| st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<VecDeque<i64>>>())
+            .unwrap_or_else(|e| {
+                tracing::warn!("cull: {e:#}");
+                VecDeque::new()
+            })
+    });
+    let mut ids = Vec::new();
+    while ids.len() < BATCH as usize {
+        let Some(id) = q.pop_front() else { break };
+        let still: bool = c.query_row(&format!("SELECT count(*) FROM {STALE_UNDER} AND c.photo_id = ?1"), [id], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(false);
+        if still {
+            ids.push(id);
+        }
+    }
+    drop(c);
+    if ids.is_empty() {
+        return false;
+    }
+    set_phase(state, "measuring", None);
+    for id in ids {
+        yield_to_others(state);
+        match refresh(state, lut, id, true) {
+            Ok(true) => fresh.push(id),
+            Ok(false) => {}
+            Err(e) => tracing::debug!("cull: deep shadows of photo {id}: {e:#}"),
+        }
+    }
+    true
+}
+
+/// Counts a photo's deep shadows again with every channel underexposed, keeping its
+/// other measurements, and works out its *Too dark* issue. Ok(false): not measured the
+/// old way any more (changed, measured again, gone).
+pub(super) fn refresh(state: &AppState, lut: &[u8], id: i64, yields: bool) -> Result<bool> {
+    let c = state.db.get()?;
+    let Some(loc) = repo::load(&c, id)? else { return Ok(false) };
+    drop(c);
+    // A file that no longer develops gets no deep-shadow share, as an unreadable one.
+    let under = load(state, &loc, lut, yields).ok().map(|i| i.under);
+    let n = state.db.get()?.execute(
+        "UPDATE cull SET under = ?2, under_rule = 2,
+            issues = (issues & ~?3) | (CASE WHEN ?2 IS NOT NULL AND ?2 >= ?4 THEN ?3 ELSE 0 END)
+         WHERE photo_id = ?1 AND under_rule = 1 AND size = ?5 AND mtime = ?6 AND orientation = ?7",
+        params![id, under, super::ISSUE_DARK, thresholds().dark, loc.rec.size, loc.rec.mtime, loc.rec.orientation],
+    )?;
+    Ok(n > 0)
+}
+
 fn save_error(state: &AppState, rec: &PhotoRec, faces_at: i64, err: &str) -> Result<()> {
     crate::tel_count!("cull.errors");
     tracing::debug!("cull: photo {} could not be measured: {err}", rec.id);
@@ -466,7 +551,7 @@ fn save_error(state: &AppState, rec: &PhotoRec, faces_at: i64, err: &str) -> Res
         "INSERT INTO cull(photo_id, size, mtime, orientation, faces_at, at, error, issues) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)
          ON CONFLICT(photo_id) DO UPDATE SET size = excluded.size, mtime = excluded.mtime, orientation = excluded.orientation,
             faces_at = excluded.faces_at, at = excluded.at, error = excluded.error, focus = NULL, focus_on = NULL, over = NULL,
-            under = NULL, eyes = NULL, closed = NULL, issues = 0",
+            under = NULL, under_rule = 2, eyes = NULL, closed = NULL, issues = 0",
         params![rec.id, rec.size, rec.mtime, rec.orientation, faces_at, crate::db::now_ms(), err.chars().take(300).collect::<String>()],
     )?;
     c.execute("DELETE FROM cull_faces WHERE photo_id = ?1", [rec.id])?;
@@ -476,6 +561,50 @@ fn save_error(state: &AppState, rec: &PhotoRec, faces_at: i64, err: &str) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+
+    /// A RAW measured by v0.5.0 or older gets its deep shadows counted again with every channel
+    /// underexposed, as a new measurement counts them, and loses a *Too dark* mark the
+    /// old count gave it; its other measurements and issues stay.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn old_deep_shadow_counts_are_redone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("photos").join("Shoot");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.dng"), dir.join("A.DNG")).unwrap();
+        let state = crate::build_state(crate::config::Config::for_tests(tmp.path())).await.unwrap();
+        assert!(crate::scan::sync_tree(&state).unwrap());
+        let folder: i64 = state.db.get().unwrap().query_row("SELECT id FROM folders WHERE path = 'Shoot'", [], |r| r.get(0)).unwrap();
+        crate::scan::scan_folder(&state, folder, true).unwrap();
+        let id: i64 = {
+            let c = state.db.get().unwrap();
+            c.execute(
+                "INSERT INTO cull(photo_id, size, mtime, orientation, at, focus, over, under, under_rule, issues)
+                 SELECT id, size, mtime, orientation, 1, 0.1, 0.2, 0.9, 1, ?1 FROM photos",
+                [crate::cull::ISSUE_BLUR | crate::cull::ISSUE_DARK],
+            )
+            .unwrap();
+            c.query_row("SELECT id FROM photos", [], |r| r.get(0)).unwrap()
+        };
+        let mode = Mode { eyes: false, wait_for_people: false };
+        let todo = |s: &AppState| counts(&s.db.get().unwrap(), mode).unwrap();
+        assert_eq!(todo(&state), (0, 1));
+        let lut = tone::build_lut(ToneMode::Normal, crate::images::RENDER_BOOST_EV);
+        let st = state.clone();
+        let (first, again) = tokio::task::spawn_blocking(move || (refresh(&st, &lut, id, false).unwrap(), refresh(&st, &lut, id, false).unwrap())).await.unwrap();
+        assert!(first && !again);
+        let (under, rule, issues, focus, over): (f64, i64, i64, f64, f64) = state
+            .db
+            .get()
+            .unwrap()
+            .query_row("SELECT under, under_rule, issues, focus, over FROM cull", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .unwrap();
+        let dev = crate::images::raw::develop_path(&dir.join("A.DNG"), crate::images::raw::WbMode::Asshot, crate::images::raw::UE_EV).unwrap();
+        assert_eq!((under, rule, focus, over), (dev.under_all as f64, 2, 0.1, 0.2));
+        assert!(dev.under_all < 0.5);
+        assert_eq!(issues, crate::cull::ISSUE_BLUR);
+        assert_eq!(todo(&state), (1, 1));
+    }
 
     #[test]
     fn a_pass_goes_newest_folders_first() {

@@ -34,8 +34,9 @@ pub const CLOSED: f64 = 0.45;
 /// sky or window, not the speculars and small lights most good photos have (the overlay
 /// and the info panel show any clipping).
 pub const CLIPPED_AT: f64 = 0.05;
-/// Too dark when this share of the pixels is underexposed (the RAW's own threshold, about
-/// 7.7 stops below white).
+/// Too dark when this share of the pixels is underexposed in every channel (the RAW's own
+/// threshold, about 7.7 stops below white; a finished image's pixels at 8 or less): deep
+/// shadow, not a saturated colour or warm light that leaves one channel weak.
 pub const DARK_AT: f64 = 0.5;
 
 /// What may be wrong with a photo, as bits.
@@ -77,9 +78,12 @@ pub fn migrate(c: &Connection) -> Result<()> {
             -- 1 faces, 2 animals, 3 the sharpest part of the photo.
             focus REAL,
             focus_on INTEGER,
-            -- Shares of the pixels with a clipped channel, and underexposed.
+            -- Shares of the pixels with a clipped channel, and with every channel
+            -- underexposed; `under_rule` 1: a RAW measured by v0.5.0 or older, when a pixel
+            -- counted with any channel underexposed (counted again by worker::refresh).
             over REAL,
             under REAL,
+            under_rule INTEGER NOT NULL DEFAULT 2,
             -- Faces whose eyes were looked at (NULL: no eye checks), and how many closed.
             eyes INTEGER,
             closed INTEGER,
@@ -104,6 +108,16 @@ pub fn migrate(c: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS detections_faces ON detections(kind, photo_id, h, state, score, quality, source);
         "#,
     )?;
+    if !crate::db::has_column(c, "cull", "under_rule")? {
+        // RAWs were measured with any channel underexposed counting; every other kind
+        // already took every channel at 8 or less.
+        c.execute_batch(&format!(
+            "ALTER TABLE cull ADD COLUMN under_rule INTEGER NOT NULL DEFAULT 2;
+             UPDATE cull SET under_rule = 1 WHERE under IS NOT NULL AND photo_id IN (SELECT id FROM photos WHERE kind = {});",
+            crate::model::Kind::Raw as i32
+        ))?;
+    }
+    c.execute_batch("CREATE INDEX IF NOT EXISTS cull_under_rule ON cull(photo_id) WHERE under_rule = 1;")?;
     if crate::db::get_meta(c, "cull_version").and_then(|v| v.parse::<i64>().ok()) != Some(VERSION) {
         c.execute_batch("DELETE FROM cull_faces; DELETE FROM cull;")?;
         crate::db::set_meta(c, "cull_version", &VERSION.to_string())?;
@@ -377,6 +391,39 @@ mod tests {
         // Measurements are kept: nothing is measured again.
         let n: i64 = c.query_row("SELECT COUNT(*) FROM cull", [], |r| r.get(0)).unwrap();
         assert_eq!(n, rows.len() as i64);
+    }
+
+    /// An index made by v0.5.0 or older: its RAWs' deep shadows were counted with any channel
+    /// underexposed, so they are marked to be counted again; other kinds, and photos with
+    /// nothing measured, are not. Nothing is deleted, nothing else changes.
+    #[test]
+    fn raws_measured_before_are_marked_for_a_new_count() {
+        let t = tempfile::tempdir().unwrap();
+        let pool = crate::db::open(&t.path().join("i.db")).unwrap();
+        let c = pool.get().unwrap();
+        c.execute_batch(
+            "DROP INDEX cull_under_rule; ALTER TABLE cull DROP COLUMN under_rule;
+             INSERT INTO folders(id, path, name) VALUES(1, '', 'Library');
+             INSERT INTO photos(id, folder_id, name, stem, ext, kind, size, mtime) VALUES
+                (1, 1, 'A.CR3', 'A', 'cr3', 1, 1, 1), (2, 1, 'B.CR3', 'B', 'cr3', 1, 1, 1), (3, 1, 'C.JPG', 'C', 'jpg', 0, 1, 1);
+             INSERT INTO cull(photo_id, size, mtime, orientation, at, under, issues) VALUES(1, 1, 1, 1, 1, 0.6, 8), (3, 1, 1, 1, 1, 0.7, 8);
+             INSERT INTO cull(photo_id, size, mtime, orientation, at, error, issues) VALUES(2, 1, 1, 1, 1, 'unreadable', 0);",
+        )
+        .unwrap();
+        super::migrate(&c).unwrap();
+        let rows: Vec<(i64, i64, Option<f64>, i64)> = c
+            .prepare("SELECT photo_id, under_rule, under, issues FROM cull ORDER BY photo_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(rows, vec![(1, 1, Some(0.6), 8), (2, 2, None, 0), (3, 2, Some(0.7), 8)]);
+        // Once only.
+        c.execute("UPDATE cull SET under_rule = 2", []).unwrap();
+        super::migrate(&c).unwrap();
+        let n: i64 = c.query_row("SELECT count(*) FROM cull WHERE under_rule = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
