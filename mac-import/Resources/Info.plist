@@ -24,6 +24,23 @@
 	<string>13.0</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<!-- A background item until it opens its window: a link from Hyperfocal (Open in)
+	     starts it with no window and no Dock icon. -->
+	<key>LSUIElement</key>
+	<true/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.au12.hyperfocal-import</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>hyperfocal</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>LSApplicationCategoryType</key>
@@ -31,17 +48,17 @@
 	<key>NSHumanReadableCopyright</key>
 	<string>Part of Hyperfocal. MIT License.</string>
 	<key>NSRemovableVolumesUsageDescription</key>
-	<string>Hyperfocal Import reads the photos on your camera cards, and deletes imported ones from a card only when you say so.</string>
+	<string>Hyperfocal Import reads the photos on your camera cards, and deletes imported ones from a card only when you say so. It also opens photos you choose in Hyperfocal from a library on such a disk.</string>
 	<key>NSNetworkVolumesUsageDescription</key>
-	<string>Hyperfocal Import files your photos in your library on the server's share.</string>
+	<string>Hyperfocal Import files your photos in your library on the server's share, and opens the ones you choose in Hyperfocal from there.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Hyperfocal Import connects to your server on this network: the library's share, Immich and Hyperfocal.</string>
 	<key>NSDesktopFolderUsageDescription</key>
-	<string>Hyperfocal Import reads photos from the folder you chose, or files them in the library folder you chose.</string>
+	<string>Hyperfocal Import reads photos from the folder you chose, and files or opens them in the library folder you chose.</string>
 	<key>NSDocumentsFolderUsageDescription</key>
-	<string>Hyperfocal Import reads photos from the folder you chose, or files them in the library folder you chose.</string>
+	<string>Hyperfocal Import reads photos from the folder you chose, and files or opens them in the library folder you chose.</string>
 	<key>NSDownloadsFolderUsageDescription</key>
-	<string>Hyperfocal Import reads photos from the folder you chose, or files them in the library folder you chose.</string>
+	<string>Hyperfocal Import reads photos from the folder you chose, and files or opens them in the library folder you chose.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

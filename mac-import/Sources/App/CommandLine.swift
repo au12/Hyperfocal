@@ -1,10 +1,12 @@
 // The command line on a Mac: the core's commands (--plan, --import, --deliver), plus
-// two that look at the Mac itself.
+// those that look at the Mac itself.
 //
 //   --volumes                         the cards and removable volumes the app sees
 //   --library-check [--state FOLDER] [--no-ui]
 //                                     connect the library as set up (mounting its share) and try writing to it
 //   --open-on-insert on|off|status    the background item that opens the app when a card goes in
+//   --check LINK [--state FOLDER]     what a hyperfocal:// link (Open in) would do; opens nothing
+//   --apps [PHOTO]                    the apps Open in finds, and the names each answers to
 
 import Foundation
 
@@ -13,6 +15,36 @@ func runCommandLine(_ arguments: [String]) -> Int32 {
         if let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]) {
             print(String(decoding: data, as: UTF8.self))
         }
+    }
+
+    if arguments.first == "--help" || arguments.first == "-h" {
+        print(toolHelp)
+        print(
+            """
+
+                On a Mac, also:
+                  --volumes            The cards and removable volumes the app sees.
+                  --library-check      Connect the library as set up (mounting its share) and try writing to it. --no-ui: never ask for a password.
+                  --open-on-insert on|off|status
+                                       The background item that opens the app when a card goes in.
+                  --check LINK         What a hyperfocal:// link from Hyperfocal's Open in would do. Opens nothing.
+                  --apps [PHOTO]       The apps Open in finds, and the names each answers to.
+            """)
+        return 0
+    }
+
+    if arguments.first == "--check" {
+        guard arguments.count > 1 else {
+            print("--check needs a hyperfocal:// link.")
+            return 2
+        }
+        var state = AppPaths.state
+        if let i = arguments.firstIndex(of: "--state"), i + 1 < arguments.count { state = arguments[i + 1] }
+        return OpenIn.check(arguments[1], settings: Settings.load(from: settingsPath(state)))
+    }
+
+    if arguments.first == "--apps" {
+        return OpenIn.listApps(arguments.count > 1 ? arguments[1] : nil)
     }
 
     if arguments.first == "--volumes" {

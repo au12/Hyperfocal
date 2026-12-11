@@ -1,10 +1,9 @@
 #!/bin/bash
-# One-line install of Hyperfocal Opener (the Mac app behind Hyperfocal's "Open in"):
+# Hyperfocal Opener is part of Hyperfocal Import now (mac-import/), which opens photos
+# from Hyperfocal in your editor and also imports cards. This line still works, so the
+# install line shown by Hyperfocal 0.5 and older keeps working: it installs Hyperfocal
+# Import, which takes over from the Opener and removes it.
 #   curl -fsSL https://raw.githubusercontent.com/au12/Hyperfocal/main/mac/get.sh | bash
 set -euo pipefail
-TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
-echo "→ Downloading the latest Hyperfocal Opener…"
-curl -fsSL -o "$TMP/HyperfocalOpener.zip" "https://github.com/au12/Hyperfocal/releases/download/opener-latest/HyperfocalOpener.zip"
-ditto -x -k "$TMP/HyperfocalOpener.zip" "$TMP"
-bash "$TMP/HyperfocalOpener/install.sh"
+echo "Hyperfocal Opener is part of Hyperfocal Import now. Installing that…"
+curl -fsSL https://raw.githubusercontent.com/au12/Hyperfocal/main/mac-import/get.sh | bash

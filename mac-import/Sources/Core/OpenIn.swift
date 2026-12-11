@@ -1,13 +1,15 @@
-// Hyperfocal Opener: the parts that need no AppKit (link parsing, path checks, picking
-// an app by name), kept apart so mac/test.sh can test them on their own.
+// Open in: the parts that need no AppKit (reading a hyperfocal:// link, path checks,
+// picking an app by name), kept in the core so test.sh can test them anywhere.
 //
-// A link from Hyperfocal (web/src/lib/openin.svelte.ts):
+// A web page can't start an app, so Hyperfocal (Settings → Open in) hands this app a
+// link (web/src/lib/openin.svelte.ts):
 //
 //   hyperfocal://open?v=1&root=/Volumes/Photo/Library&app=DxO%20PhotoLab&p=2019/Trip/IMG_1.CR3&p=…
 //   hyperfocal://reveal?v=1&root=/Volumes/Photo/Library&p=2019/Trip/IMG_1.CR3
 //   hyperfocal://reveal?v=1&root=/Volumes/Photo/Library          (the folder itself)
 //
-// `root` is where this Mac mounts the library, `p` a photo's path inside it.
+// `root` is where this Mac mounts the library, `p` a photo's path inside it. Until
+// December 2026 a separate app, Hyperfocal Opener, took these links.
 
 import Foundation
 
@@ -64,15 +66,16 @@ enum OpenerError: Error, Equatable, CustomStringConvertible {
     var description: String {
         switch self {
         case .notOurLink: return "This isn’t a Hyperfocal link."
-        case .unknownAction(let a): return "Hyperfocal asked for “\(a)”, which this version of Hyperfocal Opener doesn’t know. Update the opener (see Settings → Open in, in Hyperfocal)."
-        case .newerLink(let v): return "This link is from a newer Hyperfocal (version \(v)). Update Hyperfocal Opener (see Settings → Open in, in Hyperfocal)."
+        case .unknownAction(let a): return "Hyperfocal asked for “\(a)”, which this version of Hyperfocal Import doesn’t know. Update it (see Settings → Open in, in Hyperfocal)."
+        case .newerLink(let v): return "This link is from a newer Hyperfocal (version \(v)). Update Hyperfocal Import (see Settings → Open in, in Hyperfocal)."
         case .missingRoot: return "The link has no library folder. Set this computer’s library folder in Hyperfocal (Settings → Open in)."
         case .relativeRoot(let r): return "“\(r)” isn’t a full path. In Hyperfocal, set the library folder to a path starting with / (Settings → Open in), for example /Volumes/Photo/Library."
         case .missingApp: return "The link names no app to open the photos in. Add an editor in Hyperfocal (Settings → Open in)."
         case .badPath(let p): return "Refused a path that leaves the library folder: \(p)"
-        case .tooMany(let n): return "The link asks for \(n) photos; the opener takes at most \(maxPaths) at a time."
+        case .tooMany(let n): return "The link asks for \(n) photos; at most \(maxPaths) are opened at a time."
         case .rootMissing(let r): return "“\(r)” isn’t there. Is the library share mounted, and is the folder in Hyperfocal’s Settings → Open in right?"
-        case .notMounted(let v, let r): return "The share “\(v)” isn’t mounted, so “\(r)” isn’t there. Connect to it in Finder (Go ▸ Connect to Server…) and try again."
+        case .notMounted(let v, let r):
+            return "The share “\(v)” isn’t mounted, so “\(r)” isn’t there. Connect to it in Finder (Go ▸ Connect to Server…) and try again. Once the library is set up in Hyperfocal Import’s settings, its share is connected for you."
         case .notAFolder(let r): return "“\(r)” is a file, not a folder. Set the library folder in Hyperfocal (Settings → Open in)."
         case .tooBroad(let r): return "“\(r)” is too broad a folder to allow. Set the library folder itself in Hyperfocal (Settings → Open in), for example /Volumes/Photo/Library."
         case .appNotFound(let a, let near):
@@ -174,7 +177,7 @@ func unmountedVolume(_ root: String, exists: (String) -> Bool) -> String? {
     return exists(vol) ? nil : String(parts[1])
 }
 
-/// File types the opener hands to an editor: RAW formats, the usual image formats and
+/// File types handed to an editor: RAW formats, the usual image formats and
 /// layered files. Anything else is refused (a link can't open a script or an app).
 let imageExtensions: Set<String> = [
     // RAW

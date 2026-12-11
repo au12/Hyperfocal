@@ -1,12 +1,19 @@
 #!/bin/bash
 # Opens the built app itself and takes pictures of its windows: the preview of a card,
-# each settings tab, and a finished import that went through the window (not the
-# command line) into a scratch library and stand-in servers. The workflow keeps the
-# pictures; run after test.sh and build.sh.
+# each settings pane, and a finished import that went through the window (not the
+# command line) into a scratch library and stand-in servers. Then links from Hyperfocal
+# (Open in): the app started unseen for one, a photo shown in Finder and opened in an
+# app, and the question asked the first time. The workflow keeps the pictures; run after
+# test.sh and build.sh.
 #   Tests/window.sh FOLDER-FOR-PICTURES
 set -uo pipefail
 cd "$(dirname "$0")/.."
 OUT="${1:?usage: window.sh FOLDER}"
+# It writes the app's own settings, import history and allowed folders: not for a Mac in use.
+if [[ -z "${CI:-}" && "${HFIMPORT_SCRATCH_MAC:-}" != "1" ]]; then
+  echo "window.sh overwrites Hyperfocal Import's settings and history on this Mac. It is meant for the build machine; set HFIMPORT_SCRATCH_MAC=1 to run it anyway." >&2
+  exit 1
+fi
 mkdir -p "$OUT"
 APP="$PWD/build/Hyperfocal Import.app"
 STATE="$HOME/Library/Application Support/Hyperfocal Import"
@@ -17,7 +24,10 @@ FAILED=0
 CARD=""
 LIBVOL=""
 finish() {
-  pkill -x HyperfocalImport 2>/dev/null || true
+  pkill -9 -x HyperfocalImport 2>/dev/null || true
+  pkill -x Preview 2>/dev/null || true
+  defaults delete com.au12.hyperfocal-import allowedRoots >/dev/null 2>&1 || true
+  defaults delete com.au12.hyperfocal-import allowedApps >/dev/null 2>&1 || true
   [[ -n "$SERVER_PID" ]] && kill "$SERVER_PID" 2>/dev/null || true
   [[ -n "$CARD" ]] && hdiutil detach "$CARD" -force >/dev/null 2>&1 || true
   [[ -n "$LIBVOL" ]] && hdiutil detach "$LIBVOL" -force >/dev/null 2>&1 || true
@@ -25,7 +35,7 @@ finish() {
 }
 trap finish EXIT
 
-pkill -x HyperfocalImport 2>/dev/null || true   # a copy left open would keep its own settings
+pkill -9 -x HyperfocalImport 2>/dev/null || true   # a copy left open would keep its own settings
 build/core-tests --make-card "$T/card"
 mkdir -p "$T/Photo/Library" "$STATE"
 python3 Tests/mock_servers.py --port 0 --store "$T/immich" > "$T/port" &
@@ -48,9 +58,11 @@ shot() { # name, seconds to wait first
     FAILED=1
   fi
 }
-quit() {
+quit() { # asks the app to quit; one that is importing (or asking) turns that down and is stopped
   pkill -x HyperfocalImport 2>/dev/null || true
-  for _ in $(seq 50); do pgrep -x HyperfocalImport >/dev/null || break; sleep 0.1; done
+  for _ in $(seq 30); do pgrep -x HyperfocalImport >/dev/null || return 0; sleep 0.1; done
+  pkill -9 -x HyperfocalImport 2>/dev/null || true
+  for _ in $(seq 30); do pgrep -x HyperfocalImport >/dev/null || return 0; sleep 0.1; done
 }
 
 echo "→ the preview of a card"
@@ -60,9 +72,9 @@ shot 1-preview 8
 quit
 
 echo "→ the settings"
-for tab in 0 1 2 3; do
-  launch --settings "$tab"
-  shot "2-settings-$tab" 5
+for pane in 0 1 2 3 4; do
+  launch --settings "$pane"
+  shot "2-settings-$pane" 5
   quit
 done
 
@@ -151,6 +163,47 @@ if [[ -d "$CARD/DCIM" ]]; then
 else
   CARD=""
 fi
+
+LOG="$HOME/Library/Logs/Hyperfocal Import/import.log"
+logged() { grep -c -- "$1" "$LOG" 2>/dev/null || true; }
+enc() { python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"; }
+
+echo "→ a link from Hyperfocal (Open in): the question, the first time"
+quit
+LINKLIB="$T/Link Library"
+mkdir -p "$LINKLIB/2019/Trip"
+cp ../assets/icon-512.png "$LINKLIB/2019/Trip/IMG 1.png"
+REALLIB=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$LINKLIB")
+defaults delete com.au12.hyperfocal-import allowedRoots >/dev/null 2>&1 || true
+defaults delete com.au12.hyperfocal-import allowedApps >/dev/null 2>&1 || true
+STARTS=$(logged "Hyperfocal Import .* started")
+open -a "$APP" --env HFIMPORT_NO_KEYCHAIN=1 "hyperfocal://open?v=1&root=$(enc "$LINKLIB")&app=Preview&p=$(enc '2019/Trip/IMG 1.png')"
+shot 11-link-asking 6
+quit
+
+echo "→ a link, with the folder and the app allowed: no window, the photo shown in Finder"
+defaults write com.au12.hyperfocal-import allowedRoots -array "$REALLIB"
+defaults write com.au12.hyperfocal-import allowedApps -array com.apple.Preview
+SHOWN=$(logged "Open in: showed 1 photo in Finder")
+open -a "$APP" --env HFIMPORT_NO_KEYCHAIN=1 "hyperfocal://reveal?v=1&root=$(enc "$LINKLIB")&p=$(enc '2019/Trip/IMG 1.png')"
+shot 12-link-reveal 6
+[[ $(logged "Open in: showed 1 photo in Finder") -gt "$SHOWN" ]] || { echo "::error::The link didn't show the photo in Finder"; FAILED=1; }
+
+echo "→ a second link to the copy still running: the photo opened in Preview"
+OPENED=$(logged "Open in: opened 1 photo in Preview")
+open "hyperfocal://open?v=1&root=$(enc "$LINKLIB")&app=Preview&p=$(enc '2019/Trip/IMG 1.png')"
+shot 13-link-open 8
+[[ $(logged "Open in: opened 1 photo in Preview") -gt "$OPENED" ]] || { echo "::error::The link didn't open the photo in Preview (or links don't reach this app)"; FAILED=1; }
+pgrep -x Preview >/dev/null || { echo "::error::Preview isn't running after the link"; FAILED=1; }
+[[ $(logged "Hyperfocal Import .* started") == "$STARTS" ]] || { echo "::error::Started for a link, the app opened its window"; FAILED=1; }
+pkill -x Preview 2>/dev/null || true
+
+echo "→ opened by hand while it runs unseen: the window"
+settings false false
+open "$APP"
+shot 14-window-after-link 6
+[[ $(logged "Hyperfocal Import .* started") -gt "$STARTS" ]] || { echo "::error::Opening the app while it ran for a link didn't open its window"; FAILED=1; }
+quit
 
 echo "— the app's log —"
 cat "$HOME/Library/Logs/Hyperfocal Import/import.log" 2>/dev/null | tail -60 || true

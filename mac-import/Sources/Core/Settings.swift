@@ -87,6 +87,24 @@ struct Settings: Codable, Equatable {
         return joinPath("/Volumes/" + share.trimmed, cleanSubfolder(folder))
     }
 
+    /// Where the share itself is expected to be mounted ("/Volumes/Photo"): the library's
+    /// folder without the folder inside the share. Empty when no share is set.
+    var expectedSharePoint: String {
+        guard usesShare else { return "" }
+        let library = expectedLibraryPath
+        let sub = cleanSubfolder(folder)
+        if !sub.isEmpty, library.hasSuffix("/" + sub) { return String(library.dropLast(sub.count + 1)) }
+        return library
+    }
+
+    /// Whether connecting the library's share would bring this folder back: it is where
+    /// the share is mounted, or inside it. (Open in asks before giving up on a folder.)
+    func shareHolds(_ path: String) -> Bool {
+        let point = expectedSharePoint
+        guard point.count > 1 else { return false }
+        return path == point || path.hasPrefix(point + "/")
+    }
+
     /// The engine's options as these settings have them.
     func engineOptions(home: String) -> EngineOptions {
         var o = EngineOptions(holdFolder: resolvedHoldFolder(home: home))

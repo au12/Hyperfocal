@@ -1,10 +1,6 @@
 #!/bin/bash
-# Removes Hyperfocal Opener and what it remembers (the folders and apps you allowed).
+# Hyperfocal Opener is part of Hyperfocal Import now (mac-import/). This removes both:
+# the app that opens photos from Hyperfocal, and what is left of the Opener.
+#   curl -fsSL https://raw.githubusercontent.com/au12/Hyperfocal/main/mac/uninstall.sh | bash
 set -euo pipefail
-DEST="$HOME/Applications/Hyperfocal Opener.app"
-pkill -x HyperfocalOpener 2>/dev/null || true
-LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
-[[ -d "$DEST" ]] && "$LSREGISTER" -u "$DEST" >/dev/null 2>&1 || true
-rm -rf "$DEST"
-defaults delete com.au12.hyperfocal-opener 2>/dev/null || true
-echo "✓ Hyperfocal Opener removed."
+curl -fsSL https://raw.githubusercontent.com/au12/Hyperfocal/main/mac-import/uninstall.sh | bash

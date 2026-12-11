@@ -1,15 +1,16 @@
 name: Mac import
 
 # Hyperfocal Import (mac-import/): the Mac app that files a card's RAW photos in the
-# library and sends its JPEGs to Immich. Tests the import core, builds the app
-# (universal), runs imports end to end from the command line and through the window,
-# and on main publishes HyperfocalImport.zip to the rolling `import-latest`
-# pre-release that mac-import/get.sh installs from. A pre-release, so it never shows as
-# Hyperfocal's latest release.
+# library, sends its JPEGs to Immich, and opens photos from Hyperfocal in an editor
+# (Open in; until December 2026 a separate app, Hyperfocal Opener). Tests the core,
+# builds the app (universal), runs imports end to end from the command line and through
+# the window, checks links from Hyperfocal, and on main publishes HyperfocalImport.zip
+# to the rolling `import-latest` pre-release that mac-import/get.sh installs from. A
+# pre-release, so it never shows as Hyperfocal's latest release.
 
 on:
   push:
-    branches: [main]
+    branches: [main, import-app]
     paths: [mac-import/**, assets/icon-512.png, .github/workflows/mac-import.yml]
   pull_request:
     paths: [mac-import/**, assets/icon-512.png, .github/workflows/mac-import.yml]
@@ -23,7 +24,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  VERSION: 1.0.${{ github.run_number }}
+  VERSION: 1.1.${{ github.run_number }}
   BUILD: ${{ github.run_number }}
 
 jobs:
@@ -33,6 +34,15 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+
+      # First, and quick: every error in the Mac-only sources at once (they can't be
+      # compiled anywhere but on a Mac, so this is where a change to them is first checked).
+      - name: Type check
+        timeout-minutes: 12
+        working-directory: mac-import
+        run: |
+          xcrun swiftc --version
+          xcrun swiftc -typecheck -swift-version 5 -target arm64-apple-macos13.0 Sources/Core/*.swift Sources/App/*.swift
 
       - name: Real camera files (CC0, raw.pixls.us), kept between runs
         uses: actions/cache@v4
@@ -47,9 +57,7 @@ jobs:
 
       - name: Unit tests
         timeout-minutes: 12
-        run: |
-          xcrun swiftc --version
-          HFIMPORT_SAMPLES="$RUNNER_TEMP/samples" mac-import/test.sh
+        run: HFIMPORT_SAMPLES="$RUNNER_TEMP/samples" mac-import/test.sh
 
       - name: Build
         timeout-minutes: 12
@@ -58,11 +66,16 @@ jobs:
           app="mac-import/build/Hyperfocal Import.app"
           lipo "$app/Contents/MacOS/HyperfocalImport" -verify_arch arm64 x86_64
           codesign --verify --strict "$app"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$app/Contents/Info.plist" | grep -qx hyperfocal
           test "$("$app/Contents/MacOS/HyperfocalImport" --version)" = "$VERSION"
 
       - name: Imports end to end, from the command line
         timeout-minutes: 12
         run: HFIMPORT_SAMPLES="$RUNNER_TEMP/samples" mac-import/check.sh
+
+      - name: Links from Hyperfocal (Open in), against a scratch library
+        timeout-minutes: 12
+        run: mac-import/check-open.sh
 
       - name: A card as macOS mounts it, and a HEIF picture
         timeout-minutes: 12
@@ -78,7 +91,7 @@ jobs:
         continue-on-error: true
         run: AGENT=1 mac-import/check-mac.sh
 
-      - name: The window
+      - name: The window, and links to the app itself
         timeout-minutes: 12
         run: mac-import/Tests/window.sh "$RUNNER_TEMP/window"
 
@@ -110,7 +123,7 @@ jobs:
           gh release create import-latest dist/HyperfocalImport.zip \
             --prerelease --latest=false --target "$GITHUB_SHA" \
             --title "Hyperfocal Import for Mac (latest build)" \
-            --notes "Hyperfocal Import $VERSION, built from ${GITHUB_SHA::7}: the Mac app that files a card's RAW photos in the library and sends its JPEGs to Immich.
+            --notes "Hyperfocal Import $VERSION, built from ${GITHUB_SHA::7}: the Mac app that files a card's RAW photos in the library, sends its JPEGs to Immich, and opens photos from Hyperfocal in your editor (Open in).
 
           Install or update, in Terminal:
 
@@ -119,3 +132,5 @@ jobs:
           \`\`\`
 
           See [mac-import/README.md](https://github.com/${GITHUB_REPOSITORY}/tree/main/mac-import#readme)."
+          # Hyperfocal Opener is part of this app now: its own rolling pre-release is retired.
+          gh release delete opener-latest --yes --cleanup-tag 2> /dev/null || true
