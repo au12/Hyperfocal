@@ -165,8 +165,11 @@ final class ImmichClient {
     }
 
     /// Asks Immich which of these files (by SHA-1) it already has. Needs only the upload permission.
+    /// Nothing to ask is never sent: Immich's query can't take an empty list (`checksum in ()`) and
+    /// answers 500 "Failed to check bulk upload".
     func check(_ files: [(id: String, sha1: String)]) throws -> [String: ImmichCheck] {
         var out: [String: ImmichCheck] = [:]
+        guard !files.isEmpty else { return out }
         var start = 0
         repeat {
             let batch = Array(files[start..<min(start + 500, files.count)])
@@ -188,10 +191,28 @@ final class ImmichClient {
         return out
     }
 
-    /// Checks the address and the key in one go: a duplicate check with nothing in it.
-    func verifyAccess() throws {
+    /// Immich's version ("3.2.1"), when it says. Anyone may ask.
+    func version() -> String? {
+        guard let r = try? send(request("GET", "server/version")), r.status == 200, let j = r.json,
+            let major = j["major"] as? Int, let minor = j["minor"] as? Int, let patch = j["patch"] as? Int
+        else { return nil }
+        return "\(major).\(minor).\(patch)"
+    }
+
+    /// Checks the address and the key in one go, and returns Immich's version when it says.
+    /// The key is tried with the question an import asks before each upload, which needs
+    /// the same permission as the upload itself: does Immich have a file with this
+    /// checksum? The checksum is one no file has. (The question has to hold something:
+    /// see `check`.)
+    @discardableResult
+    func verifyAccess() throws -> String? {
         try ping()
-        _ = try check([])
+        let probe = "hyperfocal-import-test"
+        let answer = try check([(id: probe, sha1: randomHex(40))])
+        guard answer[probe] != nil else {
+            throw ImportError(kind: .immich, message: "Immich answered the check for duplicates, but not about the file it was asked about.", code: 200)
+        }
+        return version()
     }
 
     private static let stamp: ISO8601DateFormatter = {

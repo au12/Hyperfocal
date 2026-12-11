@@ -228,6 +228,37 @@ check "assert rc == 1 and 'asset.upload' in by('DCIM/100CANON/IMG_0001.JPG', 'de
 stop_server
 echo "::endgroup::"
 
+echo "::group::the Test for Immich (the settings' button), as --immich-check"
+new_world
+for version in 3 4 4-strict; do
+  start_server --immich-version "$version"
+  tool --immich-check --immich "$URL" --immich-key secret
+  check "
+assert rc == 0 and o['ok'] is True and o['version'] == '${version:0:1}.2.1' and o['address'] == '$URL', o
+assert immich['calls']['ping'] == 1 and immich['calls']['check'] == 1, immich['calls']
+assert immich['calls']['empty_check'] == 0, 'a real Immich answers 500 to a duplicate check with nothing in it'
+assert immich['assets'] == [] and immich['calls']['upload'] == 0, 'the test uploads nothing'
+"
+  stop_server
+done
+start_server
+tool --immich-check --immich "$URL" --immich-key wrong
+check "assert rc == 1 and o['ok'] is False and 'refused the API key' in o['error'], o"
+tool --immich-check --immich "$URL"
+check "assert rc == 1 and 'No API key' in o['error'], o"
+tool --immich-check
+check "assert rc == 1 and 'No Immich address' in o['error'], o"
+tool --immich-check --immich "http://" --immich-key secret
+check "assert rc == 1 and \"isn't an address\" in o['error'], o"
+stop_server
+start_server --read-only-key
+tool --immich-check --immich "$URL" --immich-key secret
+check "assert rc == 1 and 'asset.upload' in o['error'], o"
+stop_server
+tool --immich-check --immich "http://127.0.0.1:9" --immich-key secret
+check "assert rc == 1 and 'reach Immich' in o['error'], o"
+echo "::endgroup::"
+
 echo "::group::Hyperfocal that can't be told doesn't fail the import"
 new_world
 start_server --password hunter2

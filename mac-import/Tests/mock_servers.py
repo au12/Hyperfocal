@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Stand-ins for Immich and Hyperfocal, for check.sh.
 
-Immich: /api/server/ping, /api/assets/bulk-upload-check and /api/assets (multipart upload),
-with the key "secret". Hyperfocal: /api/status, /api/login and /api/rescan.
+Immich: /api/server/ping, /api/server/version, /api/assets/bulk-upload-check and /api/assets
+(multipart upload), with the key "secret". Hyperfocal: /api/status, /api/login and /api/rescan.
 /__state reports what was received; uploaded files are saved under --store.
 
     mock_servers.py --port 0 --store DIR [--immich-version 3|4|4-strict] [--password PW]
@@ -31,7 +31,7 @@ args = parser.parse_args()
 os.makedirs(args.store, exist_ok=True)
 lock = threading.Lock()
 assets = {}  # sha1 hex -> {id, name, size, fields}
-calls = {"ping": 0, "check": 0, "upload": 0, "rescan": 0, "login": 0, "status": 0}
+calls = {"ping": 0, "check": 0, "empty_check": 0, "upload": 0, "rescan": 0, "login": 0, "status": 0}
 rescans = []
 SESSION = "hf_session=tok123"
 
@@ -93,6 +93,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/server/ping":
             calls["ping"] += 1
             return self.send_json(200, {"res": "pong"})
+        if self.path == "/api/server/version":
+            return self.send_json(200, {"major": int(args.immich_version[0]), "minor": 2, "patch": 1})
         if self.path == "/api/status":
             calls["status"] += 1
             if args.password and SESSION not in (self.headers.get("Cookie") or ""):
@@ -133,9 +135,15 @@ class Handler(BaseHTTPRequestHandler):
 
         if self.path == "/api/assets/bulk-upload-check":
             calls["check"] += 1
+            asked = json.loads(body)["assets"]
+            if not asked:
+                # As the real server does: its query is `checksum in ()` for an empty list,
+                # which the database refuses (seen on a real Immich, Dec 2026).
+                calls["empty_check"] += 1
+                return self.send_json(500, {"message": "Failed to check bulk upload", "error": "Internal Server Error", "statusCode": 500})
             results = []
             with lock:
-                for a in json.loads(body)["assets"]:
+                for a in asked:
                     found = assets.get(hex_checksum(a["checksum"]))
                     if found:
                         results.append({"id": a["id"], "action": "reject", "reason": "duplicate", "assetId": found["id"], "isTrashed": False})

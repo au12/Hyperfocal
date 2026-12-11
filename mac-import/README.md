@@ -225,6 +225,7 @@ APP=~/Applications/Hyperfocal\ Import.app/Contents/MacOS/HyperfocalImport
 "$APP" --import /Volumes/EOS_DIGITAL      # import with the app's settings
 "$APP" --deliver                          # send what is held on this Mac
 "$APP" --library-check                    # mount the library as set up and try writing to it
+"$APP" --immich-check                     # try Immich's address and API key, as the Test button does
 "$APP" --open-on-insert on                # the background item (on, off or status)
 "$APP" --check 'hyperfocal://open?v=1&root=…&app=DxO%20PhotoLab&p=…'   # what a link would do; opens nothing
 "$APP" --apps /Volumes/Photo/Library/2025/IMG_1.CR3   # every app Open in finds, and the names each answers to

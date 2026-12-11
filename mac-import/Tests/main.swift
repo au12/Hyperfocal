@@ -375,6 +375,14 @@ do {
 
 section("upload body")
 do {
+    // Nothing to ask is never sent: a real Immich answers 500 to a duplicate check with an
+    // empty list. No server is needed to see that nothing is asked.
+    if let nowhere = ImmichClient(url: "http://127.0.0.1:9", key: "k") {
+        let asked = try? nowhere.check([])
+        expect(asked != nil && asked?.isEmpty == true, "a duplicate check with nothing in it asks nothing")
+    } else {
+        expect(false, "a client for a plain address")
+    }
     let body = ImmichClient.multipart(
         boundary: "B", fields: [("deviceId", "Hyperfocal Import"), ("fileCreatedAt", "2026-12-10T22:00:00.000Z")], fileField: "assetData",
         fileName: "IMG \"1\".JPG", file: Data([1, 2, 3]))

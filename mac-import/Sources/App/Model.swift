@@ -324,8 +324,9 @@ final class AppModel: ObservableObject {
         runTest("immich") {
             guard let client = ImmichClient(url: url, key: key) else { throw ImportError(kind: .immich, message: "That isn't an address.") }
             guard !key.trimmed.isEmpty else { throw ImportError(kind: .immich, message: "Enter an API key.") }
-            try client.verifyAccess()
-            return "Immich answers and accepts the key for uploads."
+            let version = try client.verifyAccess()
+            Log.shared.write("Immich \(version ?? "(version not given)") at \(client.base) answers and accepts the key for uploads.")
+            return "Immich\(version.map { " " + $0 } ?? "") answers and accepts the key for uploads."
         }
     }
 

@@ -27,6 +27,7 @@ let toolHelp = """
       --plan SOURCE        Show where every file on SOURCE (a card or a folder) would go. Changes nothing.
       --import SOURCE      Import SOURCE.
       --deliver            Send the photos held on this Mac to the server.
+      --immich-check       Try Immich's address and API key, as the app's Test does.
       --version
 
     Options (the settings made in the app apply unless given here):
@@ -86,7 +87,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
             }
             command = a
             source = args.removeFirst()
-        case "--deliver":
+        case "--deliver", "--immich-check":
             command = a
         default:
             if valued.contains(a) {
@@ -228,6 +229,27 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
         }
         out(report(scan.items, summary, extra: extra))
         return summary.stopped || summary.count(.failed) > 0 ? 1 : 0
+
+    case "--immich-check":
+        // What the app's Test button for Immich does.
+        guard !settings.immichURL.trimmed.isEmpty else {
+            out(jsonString(["ok": false, "error": "No Immich address is set. Use --immich URL, or set it up in the app."]))
+            return 1
+        }
+        guard let client = makeImmich() else {
+            let why = normalizeServerURL(settings.immichURL) == nil ? "That isn't an address." : "No API key is set. Use --immich-key KEY or HFIMPORT_IMMICH_KEY, or enter it in the app."
+            out(jsonString(["ok": false, "error": why]))
+            return 1
+        }
+        do {
+            var object: [String: Any] = ["ok": true, "address": client.base]
+            if let version = try client.verifyAccess() { object["version"] = version }
+            out(jsonString(object))
+            return 0
+        } catch {
+            out(jsonString(["ok": false, "error": "\(error)"]))
+            return 1
+        }
 
     default:  // --deliver
         let items = deliveryItems(ledger: ledger, zone: zone) { logLines.append($0) }
