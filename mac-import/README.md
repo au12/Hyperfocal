@@ -13,6 +13,8 @@ where they belong.
 
 macOS 13 or later, Apple Silicon or Intel.
 
+![The preview: where every file on the card would go](../docs/screenshots/import-preview.png)
+
 ## Install
 
 In Terminal:
@@ -69,6 +71,8 @@ When it is done:
   and anything that wasn't imported always stay.
 - The card is ejected, if everything went well and that is turned on.
 - Hyperfocal is asked to look for the new photos.
+
+![After an import: the summary, and the question about the card](../docs/screenshots/import-question.png)
 
 **Choose Folder…** imports from any folder instead of a card.
 
@@ -165,7 +169,7 @@ never touched; if some are still held on this Mac, they and the record of them s
 | `build.sh` | builds `build/Hyperfocal Import.app`, universal, ad-hoc signed |
 | `check.sh` | imports end to end from the command line into a scratch library and stand-in Immich and Hyperfocal (`Tests/mock_servers.py`) |
 | `check-mac.sh` | a card as macOS mounts it (a disk image), a HEIF picture, and with `SHARE=1` a share that is dropped and mounted again |
-| `Tests/window.sh` | opens the app, imports through its window and takes pictures of it |
+| `Tests/window.sh` | opens the app, imports through its window and takes pictures of it (the two above are from it, with the tests' card) |
 
 `.github/workflows/mac-import.yml` runs all of them on every change to `mac-import/` and
 publishes `HyperfocalImport.zip` to the rolling `import-latest` pre-release that `get.sh`

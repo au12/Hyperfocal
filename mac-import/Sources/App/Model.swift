@@ -826,7 +826,10 @@ final class AppModel: ObservableObject {
                 self.ejectIfWanted(summary, source: source)
                 return
             }
+            // Ahead of any delivery of held photos that is under way.
+            self.yieldDelivery.set(true)
             self.work.async {
+                self.yieldDelivery.set(false)
                 let result = deleteFromCard(summary.deletable)
                 Log.shared.write("Deleted \(result.deleted) imported photos from \(source)." + (result.failed.isEmpty ? "" : " Not deleted: " + result.failed.map { "\($0.name) (\($0.why))" }.joined(separator: ", ")))
                 DispatchQueue.main.async {

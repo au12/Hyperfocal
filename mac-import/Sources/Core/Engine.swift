@@ -710,6 +710,7 @@ final class ImportEngine {
                         r.asset = c.asset
                         try ledger.put(r)
                         if item.held != nil { removeHeldCopy(item) }
+                        // (In Immich's trash it still counts: Immich would refuse it as a duplicate, and trashing it there was the user's call.)
                         finish(i, ItemResult(outcome: .present, detail: c.trashed ? "Immich (in its trash)" : "Immich", verified: true))
                     } else if let c = check, c.unsupported {
                         finish(i, failed("Immich doesn't take this kind of file."))

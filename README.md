@@ -300,6 +300,8 @@ If the editor writes XMP (DxO PhotoLab's metadata sync, for example), it shares 
 
 Install: `curl -fsSL https://raw.githubusercontent.com/au12/Hyperfocal/main/mac-import/get.sh | bash`. See [mac-import/README.md](mac-import/README.md).
 
+![Hyperfocal Import: the preview of a card](docs/screenshots/import-preview.png)
+
 ## Safety
 
 Hyperfocal was written for an archive that must not be damaged. These rules are enforced in code:

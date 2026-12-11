@@ -9,7 +9,7 @@ name: Mac import
 
 on:
   push:
-    branches: [main, import-app]
+    branches: [main]
     paths: [mac-import/**, assets/icon-512.png, .github/workflows/mac-import.yml]
   pull_request:
     paths: [mac-import/**, assets/icon-512.png, .github/workflows/mac-import.yml]
