@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Stand-ins for Immich and Hyperfocal, for check.sh.
+
+Immich: /api/server/ping, /api/assets/bulk-upload-check and /api/assets (multipart upload),
+with the key "secret". Hyperfocal: /api/status, /api/login and /api/rescan.
+/__state reports what was received; uploaded files are saved under --store.
+
+    mock_servers.py --port 0 --store DIR [--immich-version 3|4|4-strict] [--password PW]
+                    [--lose-uploads] [--read-only-key]
+
+Prints the port it listens on as its first line.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--port", type=int, default=0)
+parser.add_argument("--store", required=True)
+parser.add_argument("--immich-version", default="3", choices=["3", "4", "4-strict"])
+parser.add_argument("--password", default="")
+parser.add_argument("--lose-uploads", action="store_true", help="take uploads but don't keep them")
+parser.add_argument("--read-only-key", action="store_true", help="answer 403 to uploads and duplicate checks")
+args = parser.parse_args()
+
+os.makedirs(args.store, exist_ok=True)
+lock = threading.Lock()
+assets = {}  # sha1 hex -> {id, name, size, fields}
+calls = {"ping": 0, "check": 0, "upload": 0, "rescan": 0, "login": 0, "status": 0}
+rescans = []
+SESSION = "hf_session=tok123"
+
+
+def hex_checksum(c):
+    """Immich takes a SHA-1 as 40 hex digits or 28 base64 characters."""
+    if len(c) == 28:
+        import base64
+
+        return base64.b64decode(c).hex()
+    return c.lower()
+
+
+def parse_multipart(body, boundary):
+    fields, files = {}, {}
+    for part in body.split(b"--" + boundary):
+        if not part or part in (b"--\r\n", b"--"):
+            continue
+        part = part.lstrip(b"\r\n")
+        head, sep, data = part.partition(b"\r\n\r\n")
+        if not sep:
+            continue
+        if data.endswith(b"\r\n"):
+            data = data[:-2]
+        disp = re.search(rb'name="([^"]*)"(?:; filename="([^"]*)")?', head)
+        if not disp:
+            continue
+        name = disp.group(1).decode()
+        if disp.group(2) is not None:
+            files[name] = (disp.group(2).decode(), data)
+        else:
+            fields[name] = data.decode()
+    return fields, files
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def send_json(self, status, obj, headers=None):
+        data = json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def body(self):
+        return self.rfile.read(int(self.headers.get("Content-Length") or 0))
+
+    def key_ok(self):
+        return self.headers.get("x-api-key") == "secret"
+
+    def do_GET(self):
+        if self.path == "/api/server/ping":
+            calls["ping"] += 1
+            return self.send_json(200, {"res": "pong"})
+        if self.path == "/api/status":
+            calls["status"] += 1
+            if args.password and SESSION not in (self.headers.get("Cookie") or ""):
+                return self.send_json(200, {"version": "0.5.0", "auth": True, "logged_in": False})
+            return self.send_json(200, {"version": "0.5.0", "logged_in": True, "photos": 3})
+        if self.path == "/__state":
+            with lock:
+                return self.send_json(200, {"assets": list(assets.values()), "calls": calls, "rescans": rescans})
+        self.send_json(404, {"message": "not found"})
+
+    def do_POST(self):
+        body = self.body()
+        if self.path == "/api/login":
+            calls["login"] += 1
+            try:
+                given = json.loads(body or b"{}").get("password")
+            except ValueError:
+                given = None
+            if args.password and given != args.password:
+                return self.send_json(401, {"error": "wrong password"})
+            return self.send_json(200, {"ok": True}, {"Set-Cookie": SESSION + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000"})
+        if self.path == "/api/rescan":
+            if args.password and SESSION not in (self.headers.get("Cookie") or ""):
+                return self.send_json(401, {"error": "login required"})
+            calls["rescan"] += 1
+            try:
+                rescans.append(json.loads(body or b"null"))
+            except ValueError:
+                return self.send_json(400, {"error": "bad json"})
+            return self.send_json(200, {"ok": True})
+
+        if not self.path.startswith("/api/assets"):
+            return self.send_json(404, {"message": "not found"})
+        if not self.key_ok():
+            return self.send_json(401, {"message": "Invalid API key"})
+        if args.read_only_key:
+            return self.send_json(403, {"message": "Missing required permission: asset.upload"})
+
+        if self.path == "/api/assets/bulk-upload-check":
+            calls["check"] += 1
+            results = []
+            with lock:
+                for a in json.loads(body)["assets"]:
+                    found = assets.get(hex_checksum(a["checksum"]))
+                    if found:
+                        results.append({"id": a["id"], "action": "reject", "reason": "duplicate", "assetId": found["id"], "isTrashed": False})
+                    else:
+                        results.append({"id": a["id"], "action": "accept"})
+            return self.send_json(200, {"results": results})
+
+        if self.path == "/api/assets":
+            calls["upload"] += 1
+            ct = self.headers.get("Content-Type") or ""
+            m = re.match(r"multipart/form-data; boundary=(.+)", ct)
+            if not m:
+                return self.send_json(400, {"message": "not multipart"})
+            fields, files = parse_multipart(body, m.group(1).encode())
+            if "assetData" not in files:
+                return self.send_json(400, {"message": "assetData is required"})
+            for f in ("fileCreatedAt", "fileModifiedAt"):
+                if not re.match(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)$", fields.get(f, "")):
+                    return self.send_json(400, {"message": [f + " must be a date string"]})
+            device = [f for f in ("deviceAssetId", "deviceId") if f in fields]
+            if args.immich_version == "3" and len(device) < 2:
+                return self.send_json(400, {"message": ["deviceAssetId should not be empty", "deviceId should not be empty"]})
+            if args.immich_version == "4-strict" and device:
+                return self.send_json(400, {"message": "Unrecognized key(s) in object: " + ", ".join(device)})
+            name, data = files["assetData"]
+            sha1 = hashlib.sha1(data).hexdigest()
+            sent = self.headers.get("x-immich-checksum")
+            if sent and hex_checksum(sent) != sha1:
+                return self.send_json(400, {"message": "checksum mismatch"})
+            with lock:
+                if sha1 in assets:
+                    return self.send_json(200, {"id": assets[sha1]["id"], "status": "duplicate"})
+                asset = {"id": "asset-%d" % (len(assets) + 1), "name": name, "size": len(data), "sha1": sha1, "fields": fields}
+                if not args.lose_uploads:
+                    assets[sha1] = asset
+                    with open(os.path.join(args.store, sha1 + "-" + os.path.basename(name)), "wb") as f:
+                        f.write(data)
+            return self.send_json(201, {"id": asset["id"], "status": "created"})
+        self.send_json(404, {"message": "not found"})
+
+
+server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+print(server.server_address[1], flush=True)
+try:
+    server.serve_forever()
+except KeyboardInterrupt:
+    sys.exit(0)

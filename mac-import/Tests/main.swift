@@ -1,0 +1,1032 @@
+// Tests of the import core (Sources/Core): reading capture dates and cameras, filing
+// rules, the verified copy, duplicates, holding and delivering. No XCTest needed:
+//   mac-import/test.sh
+
+import Foundation
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
+
+setvbuf(stdout, nil, _IOLBF, 0)
+
+// check.sh asks for the tests' card as a folder: build/core-tests --make-card FOLDER
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--make-card" {
+    makeCard(Scratch(at: CommandLine.arguments[2]))
+    exit(0)
+}
+
+var failures = 0
+var count = 0
+
+func expect(_ ok: Bool, _ what: @autoclosure () -> String, line: Int = #line) {
+    count += 1
+    if !ok {
+        failures += 1
+        print("FAIL (line \(line)): \(what())")
+    }
+}
+
+func section(_ name: String) { print("· \(name)") }
+
+let utc = TimeZone(identifier: "UTC")!
+let newYork = TimeZone(identifier: "America/New_York")!
+/// 2026-12-10 22:00:00 UTC, the tests' "now".
+let fixedNow = Date(timeIntervalSince1970: 1_796_940_000)
+
+// MARK: Capture times
+
+section("capture times")
+do {
+    let t = WallTime(exif: "2019:04:14 18:09:19")
+    expect(t == WallTime(year: 2019, month: 4, day: 14, hour: 18, minute: 9, second: 19), "plain EXIF time: \(String(describing: t))")
+    expect(t?.exif == "2019:04:14 18:09:19", "round trip")
+    expect(WallTime(exif: "2019-04-14T18:09:19") == t, "ISO separators")
+    expect(WallTime(exif: "2019:04:14 18:09:19.52") == t, "fraction of a second ignored")
+    expect(WallTime(exif: "2021:05:10 11:02:58-04:00") == WallTime(year: 2021, month: 5, day: 10, hour: 11, minute: 2, second: 58), "zone ignored")
+    expect(WallTime(exif: "2019:04:14 18:09:19Z") == t, "Z ignored")
+    expect(WallTime(exif: "2019:04:14") == WallTime(year: 2019, month: 4, day: 14), "date alone is midnight")
+    expect(WallTime(exif: "0000:00:00 00:00:00") == nil, "all zeros is no date")
+    expect(WallTime(exif: "    :  :     :  :  ") == nil, "blank is no date")
+    expect(WallTime(exif: "") == nil, "empty is no date")
+    expect(WallTime(exif: "2019:02:30 10:00:00") == nil, "30 February is no date")
+    expect(WallTime(exif: "2020:02:29 10:00:00") != nil, "29 February in a leap year")
+    expect(WallTime(exif: "2019:13:01 10:00:00") == nil, "month 13")
+    expect(WallTime(exif: "2019:04:14 25:00:00") == nil, "hour 25")
+    expect(WallTime(exif: "20190414180919") == nil, "no separators")
+    expect(WallTime(exif: "not a date") == nil, "words")
+}
+
+// MARK: Hashes
+
+section("hashes")
+do {
+    func pure256(_ s: String) -> String {
+        var h = PureSHA256()
+        Array(s.utf8).withUnsafeBytes { h.update($0) }
+        return hexString(h.finish())
+    }
+    func pure1(_ s: String) -> String {
+        var h = PureSHA1()
+        Array(s.utf8).withUnsafeBytes { h.update($0) }
+        return hexString(h.finish())
+    }
+    let long = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+    expect(pure256("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "SHA-256 of nothing")
+    expect(pure256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA-256 abc")
+    expect(pure256(long) == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1", "SHA-256 two blocks")
+    expect(pure1("") == "da39a3ee5e6b4b0d3255bfef95601890afd80709", "SHA-1 of nothing")
+    expect(pure1("abc") == "a9993e364706816aba3e25717850c26c9cd0d89d", "SHA-1 abc")
+    expect(pure1(long) == "84983e441c3bd26ebaae4aa1f95129e5e54670f1", "SHA-1 two blocks")
+    expect(sha256Hex(Data("abc".utf8)) == pure256("abc"), "the app's SHA-256 agrees")
+    expect(sha1Hex(Data("abc".utf8)) == pure1("abc"), "the app's SHA-1 agrees")
+
+    // Fed in uneven pieces, the result is the same as in one go.
+    let data = filler(200_003, seed: 7)
+    var whole256 = PureSHA256()
+    data.withUnsafeBytes { whole256.update($0) }
+    var whole1 = PureSHA1()
+    data.withUnsafeBytes { whole1.update($0) }
+    var pieces256 = PureSHA256()
+    var pieces1 = PureSHA1()
+    var stream256 = SHA256Stream()
+    var stream1 = SHA1Stream()
+    var at = 0
+    var step = 1
+    while at < data.count {
+        let n = min(step, data.count - at)
+        data[at..<at + n].withUnsafeBytes {
+            pieces256.update($0)
+            pieces1.update($0)
+            stream256.update($0)
+            stream1.update($0)
+        }
+        at += n
+        step = step * 3 % 977 + 1
+    }
+    let w256 = hexString(whole256.finish())
+    let w1 = hexString(whole1.finish())
+    expect(hexString(pieces256.finish()) == w256, "SHA-256 in pieces")
+    expect(hexString(pieces1.finish()) == w1, "SHA-1 in pieces")
+    expect(stream256.finish() == w256, "the app's SHA-256 on 200 KB")
+    expect(stream1.finish() == w1, "the app's SHA-1 on 200 KB")
+    expect(hexString([0x00, 0x0f, 0xa0, 0xff]) == "000fa0ff", "hex")
+}
+
+// MARK: Reading cameras and dates out of files
+
+section("metadata")
+do {
+    let fields = ExifFields(
+        make: "Canon", model: "Canon EOS 5DS R", modified: "2019:01:22 19:30:27", original: "2019:01:22 19:30:26", digitized: "2019:01:22 19:30:25")
+    for little in [true, false] {
+        let m = MetadataReader.read(MemoryBytes(tiffBytes(fields, little: little)))
+        expect(m.make == "Canon" && m.model == "Canon EOS 5DS R", "TIFF \(little ? "II" : "MM") maker and model: \(m)")
+        expect(m.original?.exif == "2019:01:22 19:30:26", "TIFF original")
+        expect(m.digitized?.exif == "2019:01:22 19:30:25", "TIFF digitized")
+        expect(m.modified?.exif == "2019:01:22 19:30:27", "TIFF modified")
+        expect(m.container == "tiff", "TIFF container")
+    }
+    for magic in [0x4F52, 0x5352, 0x0055] {
+        let m = MetadataReader.read(MemoryBytes(tiffBytes(fields, magic: magic)))
+        expect(m.original?.exif == "2019:01:22 19:30:26", "Olympus/Panasonic magic \(String(magic, radix: 16))")
+    }
+    expect(MetadataReader.read(MemoryBytes(tiffBytes(fields, magic: 43))).container == nil, "an unknown magic isn't read as TIFF")
+
+    let short = MetadataReader.read(MemoryBytes(tiffBytes(ExifFields(make: "GR", model: "X1", original: "2020:01:02 03:04:05"))))
+    expect(short.make == "GR" && short.model == "X1", "strings short enough to sit inside the entry: \(short)")
+
+    let jpeg = MetadataReader.read(MemoryBytes(jpegBytes(fields)))
+    expect(jpeg.model == "Canon EOS 5DS R" && jpeg.original?.exif == "2019:01:22 19:30:26" && jpeg.container == "jpeg", "JPEG with EXIF: \(jpeg)")
+    let bare = MetadataReader.read(MemoryBytes(jpegBytes(nil)))
+    expect(bare.model == nil && bare.original == nil && bare.container == "jpeg", "JPEG without EXIF")
+
+    let cr3 = MetadataReader.read(MemoryBytes(cr3Bytes(ExifFields(make: "Canon", model: "Canon EOS R6", modified: "2021:05:12 12:18:20", original: "2021:05:12 12:18:20"))))
+    expect(cr3.make == "Canon" && cr3.model == "Canon EOS R6" && cr3.original?.exif == "2021:05:12 12:18:20" && cr3.container == "cr3", "CR3: \(cr3)")
+
+    let raf = MetadataReader.read(MemoryBytes(rafBytes(ExifFields(make: "FUJIFILM", model: "X-T3", original: "2018:09:25 16:54:03"))))
+    expect(raf.model == "X-T3" && raf.original?.exif == "2018:09:25 16:54:03" && raf.container == "raf", "RAF: \(raf)")
+
+    // Damage must never crash or hang: cut every fixture short at every length, and try noise.
+    for bytes in [tiffBytes(fields), jpegBytes(fields), cr3Bytes(fields), rafBytes(fields)] {
+        for cut in stride(from: 0, to: bytes.count, by: 3) {
+            _ = MetadataReader.read(MemoryBytes(Array(bytes[..<cut])))
+        }
+    }
+    for seed in 1...200 {
+        var noise = filler(600, seed: UInt64(seed))
+        let heads: [[UInt8]] = [[0x49, 0x49, 0x2A, 0, 8, 0, 0, 0, 0xFF, 0xFF], [0xFF, 0xD8, 0xFF, 0xE1, 0xFF, 0xFF], [0, 0, 0, 1, 0x66, 0x74, 0x79, 0x70, 0x63, 0x72, 0x78, 0x20]]
+        let head = heads[seed % heads.count]
+        noise.replaceSubrange(0..<head.count, with: head)
+        _ = MetadataReader.read(MemoryBytes(noise))
+    }
+    expect(true, "damaged files are survived")
+
+    expect(PhotoMeta(make: "Canon", model: "Canon EOS R6").camera == "Canon EOS R6", "camera: maker already in the model")
+    expect(PhotoMeta(make: "RICOH IMAGING COMPANY, LTD.", model: "RICOH GR III").camera == "RICOH GR III", "camera: Ricoh")
+    expect(PhotoMeta(make: "FUJIFILM", model: "X-T3").camera == "FUJIFILM X-T3", "camera: maker added")
+    expect(PhotoMeta(make: "NIKON CORPORATION", model: "NIKON Z 6").camera == "NIKON Z 6", "camera: Nikon")
+    expect(PhotoMeta(make: nil, model: "X").camera == "X" && PhotoMeta().camera == nil, "camera: missing parts")
+}
+
+// Real files, when a folder of them is given (the workflow downloads CC0 samples from raw.pixls.us).
+if let samples = ProcessInfo.processInfo.environment["HFIMPORT_SAMPLES"], isDirectory(samples) {
+    section("metadata of real files in \(samples)")
+    let known: [(file: String, camera: String, taken: String)] = [
+        ("GR3.DNG", "RICOH GR III", "2019:04:14 18:09:19"),
+        ("GR3x.DNG", "RICOH GR IIIx", "2022:05:20 15:16:42"),
+        ("R6.CR3", "Canon EOS R6", "2021:05:12 12:18:20"),
+        ("R.CR3", "Canon EOS R", "2021:05:10 16:02:58"),
+        ("5DSR.CR2", "Canon EOS 5DS R", "2019:01:22 19:30:26"),
+        ("1DX.CR2", "Canon EOS-1D X", "2012:09:06 07:48:25"),
+        ("Z6.NEF", "NIKON Z 6", "2019:11:29 17:13:55"),
+        ("A7M3.ARW", "SONY ILCE-7M3", "2018:03:14 10:42:42"),
+        ("XT3.RAF", "FUJIFILM X-T3", "2018:09:25 16:54:03"),
+        ("GH5.RW2", "Panasonic DC-GH5", "2017:06:13 16:05:44"),
+        ("EM1.ORF", "OLYMPUS E-M1MarkII", "2017:11:30 20:21:49"),
+        ("K1.PEF", "RICOH PENTAX K-1", "2018:03:23 13:21:34"),
+    ]
+    var seen = 0
+    for k in known {
+        let path = joinPath(samples, k.file)
+        guard fileExists(path) else { continue }
+        seen += 1
+        let m = MetadataReader.read(path: path)
+        expect(m.camera == k.camera, "\(k.file) camera: \(String(describing: m.camera))")
+        expect(m.original?.exif == k.taken, "\(k.file) taken: \(String(describing: m.original?.exif))")
+    }
+    print("  \(seen) real files read")
+    let rules = FolderRules()
+    if fileExists(joinPath(samples, "GR3.DNG")) {
+        let m = MetadataReader.read(path: joinPath(samples, "GR3.DNG"))
+        expect(rules.folder(camera: m.camera, date: m.original ?? WallTime(year: 1, month: 1, day: 1)) == "2019/GRIII/04", "a real GR III file goes to 2019/GRIII/04")
+    }
+    if fileExists(joinPath(samples, "R6.CR3")) {
+        let m = MetadataReader.read(path: joinPath(samples, "R6.CR3"))
+        expect(rules.folder(camera: m.camera, date: m.original ?? WallTime(year: 1, month: 1, day: 1)) == "2021/0512", "a real R6 file goes to 2021/0512")
+    }
+}
+
+// MARK: Which date files a photo
+
+section("filing dates")
+do {
+    let created = Date(timeIntervalSince1970: 1_700_000_000)  // 2023-11-14 22:13:20 UTC
+    let modified = Date(timeIntervalSince1970: 1_700_090_000)  // 2023-11-15 23:13:20 UTC
+    var meta = PhotoMeta()
+    meta.original = WallTime(exif: "2019:04:14 18:09:19")
+    meta.digitized = WallTime(exif: "2019:04:15 00:00:00")
+    meta.modified = WallTime(exif: "2019:04:16 00:00:00")
+    var d = filedDate(meta: meta, created: created, modified: modified, now: fixedNow, zone: utc)
+    expect(d.source == .exifOriginal && d.time.exif == "2019:04:14 18:09:19", "EXIF capture time first")
+    meta.original = nil
+    d = filedDate(meta: meta, created: created, modified: modified, now: fixedNow, zone: utc)
+    expect(d.source == .exifDigitized && d.time.day == 15, "then EXIF create date")
+    meta.digitized = nil
+    d = filedDate(meta: meta, created: created, modified: modified, now: fixedNow, zone: utc)
+    expect(d.source == .exifModified && d.time.day == 16, "then the EXIF file date")
+    meta.modified = nil
+    d = filedDate(meta: meta, created: created, modified: modified, now: fixedNow, zone: utc)
+    expect(d.source == .fileCreated && d.time.exif == "2023:11:14 22:13:20", "no EXIF: the file's creation date: \(d)")
+    d = filedDate(meta: meta, created: created, modified: modified, now: fixedNow, zone: newYork)
+    expect(d.time.exif == "2023:11:14 17:13:20", "a file date is read in this Mac's time zone: \(d)")
+    d = filedDate(meta: meta, created: nil, modified: modified, now: fixedNow, zone: utc)
+    expect(d.source == .fileModified && d.time.day == 15, "no creation date: the modified date")
+    d = filedDate(meta: meta, created: Date(timeIntervalSince1970: 315_532_800), modified: modified, now: fixedNow, zone: utc)
+    expect(d.source == .fileModified, "a 1980 creation date (a card with no clock) isn't believed")
+    d = filedDate(meta: meta, created: fixedNow.addingTimeInterval(30 * 86_400), modified: nil, now: fixedNow, zone: utc)
+    expect(d.source == .importTime && d.time.exif == "2026:12:10 22:00:00", "a date in the future isn't believed; last resort is the import: \(d)")
+    d = filedDate(meta: meta, created: nil, modified: nil, now: fixedNow, zone: newYork)
+    expect(d.source == .importTime && d.time.exif == "2026:12:10 17:00:00", "date of import, in this Mac's time zone")
+    expect(DateSource.exifOriginal.isExif && !DateSource.fileCreated.isExif, "which sources are EXIF")
+
+    let t = WallTime(year: 2026, month: 12, day: 10, hour: 9, minute: 5, second: 7)
+    expect(wallTime(date(t, in: newYork), in: newYork) == t, "wall time to date and back")
+}
+
+// MARK: Folders
+
+section("folders")
+do {
+    let rules = FolderRules()
+    let day = WallTime(year: 2026, month: 12, day: 5)
+    expect(rules.folder(camera: "Canon EOS R6", date: day) == "2026/1205", "default: YYYY/MMDD")
+    expect(rules.folder(camera: "RICOH GR III", date: day) == "2026/GRIII/12", "GR III: YYYY/GRIII/MM")
+    expect(rules.folder(camera: "RICOH GR IIIx", date: day) == "2026/GRIII/12", "GR IIIx counts as GR III")
+    expect(rules.folder(camera: "ricoh gr iii hdf", date: day) == "2026/GRIII/12", "case doesn't matter")
+    expect(rules.folder(camera: "RICOH GR II", date: day) == "2026/1205", "a GR II is not a GR III")
+    expect(rules.folder(camera: "RICOH GR IV", date: day) == "2026/1205", "nor is a GR IV")
+    expect(rules.folder(camera: nil, date: day) == "2026/1205", "no camera known: default")
+    expect(rules.folder(camera: "Canon EOS R6", date: WallTime(year: 2026, month: 1, day: 9)) == "2026/0109", "zero padded")
+
+    var custom = FolderRules(defaultFolder: "{YYYY}/{YYYY}-{MM}-{DD}", cameras: [CameraRule(match: "R6", folder: "{YY}/R6/{MM}/{DD}"), CameraRule(match: "  ", folder: "x")])
+    expect(custom.folder(camera: "Canon EOS R6", date: day) == "26/R6/12/05", "custom camera rule")
+    expect(custom.folder(camera: "Canon EOS R", date: day) == "2026/2026-12-05", "custom default; an empty match matches nothing")
+    custom.defaultFolder = "{YYYY}/{oops}"
+    expect(custom.folder(camera: "Canon EOS R", date: day) == "2026/1205", "a broken default falls back to YYYY/MMDD")
+    custom.cameras = [CameraRule(match: "R6", folder: "../outside")]
+    expect(custom.folder(camera: "Canon EOS R6", date: day) == "2026/1205", "a broken camera rule is skipped")
+
+    expect(folderTemplateProblem("{YYYY}/{MM}{DD}") == nil, "good template")
+    expect(folderTemplateProblem("Photos/{YYYY}") == nil, "fixed words are fine")
+    for bad in ["", "  ", "/abs/{YYYY}", "~/x", "{YYY}/{MM}", "{YYYY", "YYYY}", "a//b", "a/", "../x", "a/./b", "{}"] {
+        expect(folderTemplateProblem(bad) != nil, "bad template \"\(bad)\"")
+    }
+    expect(expandFolder("{YYYY}/a:b*c?/{MM}", date: day) == "2026/a_b_c_/12", "characters a share refuses are replaced")
+    expect(expandFolder("{YYYY}/trailing. /{DD}", date: day) == "2026/trailing/05", "trailing dots and spaces go")
+    expect(safeName("a\\b\"c<d>e|f") == "a_b_c_d_e_f", "safe name")
+}
+
+section("file kinds")
+do {
+    for n in ["IMG_1.CR3", "x.cr2", "R0000357.DNG", "a.NEF", "a.ARW", "a.RAF", "a.orf", "a.rw2", "a.pef", "a.3fr", "a.iiq", "a.x3f"] {
+        expect(fileKind(name: n) == .raw, "\(n) is RAW")
+    }
+    for n in ["IMG_1.JPG", "a.jpeg", "a.jpe", "a.HIF", "a.heic", "a.heif"] { expect(fileKind(name: n) == .picture, "\(n) is a picture") }
+    for n in ["MVI_1.MP4", "a.mov", "a.MTS", "a.crm", "a.insv", "a.lrv"] { expect(fileKind(name: n) == .video, "\(n) is a video") }
+    for n in ["a.THM", "a.xmp", "a.txt", "noext", ".hidden", "a.tif", "a.png", "a.wav", "a."] { expect(fileKind(name: n) == .other, "\(n) is something else") }
+    expect(splitName("IMG_0001.CR3") == ("IMG_0001", "CR3"), "split name")
+    expect(splitName("a.b.c") == ("a.b", "c") && splitName("noext") == ("noext", "") && splitName(".hidden") == (".hidden", ""), "split odd names")
+}
+
+// MARK: Settings
+
+section("settings")
+do {
+    var s = Settings()
+    expect(!s.hasLibrary && !s.usesShare && s.shareURL == nil && s.expectedLibraryPath == "", "nothing set")
+    expect(s.rules == FolderRules() && s.rejectFolder == "_Rejected" && !s.holdAlways && s.offerHold && s.askDelete && !s.autoImport, "defaults")
+    s.server = " 10.0.10.5 "
+    s.share = "Photo"
+    s.user = "adam"
+    s.folder = "/Library/"
+    expect(s.usesShare && s.hasLibrary, "share set")
+    expect(s.shareURL == "smb://adam@10.0.10.5/Photo", "share address: \(String(describing: s.shareURL))")
+    expect(s.expectedLibraryPath == "/Volumes/Photo/Library", "expected path from the share: \(s.expectedLibraryPath)")
+    s.libraryPath = "/Volumes/Photo/Library/"
+    expect(s.expectedLibraryPath == "/Volumes/Photo/Library", "expected path as set")
+    expect(smbURL(server: "tower.local", share: "Photo Library", user: "") == "smb://tower.local/Photo%20Library", "share with a space, no user")
+    expect(smbURL(server: "nas", share: "p", user: "a b@c") == "smb://a%20b%40c@nas/p", "user with odd characters")
+    expect(smbURL(server: "fe80::1", share: "p", user: "") == "smb://[fe80::1]/p", "IPv6 address")
+    expect(smbURL(server: "nas:4450", share: "p", user: "") == "smb://nas:4450/p", "a port is kept")
+
+    expect(parseShareSource("//adam@10.0.10.5/Photo") == ShareSource(user: "adam", server: "10.0.10.5", share: "Photo"), "mounted from: user, IP, share")
+    expect(parseShareSource("//10.0.10.5/Photo") == ShareSource(user: "", server: "10.0.10.5", share: "Photo"), "mounted from: no user")
+    expect(parseShareSource("//GUEST:@Tower._smb._tcp.local/Photo%20Library") == ShareSource(user: "GUEST", server: "Tower._smb._tcp.local", share: "Photo Library"), "mounted from: Bonjour name, encoded share")
+    expect(parseShareSource("//WORKGROUP;adam@nas/share/sub") == ShareSource(user: "adam", server: "nas", share: "share"), "mounted from: domain and subfolder")
+    expect(parseShareSource("/dev/disk3s1") == nil && parseShareSource("//host") == nil && parseShareSource("//host/") == nil, "not a share")
+    expect(sameServer("Tower._smb._tcp.local", "tower") && sameServer("tower.local", "TOWER") && sameServer("10.0.10.5", "10.0.10.5"), "same server")
+    expect(!sameServer("10.0.10.5", "10.0.10.6") && !sameServer("tower", "tower2"), "different servers")
+    expect(cleanSubfolder("/a//b/../c/") == "a/b/c", "clean subfolder")
+
+    expect(s.resolvedHoldFolder(home: "/Users/adam") == "/Users/adam/Pictures/Hyperfocal Import", "default holding folder")
+    s.holdFolder = "~/Held"
+    expect(s.resolvedHoldFolder(home: "/Users/adam") == "/Users/adam/Held", "holding folder with ~")
+
+    let scratch = Scratch("settings")
+    let path = joinPath(scratch.path, "deep/settings.json")
+    s.rules.cameras.append(CameraRule(match: "R6", folder: "{YYYY}/R6"))
+    s.immichURL = "http://10.0.10.5:2283"
+    s.autoImport = true
+    try! s.save(to: path)
+    expect(Settings.load(from: path) == s, "saved and loaded")
+    scratch.write("old.json", Array(#"{"server":"nas","share":"p","someFutureKey":1,"askDelete":false}"#.utf8))
+    let old = Settings.load(from: joinPath(scratch.path, "old.json"))
+    expect(old.server == "nas" && !old.askDelete && old.rules == FolderRules() && old.ejectWhenDone, "a file with missing and unknown keys keeps the defaults")
+    scratch.write("bad.json", Array("not json".utf8))
+    expect(Settings.load(from: joinPath(scratch.path, "bad.json")) == Settings(), "an unreadable file gives the defaults")
+
+    expect(normalizeServerURL("10.0.10.5:2283/") == "http://10.0.10.5:2283", "address without a scheme")
+    expect(normalizeServerURL(" https://photos.example.com/api/ ") == "https://photos.example.com", "address with /api and spaces")
+    expect(normalizeServerURL("http://tower:2283") == "http://tower:2283", "plain address")
+    expect(normalizeServerURL("") == nil && normalizeServerURL("http://") == nil, "not an address")
+}
+
+// MARK: Upload body
+
+section("upload body")
+do {
+    let body = ImmichClient.multipart(
+        boundary: "B", fields: [("deviceId", "Hyperfocal Import"), ("fileCreatedAt", "2026-12-10T22:00:00.000Z")], fileField: "assetData",
+        fileName: "IMG \"1\".JPG", file: Data([1, 2, 3]))
+    let text = String(decoding: body, as: UTF8.self)
+    expect(text.hasPrefix("--B\r\nContent-Disposition: form-data; name=\"deviceId\"\r\n\r\nHyperfocal Import\r\n--B\r\n"), "fields first")
+    expect(text.contains("name=\"assetData\"; filename=\"IMG %221%22.JPG\"\r\nContent-Type: application/octet-stream\r\n\r\n"), "file part, quotes in the name encoded")
+    expect(Array(body.suffix(12)) == [1, 2, 3] + Array("\r\n--B--\r\n".utf8), "file bytes, then the closing boundary")
+}
+
+// MARK: Import history
+
+section("import history")
+do {
+    let scratch = Scratch("ledger")
+    let path = joinPath(scratch.path, "state/imported.jsonl")
+    func rec(_ key: String, _ kind: String, _ state: String, at: Double = 1) -> LedgerRecord {
+        LedgerRecord(key: key, kind: kind, state: state, name: key, size: 1, dest: "2026/1205/" + key, hold: nil, sha256: nil, sha1: nil, asset: nil, at: at, filed: nil, filedBy: nil, modified: nil)
+    }
+    let a = Ledger(path: path)
+    expect(a.count == 0, "starts empty")
+    try! a.put(rec("a", LedgerRecord.library, LedgerRecord.imported))
+    try! a.put(rec("a", LedgerRecord.immich, LedgerRecord.imported))
+    try! a.put(rec("b", LedgerRecord.library, LedgerRecord.held, at: 5))
+    try! a.put(rec("c", LedgerRecord.library, LedgerRecord.held, at: 3))
+    try! a.put(rec("d", LedgerRecord.library, LedgerRecord.imported))
+    try! a.forget(kind: LedgerRecord.library, key: "d")
+    expect(a.count == 4, "four records")
+    expect(a.record(kind: LedgerRecord.library, key: "a")?.state == LedgerRecord.imported, "found by kind and key")
+    expect(a.record(kind: LedgerRecord.immich, key: "b") == nil, "kinds are separate")
+    expect(a.held.map { $0.key } == ["c", "b"], "held, oldest first")
+
+    let b = Ledger(path: path)
+    expect(b.count == 4 && b.record(kind: LedgerRecord.library, key: "d") == nil, "persisted, forgotten record stays forgotten")
+    try! b.put(rec("b", LedgerRecord.library, LedgerRecord.imported))
+    expect(Ledger(path: path).held.map { $0.key } == ["c"], "the last line for a photo wins")
+
+    // A torn last line (power cut) doesn't lose the rest.
+    let fd = open(path, O_WRONLY | O_APPEND)
+    _ = "{\"key\":\"torn".withCString { write(fd, $0, strlen($0)) }
+    close(fd)
+    let c = Ledger(path: path)
+    expect(c.count == 4, "a torn line is skipped")
+    try! c.forgetImported()
+    expect(c.count == 1 && c.held.map { $0.key } == ["c"], "forgetting what was imported keeps what is held")
+    expect(Ledger(path: path).count == 1, "and that is what is on disk")
+
+    let none = Ledger()
+    try! none.put(rec("x", LedgerRecord.library, LedgerRecord.imported))
+    expect(none.count == 1, "a ledger without a file still remembers within the run")
+}
+
+// MARK: Reading a card
+
+/// A card with two Canon bodies' files, a GR III, pictures, a video and clutter.
+func makeCard(_ s: Scratch) {
+    let r6 = ExifFields(make: "Canon", model: "Canon EOS R6", modified: "2026:12:05 14:03:22", original: "2026:12:05 14:03:22")
+    var r6b = r6
+    r6b.original = "2026:12:05 14:03:25"
+    var r6late = r6
+    r6late.original = "2026:12:06 00:10:00"
+    let gr = ExifFields(make: "RICOH IMAGING COMPANY, LTD.", model: "RICOH GR III", modified: "2026:12:05 09:00:00", original: "2026:12:05 09:00:00")
+    s.write("DCIM/100CANON/IMG_0001.CR3", cr3Bytes(r6, padding: 5000))
+    s.write("DCIM/100CANON/IMG_0001.JPG", jpegBytes(r6, padding: 3000))
+    s.write("DCIM/100CANON/IMG_0002.CR3", cr3Bytes(r6b, padding: 5000))
+    s.write("DCIM/100CANON/IMG_0003.CR3", cr3Bytes(r6late, padding: 5000))
+    s.write("DCIM/100CANON/MVI_0004.MP4", filler(2000))
+    s.write("DCIM/100CANON/._IMG_0001.CR3", filler(100))
+    s.write("DCIM/100RICOH/R0000001.DNG", tiffBytes(gr, padding: 6000))
+    s.write("DCIM/100RICOH/R0000001.JPG", jpegBytes(gr, padding: 3000))
+    s.write("DCIM/CANONMSC/M0100.CTG", filler(64))
+    s.write("MISC/thumbs/T0001.JPG", jpegBytes(r6, padding: 100))
+    s.write(".Spotlight-V100/store.db", filler(64))
+    s.write("System Volume Information/x.CR2", tiffBytes(r6))
+}
+
+section("reading a card")
+do {
+    let card = Scratch("card")
+    makeCard(card)
+    let (listing, items) = try! scanSource(root: card.path, rules: FolderRules(), now: fixedNow, zone: utc)
+    expect(listing.scanned.hasSuffix("/DCIM"), "a card is read from its DCIM folder")
+    let rels = items.map { $0.file.rel }
+    expect(
+        rels == [
+            "DCIM/100CANON/IMG_0001.CR3", "DCIM/100CANON/IMG_0001.JPG", "DCIM/100CANON/IMG_0002.CR3", "DCIM/100CANON/IMG_0003.CR3",
+            "DCIM/100CANON/MVI_0004.MP4", "DCIM/100RICOH/R0000001.DNG", "DCIM/100RICOH/R0000001.JPG", "DCIM/CANONMSC/M0100.CTG",
+        ], "files in order; hidden files and folders outside DCIM left out: \(rels)")
+    func route(_ rel: String) -> Route? { items.first { $0.file.rel == rel }?.route }
+    expect(route("DCIM/100CANON/IMG_0001.CR3") == .library(folder: "2026/1205"), "R6 RAW to YYYY/MMDD")
+    expect(route("DCIM/100CANON/IMG_0003.CR3") == .library(folder: "2026/1206"), "after midnight is the next day's folder")
+    expect(route("DCIM/100RICOH/R0000001.DNG") == .library(folder: "2026/GRIII/12"), "GR III RAW to YYYY/GRIII/MM")
+    expect(route("DCIM/100CANON/IMG_0001.JPG") == .immich && route("DCIM/100RICOH/R0000001.JPG") == .immich, "pictures to Immich")
+    expect(route("DCIM/100CANON/MVI_0004.MP4") == .ignored && route("DCIM/CANONMSC/M0100.CTG") == .ignored, "videos and clutter ignored")
+    expect(items.allSatisfy { $0.file.kind == .video || $0.file.kind == .other || $0.filed.source == .exifOriginal }, "photos filed by EXIF capture time")
+    expect(items[0].key == "img_0001.cr3|\(items[0].file.size)|2026:12:05 14:03:22", "history key: \(items[0].key)")
+
+    // No DCIM: the whole folder is read.
+    let folder = Scratch("folder")
+    folder.write("shoot/a.CR2", tiffBytes(ExifFields(make: "Canon", model: "Canon EOS R", original: "2024:03:02 10:00:00")))
+    folder.write("b.NEF", filler(500), modified: Date(timeIntervalSince1970: 1_700_000_000))
+    let (l2, i2) = try! scanSource(root: folder.path + "/", rules: FolderRules(), now: fixedNow, zone: utc)
+    expect(l2.scanned == folder.path && i2.map { $0.file.rel } == ["b.NEF", "shoot/a.CR2"], "a folder without DCIM is read whole")
+    let undated = i2[0]
+    expect(!undated.filed.source.isExif && undated.route == .library(folder: "2023/1114"), "a RAW with no EXIF is filed by its file date: \(undated.filed) \(undated.route)")
+
+    expect((try? scanSource(root: "/no/such/card-\(randomHex(6))", rules: FolderRules())) == nil, "a missing source is an error")
+    var calls = 0
+    _ = try? scanSource(root: card.path, rules: FolderRules(), isCancelled: { calls += 1; return calls > 3 })
+    expect(calls > 3, "scanning can be stopped")
+    let undatedKey = ledgerKey(name: "A.CR3", size: 5, filed: FiledDate(time: WallTime(year: 2026, month: 1, day: 1), source: .importTime))
+    expect(undatedKey == "a.cr3|5|undated", "a photo filed by the import date has no date in its key")
+}
+
+// MARK: The verified copy
+
+section("verified copy")
+do {
+    let s = Scratch("copy")
+    let bytes = filler(9_000_000, seed: 42)  // more than two 4 MB chunks
+    let src = s.write("card/IMG_1.CR3", bytes, modified: Date(timeIntervalSince1970: 1_600_000_000))
+    let dst = s.dir("lib/2026/1205")
+    var phases: [CopyPhase: Int] = [:]
+    let r = try! copyVerified(source: src, sourceStat: fileStat(src)!, toDirectory: dst, name: "IMG_1.CR3") { n, phase, _ in phases[phase, default: 0] += n }
+    expect(s.read("lib/2026/1205/IMG_1.CR3") == bytes, "the copy is the original")
+    expect(r.sha256 == sha256Hex(Data(bytes)) && r.size == 9_000_000, "its SHA-256 and size are reported")
+    expect(phases[.write] == 9_000_000 && phases[.verify] == 9_000_000, "every byte is written and read back: \(phases)")
+    expect(abs(fileStat(r.path)!.modified.timeIntervalSince1970 - 1_600_000_000) < 2, "the copy keeps the original's date")
+    expect(listDirectory(dst) == ["IMG_1.CR3"], "no temporary file is left")
+
+    // Never replaces.
+    let other = s.write("card/other.CR3", filler(1000))
+    do {
+        _ = try copyVerified(source: other, sourceStat: fileStat(other)!, toDirectory: dst, name: "IMG_1.CR3") { _, _, _ in }
+        expect(false, "copying onto an existing file must fail")
+    } catch let e as ImportError {
+        expect(e.kind == .destination && e.code == EEXIST, "refused: \(e)")
+    } catch { expect(false, "\(error)") }
+    expect(s.read("lib/2026/1205/IMG_1.CR3") == bytes && listDirectory(dst) == ["IMG_1.CR3"], "the existing file is untouched")
+
+    // A copy that doesn't read back the same is thrown away.
+    var damaged = false
+    do {
+        _ = try copyVerified(source: other, sourceStat: fileStat(other)!, toDirectory: dst, name: "bad.CR3") { _, phase, _ in
+            if phase == .write, !damaged, let part = listDirectory(dst)?.first(where: { isPartialName($0) }) {
+                let fd = open(joinPath(dst, part), O_WRONLY)
+                var b: UInt8 = 0x5A
+                pwrite(fd, &b, 1, 10)
+                var c: UInt8 = 0xA5
+                pwrite(fd, &c, 1, 11)
+                close(fd)
+                damaged = true
+            }
+        }
+        expect(false, "a damaged copy must fail")
+    } catch let e as ImportError {
+        expect(e.kind == .verify, "caught at read-back: \(e)")
+    } catch { expect(false, "\(error)") }
+    expect(damaged && listDirectory(dst) == ["IMG_1.CR3"], "nothing of the damaged copy remains")
+
+    // A source that changes while it is copied.
+    for rewriteInPlace in [false, true] {
+        let moving = s.write("card/moving.CR3", filler(5000))
+        let before = fileStat(moving)!
+        var touched = false
+        do {
+            _ = try copyVerified(source: moving, sourceStat: before, toDirectory: dst, name: "moving.CR3") { _, phase, _ in
+                guard phase == .write, !touched else { return }
+                touched = true
+                if rewriteInPlace {
+                    // Same size, different bytes, a later time.
+                    let fd = open(moving, O_WRONLY)
+                    var b: UInt8 = 1
+                    pwrite(fd, &b, 1, 100)
+                    close(fd)
+                    try! FileManager.default.setAttributes([.modificationDate: before.modified.addingTimeInterval(5)], ofItemAtPath: moving)
+                } else {
+                    let fd = open(moving, O_WRONLY | O_APPEND)
+                    var b: UInt8 = 1
+                    write(fd, &b, 1)
+                    close(fd)
+                }
+            }
+            expect(false, "a source that changed must fail")
+        } catch let e as ImportError {
+            expect(e.kind == .source, "source change noticed (\(rewriteInPlace ? "rewritten" : "grown")): \(e)")
+        } catch { expect(false, "\(error)") }
+        expect(listDirectory(dst) == ["IMG_1.CR3"], "nothing of it remains")
+    }
+
+    // Stopping part way leaves nothing.
+    do {
+        _ = try copyVerified(source: src, sourceStat: fileStat(src)!, toDirectory: dst, name: "stopped.CR3") { _, phase, _ in
+            if phase == .write { throw ImportError(kind: .cancelled, message: "Stopped.") }
+        }
+        expect(false, "a stopped copy must throw")
+    } catch let e as ImportError {
+        expect(e.kind == .cancelled, "stopped")
+    } catch { expect(false, "\(error)") }
+    expect(listDirectory(dst) == ["IMG_1.CR3"], "a stopped copy leaves nothing")
+
+    do {
+        _ = try copyVerified(source: joinPath(s.path, "card/missing.CR3"), sourceStat: fileStat(src)!, toDirectory: dst, name: "x.CR3") { _, _, _ in }
+        expect(false, "a missing source must fail")
+    } catch let e as ImportError {
+        expect(e.kind == .source, "missing source")
+    } catch { expect(false, "\(error)") }
+    do {
+        _ = try copyVerified(source: src, sourceStat: fileStat(src)!, toDirectory: joinPath(s.path, "nowhere"), name: "x.CR3") { _, _, _ in }
+        expect(false, "a missing folder must fail")
+    } catch let e as ImportError {
+        expect(e.kind == .destination && e.looksLikeLostConnection, "missing destination looks like a lost share: \(e)")
+    } catch { expect(false, "\(error)") }
+
+    // Empty files copy too.
+    let empty = s.write("card/empty.CR3", [])
+    let er = try! copyVerified(source: empty, sourceStat: fileStat(empty)!, toDirectory: dst, name: "empty.CR3") { _, _, _ in }
+    expect(er.size == 0 && er.sha256 == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "an empty file")
+
+    // Same head and tail.
+    let a = s.write("cmp/a", bytes)
+    var changedMiddle = bytes
+    changedMiddle[4_000_000] ^= 1
+    var changedHead = bytes
+    changedHead[10] ^= 1
+    var changedTail = bytes
+    changedTail[bytes.count - 5] ^= 1
+    expect(sameHeadAndTail(a, s.write("cmp/b", bytes), size: 9_000_000), "identical files match")
+    expect(!sameHeadAndTail(a, s.write("cmp/c", changedHead), size: 9_000_000), "a different start doesn't")
+    expect(!sameHeadAndTail(a, s.write("cmp/d", changedTail), size: 9_000_000), "a different end doesn't")
+    expect(sameHeadAndTail(a, s.write("cmp/e", changedMiddle), size: 9_000_000), "the middle isn't looked at (that is what the full check is for)")
+    expect(!sameHeadAndTail(a, s.write("cmp/f", Array(bytes.dropLast())), size: 9_000_000), "a different size doesn't")
+    let small = s.write("cmp/s1", [1, 2, 3])
+    expect(sameHeadAndTail(small, s.write("cmp/s2", [1, 2, 3]), size: 3) && !sameHeadAndTail(small, s.write("cmp/s3", [1, 2, 4]), size: 3), "small files")
+
+    let whole = try! readWhole(a)
+    expect(whole.data == Data(bytes) && whole.sha1 == sha1Hex(Data(bytes)), "a whole file and its SHA-1")
+    expect((try? readWhole(a, limit: 100)) == nil, "a file over the limit is refused")
+}
+
+// MARK: Imports
+
+/// Scans a card and imports it into a library folder with the given history.
+struct Run {
+    var items: [Item]
+    var summary: ImportSummary
+    var log: [String]
+    func outcome(_ rel: String) -> ItemResult? {
+        guard let i = items.firstIndex(where: { $0.file.rel == rel }) else { return nil }
+        return summary.results[i]
+    }
+}
+
+func importCard(
+    _ card: String, library: String?, ledger: Ledger, hold: String, includeGone: Bool = false,
+    configure: (inout EngineOptions, inout EngineHooks) -> Void = { _, _ in }
+) -> Run {
+    let (_, items) = try! scanSource(root: card, rules: FolderRules(), now: fixedNow, zone: utc)
+    var options = EngineOptions(holdFolder: hold)
+    options.zone = utc
+    options.includeGone = includeGone
+    var log: [String] = []
+    var hooks = EngineHooks(library: {
+        guard let l = library, isDirectory(l) else { throw ImportError(kind: .destination, message: "The share isn't mounted.") }
+        return l
+    })
+    configure(&options, &hooks)
+    let logged = hooks.log
+    hooks.log = { line in
+        log.append(line)
+        logged(line)
+    }
+    let summary = ImportEngine(items: items, options: options, ledger: ledger, immich: nil, hyperfocal: nil, hooks: hooks).run()
+    return Run(items: items, summary: summary, log: log)
+}
+
+let raw1 = "DCIM/100CANON/IMG_0001.CR3"
+let raw2 = "DCIM/100CANON/IMG_0002.CR3"
+let raw3 = "DCIM/100CANON/IMG_0003.CR3"
+let rawGR = "DCIM/100RICOH/R0000001.DNG"
+let jpg1 = "DCIM/100CANON/IMG_0001.JPG"
+
+section("a first import, and the card again")
+do {
+    let card = Scratch("card")
+    let lib = Scratch("lib")
+    let state = Scratch("state")
+    makeCard(card)
+    let ledger = Ledger(path: joinPath(state.path, "imported.jsonl"))
+    var progress: [ImportProgress] = []
+    var finished: [Int] = []
+    let run = importCard(card.path, library: lib.path, ledger: ledger, hold: joinPath(state.path, "hold")) { _, hooks in
+        hooks.progress = { progress.append($0) }
+        hooks.finished = { i, _ in finished.append(i) }
+    }
+    expect(lib.tree() == ["2026/1205/IMG_0001.CR3", "2026/1205/IMG_0002.CR3", "2026/1206/IMG_0003.CR3", "2026/GRIII/12/R0000001.DNG"], "RAW files land in their folders: \(lib.tree())")
+    expect(lib.read("2026/1205/IMG_0001.CR3") == card.read(raw1) && lib.read("2026/GRIII/12/R0000001.DNG") == card.read(rawGR), "and are the originals")
+    expect(run.summary.count(.imported) == 4 && run.summary.count(.ignored) == 2, "4 imported, 2 ignored: \(run.summary.counts)")
+    expect(run.outcome(raw1) == ItemResult(outcome: .imported, detail: "2026/1205/IMG_0001.CR3", verified: true), "result of one photo")
+    expect(run.summary.count(.failed) == 2 && run.outcome(jpg1)?.detail.contains("Immich isn't set up") == true, "pictures need Immich set up: \(String(describing: run.outcome(jpg1)))")
+    expect(run.summary.deletable.map { $0.rel } == [raw1, raw2, raw3, rawGR], "only the verified photos may be deleted: \(run.summary.deletable.map { $0.rel })")
+    expect(run.summary.folders.map { "\($0.folder)=\($0.count)" } == ["2026/1205=2", "2026/1206=1", "2026/GRIII/12=1"], "new photos per folder")
+    expect(!run.summary.stopped && run.summary.problem == nil && !run.summary.rescanAsked, "not stopped; no Hyperfocal to tell")
+    expect(finished.sorted() == Array(0..<run.items.count), "every file is reported once")
+    expect(progress.last?.fraction == 1 && progress.allSatisfy { $0.fraction >= 0 && $0.fraction <= 1 && $0.count == 4 }, "progress runs to the end over 4 files")
+    expect(zip(progress, progress.dropFirst()).allSatisfy { $0.fraction <= $1.fraction + 1e-9 }, "progress never goes back")
+    expect(ledger.count == 4 && ledger.record(kind: LedgerRecord.library, key: run.items[0].key)?.dest == "2026/1205/IMG_0001.CR3", "the history knows them")
+    expect(ledger.record(kind: LedgerRecord.library, key: run.items[0].key)?.sha256 == sha256Hex(Data(card.read(raw1)!)), "with their checksums")
+
+    // The same card again: nothing is copied, everything is known.
+    let before = lib.tree()
+    let again = importCard(card.path, library: lib.path, ledger: Ledger(path: ledger.path), hold: joinPath(state.path, "hold"))
+    expect(again.summary.count(.present) == 4 && again.summary.count(.imported) == 0 && lib.tree() == before, "the card again: all already there")
+    expect(again.outcome(raw1) == ItemResult(outcome: .present, detail: "2026/1205/IMG_0001.CR3", verified: true), "known to this Mac, so still safe to delete")
+    expect(again.summary.deletable.count == 4, "deletable on a later visit too")
+
+    // Rejected in Hyperfocal: it stays rejected.
+    lib.dir("2026/1205/_Rejected")
+    try! FileManager.default.moveItem(atPath: joinPath(lib.path, "2026/1205/IMG_0002.CR3"), toPath: joinPath(lib.path, "2026/1205/_Rejected/IMG_0002.CR3"))
+    // Moved or deleted with another tool: left alone.
+    try! FileManager.default.removeItem(atPath: joinPath(lib.path, "2026/1206/IMG_0003.CR3"))
+    let third = importCard(card.path, library: lib.path, ledger: Ledger(path: ledger.path), hold: joinPath(state.path, "hold"))
+    expect(third.outcome(raw2) == ItemResult(outcome: .rejected, detail: "2026/1205/_Rejected/IMG_0002.CR3", verified: true), "a rejected photo isn't brought back: \(String(describing: third.outcome(raw2)))")
+    expect(third.outcome(raw3) == ItemResult(outcome: .gone, detail: "2026/1206/IMG_0003.CR3", verified: false), "a photo that was removed isn't brought back, and isn't deletable")
+    expect(!lib.exists("2026/1205/IMG_0002.CR3") && !lib.exists("2026/1206/IMG_0003.CR3"), "nothing was copied")
+    expect(third.summary.deletable.map { $0.rel } == [raw1, raw2, rawGR], "the removed one may not be deleted from the card")
+
+    // Asked to bring the removed one back.
+    let fourth = importCard(card.path, library: lib.path, ledger: Ledger(path: ledger.path), hold: joinPath(state.path, "hold"), includeGone: true)
+    expect(fourth.outcome(raw3)?.outcome == .imported && lib.exists("2026/1206/IMG_0003.CR3"), "import again when asked")
+    expect(fourth.outcome(raw2)?.outcome == .rejected, "a rejected one stays rejected even then")
+
+    // The preview says the same without copying anything.
+    let (_, items) = try! scanSource(root: card.path, rules: FolderRules(), now: fixedNow, zone: utc)
+    let plan = planImport(items: items, libraryRoot: lib.path, rejectFolder: "_Rejected", ledger: Ledger(path: ledger.path), includeGone: false)
+    expect(
+        plan == [.present(path: "2026/1205/IMG_0001.CR3"), .upload, .rejected(path: "2026/1205/_Rejected/IMG_0002.CR3"), .present(path: "2026/1206/IMG_0003.CR3"), .ignored, .present(path: "2026/GRIII/12/R0000001.DNG"), .upload, .ignored],
+        "the preview: \(plan)")
+}
+
+section("a library that already has the photos (no history)")
+do {
+    let card = Scratch("card")
+    let lib = Scratch("lib")
+    let state = Scratch("state")
+    makeCard(card)
+    // Put there by something else (the server's own script), one of them since rejected (lower-case folder).
+    lib.write("2026/1205/IMG_0001.CR3", card.read(raw1)!)
+    lib.write("2026/1205/_rejected/IMG_0002.CR3", card.read(raw2)!)
+    let ledger = Ledger(path: joinPath(state.path, "imported.jsonl"))
+    let (_, items) = try! scanSource(root: card.path, rules: FolderRules(), now: fixedNow, zone: utc)
+    let plan = planImport(items: items, libraryRoot: lib.path, rejectFolder: "_Rejected", ledger: ledger, includeGone: false)
+    expect(plan[0] == .present(path: "2026/1205/IMG_0001.CR3") && plan[2] == .rejected(path: "2026/1205/_rejected/IMG_0002.CR3"), "found by content: \(plan)")
+    expect(plan[3] == .copy(dest: "2026/1206/IMG_0003.CR3") && plan[5] == .copy(dest: "2026/GRIII/12/R0000001.DNG"), "the rest is new")
+    expect(lib.tree().count == 2, "a preview copies nothing")
+
+    let run = importCard(card.path, library: lib.path, ledger: ledger, hold: joinPath(state.path, "hold"))
+    expect(run.outcome(raw1) == ItemResult(outcome: .present, detail: "2026/1205/IMG_0001.CR3", verified: false), "there already, but not verified by this Mac")
+    expect(run.outcome(raw2) == ItemResult(outcome: .rejected, detail: "2026/1205/_rejected/IMG_0002.CR3", verified: false), "rejected already")
+    expect(run.summary.count(.imported) == 2 && run.summary.deletable.map { $0.rel } == [raw3, rawGR], "only what this run verified may be deleted")
+    expect(lib.tree().count == 4, "two files added")
+
+    // No library to check against: the preview says so.
+    let blind = planImport(items: items, libraryRoot: nil, rejectFolder: "_Rejected", ledger: Ledger(), includeGone: false)
+    expect(blind[0] == .unchecked(dest: "2026/1205/IMG_0001.CR3") && blind[1] == .upload && blind[4] == .ignored, "preview without the library: \(blind)")
+    expect(Planned.copy(dest: "x").isWork && Planned.unchecked(dest: "x").isWork && Planned.upload.isWork && !Planned.present(path: "x").isWork && !Planned.ignored.isWork, "what counts as work")
+}
+
+section("two photos with one name")
+do {
+    let card = Scratch("card")
+    let lib = Scratch("lib")
+    let state = Scratch("state")
+    let shot = ExifFields(make: "Canon", model: "Canon EOS R6", original: "2026:12:05 10:00:00")
+    var later = shot
+    later.original = "2026:12:05 11:00:00"
+    // Two bodies on one day both reached IMG_0001, and a third photo of that name is already in the library.
+    card.write("DCIM/100CANON/IMG_0001.CR3", cr3Bytes(shot, padding: 4000))
+    card.write("DCIM/101CANON/IMG_0001.CR3", cr3Bytes(later, padding: 4000))
+    let existing = cr3Bytes(shot, padding: 4000)
+    lib.write("2026/1205/img_0001.cr3", existing)
+    let ledger = Ledger(path: joinPath(state.path, "imported.jsonl"))
+    let (_, items) = try! scanSource(root: card.path, rules: FolderRules(), now: fixedNow, zone: utc)
+    let plan = planImport(items: items, libraryRoot: lib.path, rejectFolder: "_Rejected", ledger: ledger, includeGone: false)
+    expect(plan == [.copy(dest: "2026/1205/IMG_0001-2.CR3"), .copy(dest: "2026/1205/IMG_0001-3.CR3")], "the preview gives each its own name: \(plan)")
+
+    let run = importCard(card.path, library: lib.path, ledger: ledger, hold: joinPath(state.path, "hold"))
+    expect(lib.tree() == ["2026/1205/IMG_0001-2.CR3", "2026/1205/IMG_0001-3.CR3", "2026/1205/img_0001.cr3"], "both imported beside it: \(lib.tree())")
+    expect(lib.read("2026/1205/img_0001.cr3") == existing, "the photo that was there is untouched")
+    expect(lib.read("2026/1205/IMG_0001-2.CR3") == card.read("DCIM/100CANON/IMG_0001.CR3") && lib.read("2026/1205/IMG_0001-3.CR3") == card.read("DCIM/101CANON/IMG_0001.CR3"), "each is its own photo")
+    expect(run.summary.count(.imported) == 2, "two imported")
+
+    let again = importCard(card.path, library: lib.path, ledger: Ledger(path: ledger.path), hold: joinPath(state.path, "hold"))
+    expect(again.summary.count(.present) == 2 && lib.tree().count == 3, "the card again: nothing new")
+    // Even with the history lost, they are recognised under their -2 and -3 names.
+    let amnesia = importCard(card.path, library: lib.path, ledger: Ledger(), hold: joinPath(state.path, "hold"))
+    expect(amnesia.summary.count(.present) == 2 && lib.tree().count == 3, "recognised by content under the names they were given: \(amnesia.summary.counts)")
+
+    // The same photo twice on one card is imported once.
+    let twice = Scratch("card")
+    let same = cr3Bytes(shot, padding: 4000)
+    twice.write("DCIM/100CANON/IMG_0009.CR3", same)
+    twice.write("DCIM/101CANON/IMG_0009.CR3", same)
+    let (_, t) = try! scanSource(root: twice.path, rules: FolderRules(), now: fixedNow, zone: utc)
+    let tp = planImport(items: t, libraryRoot: lib.path, rejectFolder: "_Rejected", ledger: Ledger(), includeGone: false)
+    expect(tp == [.copy(dest: "2026/1205/IMG_0009.CR3"), .present(path: "2026/1205/IMG_0009.CR3")], "a duplicate on the card: \(tp)")
+    let tr = importCard(twice.path, library: lib.path, ledger: Ledger(), hold: joinPath(state.path, "hold"))
+    expect(tr.summary.count(.imported) == 1 && tr.summary.count(.present) == 1 && lib.tree().count == 4, "imported once")
+}
+
+section("holding on this Mac, and delivering")
+do {
+    let card = Scratch("card")
+    let lib = Scratch("lib")
+    let state = Scratch("state")
+    makeCard(card)
+    let hold = joinPath(state.path, "hold")
+    let ledger = Ledger(path: joinPath(state.path, "imported.jsonl"))
+    let run = importCard(card.path, library: lib.path, ledger: ledger, hold: hold) { options, _ in options.holdAlways = true }
+    expect(lib.tree().isEmpty, "nothing goes to the server")
+    let held = Scratch.treeOf(hold)
+    expect(
+        held == ["2026/1205/IMG_0001.CR3", "2026/1205/IMG_0002.CR3", "2026/1206/IMG_0003.CR3", "2026/GRIII/12/R0000001.DNG", "Immich/IMG_0001.JPG", "Immich/R0000001.JPG"],
+        "RAW files and pictures wait in the holding folder, laid out like the library: \(held)")
+    expect(run.summary.count(.held) == 6 && run.summary.deletable.isEmpty, "held, and nothing may be deleted from the card: \(run.summary.counts)")
+    expect(ledger.held.count == 6, "the history knows what waits")
+
+    // The card again while they wait: still held, copied once.
+    let again = importCard(card.path, library: lib.path, ledger: Ledger(path: ledger.path), hold: hold) { options, _ in options.holdAlways = true }
+    expect(again.summary.count(.held) == 6 && Scratch.treeOf(hold).count == 6, "the card again: still six held")
+    // …and with the server back but nothing delivered yet, they aren't imported a second time.
+    let direct = importCard(card.path, library: lib.path, ledger: Ledger(path: ledger.path), hold: hold)
+    expect(direct.outcome(raw1)?.outcome == .held && lib.tree().isEmpty, "a held photo isn't imported around its held copy")
+
+    // Deliver. (No Immich here, so the pictures stay held.)
+    let fresh = Ledger(path: ledger.path)
+    let items = deliveryItems(ledger: fresh, zone: utc)
+    expect(items.count == 6 && items.allSatisfy { $0.held != nil }, "six to deliver")
+    var options = EngineOptions(holdFolder: hold)
+    options.offerHold = false
+    let hooks = EngineHooks(library: { lib.path })
+    let summary = ImportEngine(items: items, options: options, ledger: fresh, immich: nil, hyperfocal: nil, hooks: hooks).run()
+    expect(lib.tree() == ["2026/1205/IMG_0001.CR3", "2026/1205/IMG_0002.CR3", "2026/1206/IMG_0003.CR3", "2026/GRIII/12/R0000001.DNG"], "delivered to their folders: \(lib.tree())")
+    expect(lib.read("2026/1206/IMG_0003.CR3") == card.read(raw3), "and are the originals")
+    expect(summary.count(.imported) == 4 && summary.deletable.isEmpty, "four delivered; a delivery deletes nothing from a card")
+    expect(Scratch.treeOf(hold) == ["Immich/IMG_0001.JPG", "Immich/R0000001.JPG"], "delivered copies leave the holding folder, empty folders with them: \(Scratch.treeOf(hold))")
+    expect(fresh.held.count == 2 && fresh.record(kind: LedgerRecord.library, key: items.first { $0.file.name == "IMG_0001.CR3" }!.key)?.state == LedgerRecord.imported, "the history moves them to imported")
+    expect(abs(fileStat(joinPath(lib.path, "2026/1205/IMG_0001.CR3"))!.modified.timeIntervalSince(fileStat(joinPath(card.path, raw1))!.modified)) < 2, "a delivered photo keeps the card file's date")
+
+    // After delivery the card's photos are known and deletable.
+    let after = importCard(card.path, library: lib.path, ledger: Ledger(path: ledger.path), hold: hold)
+    expect(after.summary.count(.present) == 4 && after.summary.deletable.count == 4, "after delivery the card's photos are known: \(after.summary.counts)")
+
+    // A held copy that vanished is forgotten, so its card imports afresh.
+    try! FileManager.default.removeItem(atPath: joinPath(hold, "Immich/IMG_0001.JPG"))
+    let l3 = Ledger(path: ledger.path)
+    expect(deliveryItems(ledger: l3, zone: utc).count == 1 && l3.held.count == 1, "a vanished held copy is forgotten")
+
+    // The library already has a delivered photo's file: settled only if it is the same.
+    let card2 = Scratch("card")
+    let lib2 = Scratch("lib")
+    let state2 = Scratch("state")
+    let shot = ExifFields(make: "Canon", model: "Canon EOS R6", original: "2026:12:05 10:00:00")
+    let bytes = cr3Bytes(shot, padding: 4000)
+    card2.write("DCIM/100CANON/IMG_0007.CR3", bytes)
+    let hold2 = joinPath(state2.path, "hold")
+    let ledger2 = Ledger(path: joinPath(state2.path, "imported.jsonl"))
+    _ = importCard(card2.path, library: nil, ledger: ledger2, hold: hold2) { options, _ in options.holdAlways = true }
+    lib2.write("2026/1205/IMG_0007.CR3", bytes)
+    var o2 = EngineOptions(holdFolder: hold2)
+    o2.offerHold = false
+    let d2 = deliveryItems(ledger: ledger2, zone: utc)
+    let s2 = ImportEngine(items: d2, options: o2, ledger: ledger2, immich: nil, hyperfocal: nil, hooks: EngineHooks(library: { lib2.path })).run()
+    expect(s2.results.first == ItemResult(outcome: .present, detail: "2026/1205/IMG_0007.CR3", verified: true) && Scratch.treeOf(hold2).isEmpty && ledger2.held.isEmpty, "same file already in the library: settled, held copy removed: \(s2.results)")
+}
+
+extension Scratch {
+    static func treeOf(_ path: String) -> [String] {
+        guard let e = FileManager.default.enumerator(atPath: path) else { return [] }
+        var out: [String] = []
+        for case let p as String in e {
+            if let st = fileStat(joinPath(path, p)), st.isFile { out.append(p) }
+        }
+        return out.sorted()
+    }
+}
+
+section("a server that can't be reached, or is slow")
+do {
+    let card = Scratch("card")
+    let state = Scratch("state")
+    makeCard(card)
+    let hold = joinPath(state.path, "hold")
+
+    // Unreachable, and the answer is Stop.
+    var asked: [(String, Bool)] = []
+    let stop = importCard(card.path, library: nil, ledger: Ledger(), hold: hold) { _, hooks in
+        hooks.unreachable = { what, _, canHold in
+            asked.append((what, canHold))
+            return .stop
+        }
+    }
+    expect(asked.count == 1 && asked[0].0 == "The library" && asked[0].1, "asked once, with holding on offer: \(asked)")
+    expect(stop.summary.stopped && stop.summary.problem?.contains("The share isn't mounted") == true, "stopped, with the reason: \(String(describing: stop.summary.problem))")
+    expect(stop.summary.count(.skipped) == 6 && stop.summary.count(.imported) == 0 && stop.summary.deletable.isEmpty, "nothing done: \(stop.summary.counts)")
+    expect(Scratch.treeOf(hold).isEmpty, "nothing held")
+
+    // Unreachable, and the answer is Hold.
+    let ledger = Ledger(path: joinPath(state.path, "imported.jsonl"))
+    let held = importCard(card.path, library: nil, ledger: ledger, hold: hold) { _, hooks in hooks.unreachable = { _, _, _ in .hold } }
+    expect(held.summary.count(.held) == 6 && !held.summary.stopped && Scratch.treeOf(hold).count == 6, "held instead: \(held.summary.counts)")
+
+    // Holding not on offer: Hold isn't accepted as an answer.
+    var answers: [UnreachableChoice] = [.hold, .retry, .stop]
+    var offered: [Bool] = []
+    let refused = importCard(card.path, library: nil, ledger: Ledger(), hold: joinPath(state.path, "hold2")) { options, hooks in
+        options.offerHold = false
+        hooks.unreachable = { _, _, canHold in
+            offered.append(canHold)
+            return answers.removeFirst()
+        }
+    }
+    expect(offered == [false, false, false] && refused.summary.stopped && refused.summary.count(.held) == 0, "without the offer, holding isn't possible: \(offered)")
+
+    // Try again, and the share is back.
+    let lib = Scratch("lib")
+    var tries = 0
+    let retried = importCard(card.path, library: lib.path, ledger: Ledger(), hold: joinPath(state.path, "hold3")) { _, hooks in
+        hooks.library = {
+            tries += 1
+            if tries == 1 { throw ImportError(kind: .destination, message: "The share isn't mounted.") }
+            return lib.path
+        }
+        hooks.unreachable = { _, _, _ in .retry }
+    }
+    expect(retried.summary.count(.imported) == 4 && tries >= 2, "try again connects and imports: \(retried.summary.counts), \(tries) tries")
+
+    // The share drops part way: one silent reconnect, then the import carries on.
+    let lib2 = Scratch("lib")
+    var dropped = false
+    let recovered = importCard(card.path, library: lib2.path, ledger: Ledger(), hold: joinPath(state.path, "hold4")) { _, hooks in
+        hooks.finished = { _, r in
+            if r.outcome == .imported && !dropped {
+                dropped = true
+                try! FileManager.default.removeItem(atPath: lib2.path)  // the mount disappears
+            }
+        }
+        hooks.library = {
+            if dropped && !isDirectory(lib2.path) { try! FileManager.default.createDirectory(atPath: lib2.path, withIntermediateDirectories: true) }  // "remounted"
+            return lib2.path
+        }
+    }
+    expect(dropped && recovered.summary.count(.imported) == 4 && recovered.summary.count(.failed) == 2, "a dropped share is reconnected and the import finishes: \(recovered.summary.counts)")
+}
+
+do {
+    // Slow server: three 5 MB files, every speed counts as slow.
+    let card = Scratch("card")
+    let lib = Scratch("lib")
+    let state = Scratch("state")
+    for n in 1...3 {
+        let f = ExifFields(make: "Canon", model: "Canon EOS R6", original: "2026:12:05 10:00:0\(n)")
+        card.write("DCIM/100CANON/IMG_000\(n).CR3", cr3Bytes(f, padding: 5_000_000))
+    }
+    let hold = joinPath(state.path, "hold")
+    func slow(_ o: inout EngineOptions) {
+        o.slowBytesPerSecond = 1e15
+        o.slowAfterSeconds = 0
+        o.slowMinSecondsLeft = 0
+    }
+    var offers = 0
+    let accepted = importCard(card.path, library: lib.path, ledger: Ledger(), hold: hold) { options, hooks in
+        slow(&options)
+        hooks.slowServer = { rate, left in
+            offers += 1
+            return rate > 0 && left >= 0
+        }
+    }
+    expect(offers == 1, "the offer is made once: \(offers)")
+    expect(accepted.summary.count(.imported) + accepted.summary.count(.held) == 3 && accepted.summary.count(.held) >= 1, "the rest is held: \(accepted.summary.counts)")
+    expect(lib.tree().count == accepted.summary.count(.imported) && Scratch.treeOf(hold).count == accepted.summary.count(.held), "each photo is in exactly one place")
+    expect(!lib.tree().contains { $0.contains(".hfpart") }, "the copy that was under way left nothing behind")
+    expect(accepted.summary.deletable.count == accepted.summary.count(.imported), "only what reached the server may be deleted")
+
+    let lib2 = Scratch("lib")
+    offers = 0
+    let declined = importCard(card.path, library: lib2.path, ledger: Ledger(), hold: joinPath(state.path, "hold2")) { options, hooks in
+        slow(&options)
+        hooks.slowServer = { _, _ in
+            offers += 1
+            return false
+        }
+    }
+    expect(offers == 1 && declined.summary.count(.imported) == 3, "declined: asked once, everything goes to the server: \(declined.summary.counts)")
+
+    let lib3 = Scratch("lib")
+    offers = 0
+    let off = importCard(card.path, library: lib3.path, ledger: Ledger(), hold: joinPath(state.path, "hold3")) { options, hooks in
+        slow(&options)
+        options.offerHold = false
+        hooks.slowServer = { _, _ in
+            offers += 1
+            return true
+        }
+    }
+    expect(offers == 0 && off.summary.count(.imported) == 3, "with the offer turned off nothing is asked")
+
+    // A fast server is never called slow.
+    let lib4 = Scratch("lib")
+    offers = 0
+    let fast = importCard(card.path, library: lib4.path, ledger: Ledger(), hold: joinPath(state.path, "hold4")) { options, hooks in
+        options.slowBytesPerSecond = 1
+        options.slowAfterSeconds = 0
+        options.slowMinSecondsLeft = 0
+        hooks.slowServer = { _, _ in
+            offers += 1
+            return true
+        }
+    }
+    expect(offers == 0 && fast.summary.count(.imported) == 3, "a fast server gets no offer")
+}
+
+section("stopping, room, and leftovers")
+do {
+    let card = Scratch("card")
+    let lib = Scratch("lib")
+    let state = Scratch("state")
+    makeCard(card)
+    var done = 0
+    let run = importCard(card.path, library: lib.path, ledger: Ledger(), hold: joinPath(state.path, "hold")) { _, hooks in
+        hooks.finished = { _, r in if r.outcome == .imported { done += 1 } }
+        hooks.isCancelled = { done >= 2 }
+    }
+    expect(run.summary.stopped && run.summary.count(.imported) == 2 && run.summary.count(.skipped) == 4, "stopped after two: \(run.summary.counts)")
+    expect(lib.tree().count == 2 && !lib.tree().contains { $0.contains(".hfpart") }, "what was done stays, nothing half-done remains")
+    expect(run.summary.deletable.count == 2, "the two that finished are verified")
+
+    // Leftovers of an interrupted copy: an old one is cleared, a fresh one (maybe another Mac, right now) is left.
+    let old = lib.write("2026/1205/.IMG_0009.CR3.deadbeef.hfpart", filler(10), modified: Date().addingTimeInterval(-3 * 86_400))
+    let recent = lib.write("2026/1205/.IMG_0010.CR3.cafebabe.hfpart", filler(10))
+    let again = importCard(card.path, library: lib.path, ledger: Ledger(), hold: joinPath(state.path, "hold"))
+    expect(!fileExists(old) && fileExists(recent), "an old leftover is removed, a recent one kept")
+    expect(again.summary.count(.imported) == 2 && again.summary.count(.present) == 2, "the rest of the card: \(again.summary.counts)")
+    expect(isPartialName(".IMG_1.CR3.0a1b2c3d.hfpart") && !isPartialName("IMG_1.CR3") && !isPartialName(".DS_Store"), "what a leftover looks like")
+    expect(partialName(for: "IMG_1.CR3").hasPrefix(".IMG_1.CR3.") && isPartialName(partialName(for: "IMG_1.CR3")), "temporary names are hidden")
+
+    // A destination that is a file where a folder should be.
+    let lib2 = Scratch("lib")
+    lib2.write("2026", [1])
+    let blocked = importCard(card.path, library: lib2.path, ledger: Ledger(), hold: joinPath(state.path, "hold"))
+    expect(blocked.summary.count(.failed) == 6 && blocked.summary.count(.imported) == 0, "a blocked folder fails those photos: \(blocked.summary.counts)")
+    expect(blocked.summary.failures.contains { $0.why.contains("Couldn't create the folder") }, "and says why: \(blocked.summary.failures.first?.why ?? "")")
+    expect(lib2.read("2026") == [1], "the file in the way is untouched")
+}
+
+section("deleting from the card")
+do {
+    let card = Scratch("card")
+    let lib = Scratch("lib")
+    let state = Scratch("state")
+    makeCard(card)
+    let run = importCard(card.path, library: lib.path, ledger: Ledger(), hold: joinPath(state.path, "hold"))
+    // One of the verified files changes on the card before the answer comes.
+    card.write(raw2, filler(77))
+    let d = deleteFromCard(run.summary.deletable)
+    expect(d.deleted == 3 && d.failed.count == 1 && d.failed[0].name == "IMG_0002.CR3", "three deleted, the changed one kept: \(d)")
+    expect(
+        card.tree() == [".Spotlight-V100/store.db", "DCIM/100CANON/._IMG_0001.CR3", "DCIM/100CANON/IMG_0001.JPG", "DCIM/100CANON/IMG_0002.CR3", "DCIM/100CANON/MVI_0004.MP4", "DCIM/100RICOH/R0000001.JPG", "DCIM/CANONMSC/M0100.CTG", "MISC/thumbs/T0001.JPG", "System Volume Information/x.CR2"],
+        "videos, pictures that weren't uploaded and everything else stay: \(card.tree())")
+    let gone = deleteFromCard(run.summary.deletable)
+    expect(gone.deleted == 0 && gone.failed.count == 4, "deleting twice does nothing more")
+}
+
+section("words")
+do {
+    expect(formatBytes(0) == "0 bytes" && formatBytes(48_000) == "48 KB" && formatBytes(3_200_000) == "3.2 MB" && formatBytes(312_000_000) == "312 MB", "sizes")
+    expect(formatBytes(1_400_000_000) == "1.4 GB" && formatBytes(64_000_000_000) == "64 GB", "big sizes")
+    expect(formatDuration(20) == "under a minute" && formatDuration(125) == "about 2 min" && formatDuration(3600) == "about 1 h" && formatDuration(12_000) == "about 3 h 20 min", "durations")
+    expect(plural(1, "photo") == "1 photo" && plural(3, "photo") == "3 photos" && plural(2, "copy", "copies") == "2 copies", "plurals")
+    expect(joinPath("a", "b") == "a/b" && joinPath("a/", "b") == "a/b" && joinPath("", "b") == "b" && joinPath("a", "") == "a", "paths")
+}
+
+print(failures == 0 ? "✓ \(count) checks passed" : "✗ \(failures) of \(count) checks failed")
+exit(failures == 0 ? 0 : 1)

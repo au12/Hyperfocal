@@ -1,0 +1,158 @@
+// Reads a card (or any folder): which files are on it, and for each photo when it was
+// taken, by which camera, and so where it goes. Reading only.
+
+import Foundation
+
+struct SourceFile: Equatable {
+    /// Absolute path on the card.
+    let path: String
+    /// Path inside the card, e.g. "DCIM/100CANON/IMG_0001.CR3".
+    let rel: String
+    let name: String
+    let size: Int64
+    let created: Date?
+    let modified: Date
+    let mtimeNanos: Int64
+    let kind: FileKind
+}
+
+enum Route: Equatable {
+    /// A RAW file: into this folder of the library.
+    case library(folder: String)
+    /// A JPEG or HEIF: uploaded to Immich.
+    case immich
+    /// A video or anything else: left where it is.
+    case ignored
+}
+
+struct Item {
+    let file: SourceFile
+    var meta: PhotoMeta
+    var filed: FiledDate
+    var route: Route
+    /// What the import history knows this photo by.
+    var key: String
+    /// Set when this is a copy held on this Mac that is now being delivered.
+    var held: LedgerRecord? = nil
+}
+
+struct SourceListing {
+    /// The card or folder that was chosen.
+    var root: String
+    /// The folder that was walked: the card's DCIM folder when it has one.
+    var scanned: String
+    var files: [SourceFile]
+    /// Folders that couldn't be read.
+    var unreadable: [String]
+}
+
+/// Folders a card or a share keeps for itself.
+private let skippedFolders: Set<String> = ["system volume information", "$recycle.bin", "lost.dir", "lost+found", "@eadir", "#recycle", "#snapshot"]
+
+/// Lists the files on a source. A camera card keeps its stills under DCIM, so that is
+/// all that is walked when it exists: other folders hold video clips and their thumbnails
+/// (Sony's PRIVATE), which must not be mistaken for photos. Hidden files are skipped,
+/// which includes the "._" twins a Mac leaves on a card.
+func listSource(root: String, isCancelled: () -> Bool = { false }) throws -> SourceListing {
+    let root = root.count > 1 && root.hasSuffix("/") ? String(root.dropLast()) : root
+    guard isDirectory(root), let top = listDirectory(root) else {
+        throw ImportError(kind: .source, message: "Couldn't read \(root).")
+    }
+    var start = root
+    var prefix = ""
+    if let dcim = top.first(where: { $0.lowercased() == "dcim" }), isDirectory(joinPath(root, dcim)) {
+        start = joinPath(root, dcim)
+        prefix = dcim
+    }
+    var files: [SourceFile] = []
+    var unreadable: [String] = []
+    var stack: [(String, String)] = [(start, prefix)]
+    while let (dir, rel) = stack.popLast() {
+        if isCancelled() { throw ImportError(kind: .cancelled, message: "Stopped.") }
+        guard let names = listDirectory(dir) else {
+            unreadable.append(rel.isEmpty ? "/" : rel)
+            continue
+        }
+        for name in names {
+            if name.hasPrefix(".") { continue }
+            let path = joinPath(dir, name)
+            guard let st = fileStat(path) else { continue }
+            let childRel = rel.isEmpty ? name : rel + "/" + name
+            if st.isDirectory {
+                if !skippedFolders.contains(name.lowercased()) { stack.append((path, childRel)) }
+            } else if st.isFile {
+                files.append(
+                    SourceFile(
+                        path: path, rel: childRel, name: name, size: st.size, created: st.created, modified: st.modified,
+                        mtimeNanos: st.mtimeNanos, kind: fileKind(name: name)))
+            }
+        }
+    }
+    files.sort { a, b in
+        let (x, y) = (a.rel.lowercased(), b.rel.lowercased())
+        return x == y ? a.rel < b.rel : x < y
+    }
+    return SourceListing(root: root, scanned: start, files: files, unreadable: unreadable)
+}
+
+/// What the import history knows a photo by: its name, its size and the date it is filed
+/// under. A photo filed by the date of the import has no date of its own to go by.
+func ledgerKey(name: String, size: Int64, filed: FiledDate) -> String {
+    let date = filed.source == .importTime ? "undated" : filed.time.exif
+    return "\(name.lowercased())|\(size)|\(date)"
+}
+
+/// Reads every photo's capture time and camera and decides where each file goes.
+func scanSource(
+    root: String, rules: FolderRules, now: Date = Date(), zone: TimeZone = .current,
+    progress: (_ done: Int, _ total: Int) -> Void = { _, _ in }, isCancelled: () -> Bool = { false }
+) throws -> (listing: SourceListing, items: [Item]) {
+    let listing = try listSource(root: root, isCancelled: isCancelled)
+    let photos = listing.files.filter { $0.kind == .raw || $0.kind == .picture }.count
+    var items: [Item] = []
+    items.reserveCapacity(listing.files.count)
+    var done = 0
+    for f in listing.files {
+        if isCancelled() { throw ImportError(kind: .cancelled, message: "Stopped.") }
+        var meta = PhotoMeta()
+        if f.kind == .raw || f.kind == .picture {
+            meta = MetadataReader.read(path: f.path)
+            done += 1
+            progress(done, photos)
+        }
+        let filed = filedDate(meta: meta, created: f.created, modified: f.modified, now: now, zone: zone)
+        let route: Route
+        switch f.kind {
+        case .raw: route = .library(folder: rules.folder(camera: meta.camera, date: filed.time))
+        case .picture: route = .immich
+        case .video, .other: route = .ignored
+        }
+        items.append(Item(file: f, meta: meta, filed: filed, route: route, key: ledgerKey(name: f.name, size: f.size, filed: filed)))
+    }
+    return (listing, items)
+}
+
+/// Deletes imported photos from the card, and only those: each must still be the file
+/// that was imported (same size, same modification time). Returns how many went and
+/// what couldn't be deleted.
+func deleteFromCard(_ files: [SourceFile]) -> (deleted: Int, failed: [(name: String, why: String)]) {
+    var deleted = 0
+    var failed: [(name: String, why: String)] = []
+    for f in files {
+        guard let st = fileStat(f.path) else {
+            failed.append((f.name, "it is no longer on the card"))
+            continue
+        }
+        guard st.isFile, st.size == f.size, st.mtimeNanos == f.mtimeNanos else {
+            failed.append((f.name, "it changed since it was imported"))
+            continue
+        }
+        do {
+            try FileManager.default.removeItem(atPath: f.path)
+            deleted += 1
+        } catch {
+            failed.append((f.name, error.localizedDescription))
+        }
+    }
+    return (deleted, failed)
+}

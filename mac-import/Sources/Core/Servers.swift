@@ -1,0 +1,307 @@
+// The two servers besides the share: Immich (the pictures go there through its API)
+// and Hyperfocal (asked to look for the new photos when an import is done).
+
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+struct HTTPResponse {
+    var status: Int
+    var body: Data
+    var setCookie: String?
+
+    var json: [String: Any]? { (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] }
+
+    /// The server's own words for an error, when it sent any.
+    var message: String? {
+        if let m = json?["message"] as? String { return m }
+        if let m = json?["message"] as? [String] { return m.joined(separator: "; ") }
+        if let m = json?["error"] as? String { return m }
+        return nil
+    }
+}
+
+/// Requests that wait for their answer. Never call from the main thread.
+final class HTTP {
+    private let session: URLSession
+    private let lock = NSLock()
+    private var current: URLSessionTask?
+
+    /// `idle`: how long a request may go without any data moving before it is given up.
+    init(idle: TimeInterval = 60) {
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = idle
+        c.timeoutIntervalForResource = 6 * 3600
+        c.httpShouldSetCookies = false
+        c.httpCookieAcceptPolicy = .never
+        c.requestCachePolicy = .reloadIgnoringLocalCacheData
+        c.urlCache = nil
+        session = URLSession(configuration: c)
+    }
+
+    /// Stops the request in flight (the Stop button during a long upload).
+    func cancel() {
+        lock.lock()
+        let task = current
+        lock.unlock()
+        task?.cancel()
+    }
+
+    func send(_ request: URLRequest, upload body: Data? = nil) -> Result<HTTPResponse, URLError> {
+        final class Box: @unchecked Sendable { var value: Result<HTTPResponse, URLError> = .failure(URLError(.unknown)) }
+        let box = Box()
+        let done = DispatchSemaphore(value: 0)
+        let handler: @Sendable (Data?, URLResponse?, Error?) -> Void = { data, response, error in
+            if let http = response as? HTTPURLResponse, error == nil {
+                box.value = .success(HTTPResponse(status: http.statusCode, body: data ?? Data(), setCookie: http.value(forHTTPHeaderField: "Set-Cookie")))
+            } else {
+                box.value = .failure((error as? URLError) ?? URLError(.badServerResponse))
+            }
+            done.signal()
+        }
+        let task: URLSessionTask
+        if let body = body {
+            task = session.uploadTask(with: request, from: body, completionHandler: handler)
+        } else {
+            task = session.dataTask(with: request, completionHandler: handler)
+        }
+        lock.lock()
+        current = task
+        lock.unlock()
+        task.resume()
+        done.wait()
+        lock.lock()
+        current = nil
+        lock.unlock()
+        return box.value
+    }
+}
+
+/// "10.0.10.5:2283/" and "https://photos.example.com/api" both become a clean base
+/// address without a trailing slash or "/api". Nil when it isn't an address.
+func normalizeServerURL(_ text: String) -> String? {
+    var s = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if s.isEmpty { return nil }
+    if !s.lowercased().hasPrefix("http://") && !s.lowercased().hasPrefix("https://") { s = "http://" + s }
+    while s.hasSuffix("/") { s.removeLast() }
+    if s.lowercased().hasSuffix("/api") { s.removeLast(4) }
+    while s.hasSuffix("/") { s.removeLast() }
+    guard let u = URL(string: s), let host = u.host, !host.isEmpty else { return nil }
+    return s
+}
+
+private func describe(_ e: URLError, _ server: String, _ base: String) -> String {
+    let host = URL(string: base)?.host ?? base
+    switch e.code {
+    case .cancelled: return "Stopped."
+    case .timedOut: return "\(server) at \(host) didn't answer in time."
+    case .cannotFindHost, .dnsLookupFailed: return "\(server)'s address \(host) wasn't found."
+    case .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet: return "Couldn't reach \(server) at \(host)."
+    case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid:
+        return "\(server) at \(host) couldn't be reached securely (its certificate wasn't accepted)."
+    default: return "Couldn't reach \(server) at \(host): \(e.localizedDescription)"
+    }
+}
+
+// MARK: Immich
+
+struct ImmichCheck: Equatable {
+    /// Immich already has a file with this content.
+    var exists: Bool
+    var asset: String?
+    /// …and it is in Immich's trash.
+    var trashed: Bool
+    /// Immich doesn't take this kind of file.
+    var unsupported: Bool
+}
+
+final class ImmichClient {
+    let base: String
+    private let key: String
+    let http: HTTP
+
+    init?(url: String, key: String) {
+        guard let base = normalizeServerURL(url) else { return nil }
+        self.base = base
+        self.key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.http = HTTP(idle: 120)
+    }
+
+    private func request(_ method: String, _ path: String) -> URLRequest {
+        var r = URLRequest(url: URL(string: base + "/api/" + path)!)
+        r.httpMethod = method
+        r.setValue(key, forHTTPHeaderField: "x-api-key")
+        r.setValue("application/json", forHTTPHeaderField: "Accept")
+        return r
+    }
+
+    private func fail(_ r: HTTPResponse, _ doing: String) -> ImportError {
+        switch r.status {
+        case 401: return ImportError(kind: .immich, message: "Immich refused the API key.", code: 401)
+        case 403: return ImportError(kind: .immich, message: "The Immich API key isn't allowed to \(doing). It needs the asset.upload permission.", code: 403)
+        default:
+            let said = r.message.map { ": \($0)" } ?? ""
+            return ImportError(kind: .immich, message: "Immich answered \(r.status) when asked to \(doing)\(said)", code: Int32(r.status))
+        }
+    }
+
+    private func send(_ r: URLRequest, upload: Data? = nil) throws -> HTTPResponse {
+        switch http.send(r, upload: upload) {
+        case .success(let response): return response
+        case .failure(let e):
+            if e.code == .cancelled { throw ImportError(kind: .cancelled, message: "Stopped.") }
+            // code -1: the server wasn't reached at all, as opposed to it answering with an error.
+            throw ImportError(kind: .immich, message: describe(e, "Immich", base), code: -1)
+        }
+    }
+
+    /// Is this an Immich server, and is it up?
+    func ping() throws {
+        let r = try send(request("GET", "server/ping"))
+        guard r.status == 200, (r.json?["res"] as? String) == "pong" else {
+            throw ImportError(kind: .immich, message: "\(base) answered, but not like an Immich server (status \(r.status)).", code: Int32(r.status))
+        }
+    }
+
+    /// Asks Immich which of these files (by SHA-1) it already has. Needs only the upload permission.
+    func check(_ files: [(id: String, sha1: String)]) throws -> [String: ImmichCheck] {
+        var out: [String: ImmichCheck] = [:]
+        var start = 0
+        repeat {
+            let batch = Array(files[start..<min(start + 500, files.count)])
+            var r = request("POST", "assets/bulk-upload-check")
+            r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            let body = try JSONSerialization.data(withJSONObject: ["assets": batch.map { ["id": $0.id, "checksum": $0.sha1] }])
+            let resp = try send(r, upload: body)
+            guard resp.status == 200, let results = resp.json?["results"] as? [[String: Any]] else { throw fail(resp, "check for duplicates") }
+            for x in results {
+                guard let id = x["id"] as? String else { continue }
+                let reject = (x["action"] as? String) == "reject"
+                let reason = x["reason"] as? String
+                out[id] = ImmichCheck(
+                    exists: reject && reason == "duplicate", asset: x["assetId"] as? String, trashed: (x["isTrashed"] as? Bool) ?? false,
+                    unsupported: reject && reason == "unsupported-format")
+            }
+            start += 500
+        } while start < files.count
+        return out
+    }
+
+    /// Checks the address and the key in one go: a duplicate check with nothing in it.
+    func verifyAccess() throws {
+        try ping()
+        _ = try check([])
+    }
+
+    private static let stamp: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    static func multipart(boundary: String, fields: [(String, String)], fileField: String, fileName: String, file: Data) -> Data {
+        var body = Data()
+        func add(_ s: String) { body.append(contentsOf: Array(s.utf8)) }
+        for (name, value) in fields {
+            add("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n")
+        }
+        let safe = fileName.replacingOccurrences(of: "\"", with: "%22").replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
+        add("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(fileField)\"; filename=\"\(safe)\"\r\nContent-Type: application/octet-stream\r\n\r\n")
+        body.append(file)
+        add("\r\n--\(boundary)--\r\n")
+        return body
+    }
+
+    /// Uploads one file. Returns Immich's id for it and whether Immich already had it.
+    func upload(name: String, data: Data, sha1: String, created: Date, modified: Date) throws -> (asset: String, duplicate: Bool) {
+        // Immich before 4.0 requires the two device fields; 4.0 dropped them and ignores them.
+        func attempt(deviceFields: Bool) throws -> HTTPResponse {
+            let boundary = "hyperfocal-import-" + randomHex(24)
+            var fields: [(String, String)] = []
+            if deviceFields {
+                fields.append(("deviceAssetId", "\(name)-\(data.count)".replacingOccurrences(of: " ", with: "")))
+                fields.append(("deviceId", "Hyperfocal Import"))
+            }
+            fields.append(("fileCreatedAt", ImmichClient.stamp.string(from: created)))
+            fields.append(("fileModifiedAt", ImmichClient.stamp.string(from: modified)))
+            var r = request("POST", "assets")
+            r.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            r.setValue(sha1, forHTTPHeaderField: "x-immich-checksum")
+            return try send(r, upload: ImmichClient.multipart(boundary: boundary, fields: fields, fileField: "assetData", fileName: name, file: data))
+        }
+        var resp = try attempt(deviceFields: true)
+        if resp.status == 400, let m = resp.message?.lowercased(), m.contains("device") || m.contains("unrecognized") {
+            resp = try attempt(deviceFields: false)
+        }
+        guard resp.status == 200 || resp.status == 201, let id = resp.json?["id"] as? String else { throw fail(resp, "upload \(name)") }
+        return (id, (resp.json?["status"] as? String) == "duplicate")
+    }
+}
+
+// MARK: Hyperfocal
+
+final class HyperfocalClient {
+    let base: String
+    private let password: String
+    private let http = HTTP(idle: 30)
+
+    init?(url: String, password: String) {
+        guard let base = normalizeServerURL(url) else { return nil }
+        self.base = base
+        self.password = password
+    }
+
+    private func send(_ method: String, _ path: String, json: [String: Any]? = nil, cookie: String? = nil) throws -> HTTPResponse {
+        var r = URLRequest(url: URL(string: base + "/api/" + path)!)
+        r.httpMethod = method
+        r.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let cookie = cookie { r.setValue(cookie, forHTTPHeaderField: "Cookie") }
+        var body: Data? = nil
+        if let json = json {
+            r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            body = try JSONSerialization.data(withJSONObject: json)
+        }
+        switch http.send(r, upload: body) {
+        case .success(let response): return response
+        case .failure(let e): throw ImportError(kind: .hyperfocal, message: describe(e, "Hyperfocal", base), code: -1)
+        }
+    }
+
+    /// Signs in and returns the session cookie to send along.
+    private func login() throws -> String {
+        guard !password.isEmpty else {
+            throw ImportError(kind: .hyperfocal, message: "Hyperfocal asks for its password. Enter it in Settings.", code: 401)
+        }
+        let r = try send("POST", "login", json: ["password": password])
+        guard r.status == 200 else {
+            throw ImportError(kind: .hyperfocal, message: r.status == 401 ? "Hyperfocal refused the password." : "Hyperfocal answered \(r.status) at sign-in.", code: Int32(r.status))
+        }
+        guard let cookie = r.setCookie?.split(separator: ";").first.map(String.init), cookie.hasPrefix("hf_session=") else {
+            throw ImportError(kind: .hyperfocal, message: "Hyperfocal accepted the password but sent no session.", code: 0)
+        }
+        return cookie
+    }
+
+    /// Hyperfocal's version, after checking that the password (when it has one) works.
+    func version() throws -> String {
+        let r = try send("GET", "status")
+        guard r.status == 200, let v = r.json?["version"] as? String else {
+            throw ImportError(kind: .hyperfocal, message: "\(base) answered, but not like Hyperfocal (status \(r.status)).", code: Int32(r.status))
+        }
+        if (r.json?["logged_in"] as? Bool) == false { _ = try login() }
+        return v
+    }
+
+    /// Asks Hyperfocal to look for new folders and photos now instead of at its next scheduled scan.
+    func requestRescan() throws {
+        var r = try send("POST", "rescan", json: [:])
+        if r.status == 401 {
+            r = try send("POST", "rescan", json: [:], cookie: try login())
+        }
+        guard r.status == 200 else {
+            let said = r.message.map { ": \($0)" } ?? ""
+            throw ImportError(kind: .hyperfocal, message: "Hyperfocal answered \(r.status) when asked to rescan\(said)", code: Int32(r.status))
+        }
+    }
+}

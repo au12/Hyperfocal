@@ -1,0 +1,319 @@
+#!/bin/bash
+# Checks the built tool end to end, from the command line: a card of test photos is
+# planned, imported into a scratch library and a stand-in Immich, imported again, held
+# and delivered, and cleared, with a stand-in Hyperfocal told about it. Run after
+# test.sh (it makes the card) and build.sh.
+#
+#   BIN=path ./check.sh    check another build (default: the app in build/, else build/hfimport-cli)
+set -euo pipefail
+cd "$(dirname "$0")"
+
+if [[ -z "${BIN:-}" ]]; then
+  BIN="build/Hyperfocal Import.app/Contents/MacOS/HyperfocalImport"
+  [[ -x "$BIN" ]] || BIN="build/hfimport-cli"
+fi
+[[ -x "$BIN" ]] || { echo "Nothing to check: build first (build.sh)." >&2; exit 1; }
+[[ -x build/core-tests ]] || { echo "Run test.sh first: it builds the card maker." >&2; exit 1; }
+
+T="$(mktemp -d)"
+SERVER_PID=""
+cleanup() {
+  [[ -n "$SERVER_PID" ]] && kill "$SERVER_PID" 2>/dev/null || true
+  rm -rf "$T"
+}
+trap cleanup EXIT
+
+start_server() { # [mock_servers.py options]
+  : > "$T/port"
+  rm -rf "$T/immich"
+  python3 Tests/mock_servers.py --port 0 --store "$T/immich" "$@" > "$T/port" &
+  SERVER_PID=$!
+  for _ in $(seq 100); do [[ -s "$T/port" ]] && break; sleep 0.1; done
+  URL="http://127.0.0.1:$(head -1 "$T/port")"
+}
+stop_server() {
+  kill "$SERVER_PID" 2>/dev/null || true
+  wait "$SERVER_PID" 2>/dev/null || true
+  SERVER_PID=""
+}
+new_card() { rm -rf "$T/card"; build/core-tests --make-card "$T/card"; }
+new_world() { # a fresh card, library, history and holding folder
+  new_card
+  rm -rf "$T/Photo" "$T/state" "$T/hold"
+  mkdir -p "$T/Photo/Library"
+  LIB="$T/Photo/Library"
+}
+# Runs the tool; prints its JSON; never stops the script (the exit code is in $RC).
+tool() {
+  set +e
+  OUT=$("$BIN" --state "$T/state" --zone UTC --hold-folder "$T/hold" "$@")
+  RC=$?
+  set -e
+}
+# check 'python expression or statements over o (the tool's JSON), rc, lib, card, hold, immich (state)'
+check() {
+  local state="{}"
+  [[ -n "$SERVER_PID" ]] && state=$(curl -fsS "$URL/__state")
+  python3 - "$OUT" "$RC" "$T" "$state" "$1" <<'PY'
+import json, os, sys
+o = json.loads(sys.argv[1]) if sys.argv[1].strip().startswith("{") else sys.argv[1]
+rc, T, immich, code = int(sys.argv[2]), sys.argv[3], json.loads(sys.argv[4]), sys.argv[5]
+def tree(d):
+    out = []
+    for root, dirs, files in os.walk(os.path.join(T, d)):
+        dirs.sort()
+        for f in sorted(files):
+            out.append(os.path.relpath(os.path.join(root, f), os.path.join(T, d)))
+    return sorted(out)
+def by(rel, key="outcome"):
+    return next(r for r in o["results"] if r["rel"] == rel)[key]
+def same(a, b):
+    return open(os.path.join(T, a), "rb").read() == open(os.path.join(T, b), "rb").read()
+lib, card, hold = tree("Photo/Library"), tree("card"), tree("hold")
+counts = o.get("counts", {}) if isinstance(o, dict) else {}
+try:
+    exec(code)
+except AssertionError as e:
+    print("CHECK FAILED:", code.strip())
+    print("  ", e)
+    print("  rc =", rc, "| library:", lib, "| held:", hold)
+    print("  output:", json.dumps(o, indent=1)[:3000] if isinstance(o, dict) else o)
+    sys.exit(1)
+PY
+}
+
+RAW_FILES='["2026/1205/IMG_0001.CR3", "2026/1205/IMG_0002.CR3", "2026/1206/IMG_0003.CR3", "2026/GRIII/12/R0000001.DNG"]'
+
+echo "::group::basics"
+tool --version;           check 'assert rc == 0 and isinstance(o, str) and o.strip(), o'
+tool --help;              check 'assert rc == 0 and "--import SOURCE" in o, o'
+tool --no-such-option;    check 'assert rc == 2 and "Unknown option" in o, o'
+tool --plan;              check 'assert rc == 2, o'
+tool;                     check 'assert rc == 2, o'
+tool --plan "$T/no-card"; check 'assert rc == 1 and "error" in o, o'
+echo "::endgroup::"
+
+echo "::group::plan: where everything would go, and nothing is touched"
+new_world
+tool --plan "$T/card" --library "$LIB"
+check '
+assert rc == 0, rc
+assert o["scanned"].endswith("/DCIM"), o["scanned"]
+plan = {f["rel"]: (f["plan"], f["detail"]) for f in o["files"]}
+assert plan["DCIM/100CANON/IMG_0001.CR3"] == ("copy", "2026/1205/IMG_0001.CR3"), plan
+assert plan["DCIM/100CANON/IMG_0003.CR3"] == ("copy", "2026/1206/IMG_0003.CR3"), plan
+assert plan["DCIM/100RICOH/R0000001.DNG"] == ("copy", "2026/GRIII/12/R0000001.DNG"), plan
+assert plan["DCIM/100CANON/IMG_0001.JPG"] == ("upload", "Immich"), plan
+assert plan["DCIM/100CANON/MVI_0004.MP4"] == ("ignored", ""), plan
+assert o["counts"] == {"copy": 4, "upload": 2, "ignored": 2}, o["counts"]
+gr = next(f for f in o["files"] if f["name"] == "R0000001.DNG")
+assert gr["camera"] == "RICOH GR III" and gr["filed"] == "2026:12:05 09:00:00" and gr["filedBy"] == "exifOriginal" and gr["folder"] == "2026/GRIII/12", gr
+assert lib == [] and not os.path.exists(os.path.join(T, "state")), (lib, "a plan must write nothing")
+'
+tool --plan "$T/card" --library "$T/Photo/Missing"
+check 'assert rc == 0 and "libraryProblem" in o and o["counts"] == {"unchecked": 4, "upload": 2, "ignored": 2}, o'
+tool --plan "$T/card"
+check 'assert rc == 0 and "No library is set" in o["libraryProblem"], o'
+echo "::endgroup::"
+
+echo "::group::import: RAW to the library, pictures to Immich, Hyperfocal told"
+start_server --password hunter2
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --hyperfocal "$URL" --hyperfocal-password hunter2
+check "
+assert rc == 0, rc
+assert lib == $RAW_FILES, lib
+assert same('card/DCIM/100CANON/IMG_0001.CR3', 'Photo/Library/2026/1205/IMG_0001.CR3') and same('card/DCIM/100RICOH/R0000001.DNG', 'Photo/Library/2026/GRIII/12/R0000001.DNG')
+assert counts == {'imported': 4, 'uploaded': 2, 'ignored': 2}, counts
+assert all(r['verified'] for r in o['results'] if r['outcome'] in ('imported', 'uploaded')), o['results']
+assert by('DCIM/100CANON/IMG_0001.JPG', 'detail') == 'Immich'
+assert o['folders'] == {'2026/1205': 2, '2026/1206': 1, '2026/GRIII/12': 1}, o['folders']
+assert sorted(a['name'] for a in immich['assets']) == ['IMG_0001.JPG', 'R0000001.JPG'], immich['assets']
+a = next(a for a in immich['assets'] if a['name'] == 'IMG_0001.JPG')
+assert a['size'] == os.path.getsize(os.path.join(T, 'card/DCIM/100CANON/IMG_0001.JPG'))
+assert a['fields']['fileCreatedAt'] == '2026-12-05T14:03:22.000Z' and a['fields']['deviceId'] == 'Hyperfocal Import', a['fields']
+assert same('card/DCIM/100CANON/IMG_0001.JPG', 'immich/' + a['sha1'] + '-IMG_0001.JPG')
+assert o['rescanAsked'] and immich['rescans'] == [{}] and immich['calls']['login'] == 1, (o, immich['calls'], immich['rescans'])
+assert len(card) == 12, card   # the card is untouched
+"
+echo "::endgroup::"
+
+echo "::group::the card again: nothing is copied or sent twice"
+before=$(curl -fsS "$URL/__state")
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --hyperfocal "$URL" --hyperfocal-password hunter2
+check "
+was = json.loads('''$before''')
+assert rc == 0 and counts == {'present': 6, 'ignored': 2}, counts
+assert all(r['verified'] for r in o['results'] if r['outcome'] == 'present')
+assert lib == $RAW_FILES
+assert immich['calls']['upload'] == was['calls']['upload'] and immich['calls']['check'] == was['calls']['check'], 'Immich should not even be asked'
+assert not o['rescanAsked'] and immich['calls']['rescan'] == was['calls']['rescan'], 'no new photos, no rescan'
+"
+echo "::endgroup::"
+
+echo "::group::with the history lost, the servers themselves say what they have"
+rm -rf "$T/state"
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret
+check "
+assert rc == 0 and counts == {'present': 6, 'ignored': 2}, counts
+assert by('DCIM/100CANON/IMG_0001.CR3', 'verified') is False, 'found by content, not verified by this Mac'
+assert by('DCIM/100CANON/IMG_0001.JPG', 'verified') is True, 'Immich confirmed it by checksum'
+assert len(immich['assets']) == 2 and lib == $RAW_FILES
+"
+echo "::endgroup::"
+
+echo "::group::--delete removes what was verified, and only that"
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --delete
+check "
+assert rc == 0 and o['deleted'] == 2 and o['notDeleted'] == [], o   # the two pictures Immich confirmed
+assert 'DCIM/100CANON/IMG_0001.JPG' not in card and 'DCIM/100CANON/IMG_0001.CR3' in card and 'DCIM/100CANON/MVI_0004.MP4' in card, card
+"
+new_card
+rm -rf "$T/state" "$T/Photo/Library"; mkdir -p "$LIB"
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --delete
+check "
+assert rc == 0 and o['deleted'] == 6, o
+assert card == ['.Spotlight-V100/store.db', 'DCIM/100CANON/._IMG_0001.CR3', 'DCIM/100CANON/MVI_0004.MP4', 'DCIM/CANONMSC/M0100.CTG', 'MISC/thumbs/T0001.JPG', 'System Volume Information/x.CR2'], card
+assert lib == $RAW_FILES
+"
+stop_server
+echo "::endgroup::"
+
+echo "::group::Immich 4 (no device fields), a strict Immich 4, and an upload that goes missing"
+for version in 4 4-strict; do
+  new_world
+  start_server --immich-version "$version"
+  tool --import "$T/card" --library "$LIB" --immich "$URL/api/" --immich-key secret
+  check "assert rc == 0 and counts == {'imported': 4, 'uploaded': 2, 'ignored': 2} and len(immich['assets']) == 2, ('$version', counts, o)"
+  stop_server
+done
+new_world
+start_server --lose-uploads
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret
+check "
+assert rc == 1 and counts.get('failed') == 2 and counts.get('imported') == 4, counts
+assert 'sent again next time' in by('DCIM/100CANON/IMG_0001.JPG', 'detail')
+assert by('DCIM/100CANON/IMG_0001.JPG', 'verified') is False
+"
+stop_server
+echo "::endgroup::"
+
+echo "::group::keys Immich refuses"
+new_world
+start_server
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key wrong
+check "
+assert rc == 1 and counts == {'imported': 4, 'failed': 2, 'ignored': 2}, counts
+assert 'refused the API key' in by('DCIM/100CANON/IMG_0001.JPG', 'detail'), o
+assert immich['calls']['upload'] == 0
+"
+tool --import "$T/card" --library "$LIB" --immich "$URL"
+check "assert rc == 1 and \"Immich isn't set up\" in by('DCIM/100CANON/IMG_0001.JPG', 'detail'), o"
+stop_server
+start_server --read-only-key
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret
+check "assert rc == 1 and 'asset.upload' in by('DCIM/100CANON/IMG_0001.JPG', 'detail'), o"
+stop_server
+echo "::endgroup::"
+
+echo "::group::Hyperfocal that can't be told doesn't fail the import"
+new_world
+start_server --password hunter2
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --hyperfocal "$URL" --hyperfocal-password nope
+check "assert rc == 0 and not o['rescanAsked'] and 'refused the password' in o['rescanProblem'] and counts['imported'] == 4, o"
+new_world
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --hyperfocal "$URL"
+check "assert rc == 0 and 'asks for its password' in o['rescanProblem'], o"
+new_world
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --hyperfocal "http://127.0.0.1:9"
+check "assert rc == 0 and \"Couldn't reach Hyperfocal\" in o['rescanProblem'], o"
+stop_server
+echo "::endgroup::"
+
+echo "::group::servers that can't be reached: stop, or hold on this Mac and deliver later"
+new_world
+tool --import "$T/card" --library "$T/Photo/Missing" --immich "http://127.0.0.1:9" --immich-key secret
+check "
+assert rc == 1 and o['stopped'] and \"couldn't be reached\" in o['problem'], o
+assert counts == {'skipped': 6, 'ignored': 2} and lib == [] and hold == [], (counts, lib, hold)
+"
+tool --import "$T/card" --library "$LIB" --immich "http://127.0.0.1:9" --immich-key secret
+check "
+assert rc == 1 and o['stopped'] and 'Immich' in o['problem'], o
+assert counts == {'imported': 4, 'skipped': 2, 'ignored': 2}, counts   # the RAW files still went
+"
+new_world
+tool --import "$T/card" --library "$T/Photo/Missing" --immich "http://127.0.0.1:9" --immich-key secret --hold-if-unreachable
+check "
+assert rc == 0 and not o['stopped'] and counts == {'held': 6, 'ignored': 2}, (rc, counts)
+assert hold == ['2026/1205/IMG_0001.CR3', '2026/1205/IMG_0002.CR3', '2026/1206/IMG_0003.CR3', '2026/GRIII/12/R0000001.DNG', 'Immich/IMG_0001.JPG', 'Immich/R0000001.JPG'], hold
+assert not any(r['verified'] for r in o['results']), 'held photos are not safe to delete from the card'
+assert lib == []
+"
+tool --import "$T/card" --library "$T/Photo/Missing" --immich "http://127.0.0.1:9" --immich-key secret --hold-if-unreachable --delete
+check "assert rc == 0 and o['deleted'] == 0 and len(card) == 12, (o, card)"
+tool --deliver --library "$T/Photo/Missing" --immich "http://127.0.0.1:9" --immich-key secret
+check "assert rc == 1 and o['stillHeld'] == 6 and len(hold) == 6, o"
+start_server --password hunter2
+tool --deliver --library "$LIB" --immich "$URL" --immich-key secret --hyperfocal "$URL" --hyperfocal-password hunter2
+check "
+assert rc == 0 and counts == {'imported': 4, 'uploaded': 2} and o['stillHeld'] == 0, (rc, counts, o)
+assert lib == $RAW_FILES and hold == [], (lib, hold)
+assert same('card/DCIM/100CANON/IMG_0002.CR3', 'Photo/Library/2026/1205/IMG_0002.CR3')
+assert sorted(a['name'] for a in immich['assets']) == ['IMG_0001.JPG', 'R0000001.JPG']
+assert next(a for a in immich['assets'] if a['name'] == 'IMG_0001.JPG')['fields']['fileCreatedAt'] == '2026-12-05T14:03:22.000Z'
+assert o['rescanAsked'] and immich['rescans'] == [{}]
+"
+tool --deliver --library "$LIB" --immich "$URL" --immich-key secret
+check "assert rc == 0 and o['results'] == [] and o['stillHeld'] == 0, o"
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --delete
+check "assert rc == 0 and counts == {'present': 6, 'ignored': 2} and o['deleted'] == 6, (counts, o)   # delivered, so now they may go"
+stop_server
+echo "::endgroup::"
+
+echo "::group::--hold: always to this Mac first"
+new_world
+start_server
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --hold
+check "assert rc == 0 and counts == {'held': 6, 'ignored': 2} and lib == [] and immich['assets'] == [] and len(hold) == 6, (counts, lib, hold)"
+tool --plan "$T/card" --library "$LIB" --hold
+check "assert o['counts'] == {'held': 6, 'ignored': 2}, o['counts']"
+tool --deliver --library "$LIB" --immich "$URL" --immich-key secret
+check "assert rc == 0 and counts == {'imported': 4, 'uploaded': 2} and hold == [] and lib == $RAW_FILES, (counts, hold, lib)"
+stop_server
+echo "::endgroup::"
+
+echo "::group::settings made in the app apply to the command line"
+new_world
+start_server
+mkdir -p "$T/state"
+cat > "$T/state/settings.json" <<JSON
+{"libraryPath": "$LIB", "immichURL": "$URL", "rules": {"defaultFolder": "{YYYY}/{YYYY}-{MM}-{DD}", "cameras": [{"match": "gr iii", "folder": "Ricoh/{YY}{MM}"}]}}
+JSON
+HFIMPORT_IMMICH_KEY=secret tool --import "$T/card"
+check "
+assert rc == 0 and counts == {'imported': 4, 'uploaded': 2, 'ignored': 2}, counts
+assert lib == ['2026/2026-12-05/IMG_0001.CR3', '2026/2026-12-05/IMG_0002.CR3', '2026/2026-12-06/IMG_0003.CR3', 'Ricoh/2612/R0000001.DNG'], lib
+"
+stop_server
+echo "::endgroup::"
+
+if [[ -n "${HFIMPORT_SAMPLES:-}" && -d "$HFIMPORT_SAMPLES" ]]; then
+  echo "::group::real camera files from $HFIMPORT_SAMPLES"
+  new_world
+  rm -rf "$T/card"; mkdir -p "$T/card/DCIM/100MIXED"
+  cp "$HFIMPORT_SAMPLES"/* "$T/card/DCIM/100MIXED/"
+  tool --import "$T/card" --library "$LIB"
+  check "
+print('  ', lib)
+want = {'GR3.DNG': '2019/GRIII/04', 'GR3x.DNG': '2022/GRIII/05', 'R6.CR3': '2021/0512', 'R.CR3': '2021/0510', '5DSR.CR2': '2019/0122', '1DX.CR2': '2012/0906'}
+have = {os.path.basename(p): os.path.dirname(p) for p in lib}
+for name, folder in want.items():
+    if os.path.exists(os.path.join(T, 'card/DCIM/100MIXED', name)):
+        assert have.get(name) == folder, (name, have.get(name), folder)
+        assert same('card/DCIM/100MIXED/' + name, 'Photo/Library/' + folder + '/' + name)
+assert counts.get('failed', 0) == 0 and counts.get('imported', 0) == len(lib) and len(lib) >= 1, counts
+"
+  echo "::endgroup::"
+fi
+
+echo "✓ check.sh passed ($BIN)"
