@@ -1,10 +1,10 @@
 // Open in your editor: a photo's original, straight from the share as this computer
 // mounts it, opened in a Mac app (DxO PhotoLab, Photoshop…) or shown in Finder.
 //
-// A web page can't start an app, so a small Mac app does it: Hyperfocal Opener (mac/ in
-// the repo) handles hyperfocal:// links. A link carries this computer's library folder
+// A web page can't start an app, so a Mac app does it: Hyperfocal Import (mac-import/ in
+// the repo; until v0.6 a separate app, Hyperfocal Opener) handles hyperfocal:// links. A link carries this computer's library folder
 // (settings.localRoot, kept per browser: each computer mounts the share somewhere else)
-// and each photo's path inside the library. The opener checks that every path stays in a
+// and each photo's path inside the library. The app checks that every path stays in a
 // folder you allowed, opens only image files, and only with apps you allowed.
 //
 //   hyperfocal://open?v=1&root=/Volumes/Photo/Library&app=DxO%20PhotoLab&p=2019/Trip/IMG_1.CR3&p=…
@@ -19,8 +19,8 @@ import { api } from './api';
 // A cycle (the dialog's Open in section uses this module), safe: read only on a click.
 import { settingsNav } from '../components/SettingsDialog.svelte';
 
-/** Where to get the opener (its README has the one-line install). */
-export const OPENER_URL = 'https://github.com/au12/Hyperfocal/tree/main/mac#readme';
+/** Where to get the Mac app (its README has the one-line install). */
+export const OPENER_URL = 'https://github.com/au12/Hyperfocal/tree/main/mac-import#open-in-your-editor';
 
 /** Photos one link opens at most: an editor opening hundreds of files one by one is not
  * what anyone wants, and links stay well under what browsers pass on. */
@@ -104,7 +104,7 @@ let watching: (() => void) | null = null;
 /** The hint is given once per page: it is a hint, not a nag. */
 let hinted = false;
 
-/** Browsers say nothing when no app handles a link. Until the opener has once taken the
+/** Browsers say nothing when no app handles a link. Until the Mac app has once taken the
  * focus on this browser, a link that leaves the page in focus for a few seconds gets a
  * hint about installing it. */
 function watch() {
@@ -126,7 +126,7 @@ function watch() {
     if (!left && !hinted) {
       hinted = true;
       store.toast(
-        'If nothing opened, Hyperfocal Opener isn’t installed on this Mac yet (or the browser is waiting for you to allow it).',
+        'If nothing opened, Hyperfocal Import isn’t installed on this Mac yet (or the browser is waiting for you to allow it).',
         'info',
         { label: 'Get it', run: () => window.open(OPENER_URL, '_blank', 'noopener') },
         9000,
@@ -203,7 +203,7 @@ class OpenIn {
   /** Opens the photos (default: the ones acted on) in an editor (default: the first). */
   open = (app = this.editor(), ids?: number[]) => {
     if (!isMac) {
-      store.toast('Opening in an editor needs Hyperfocal Opener on a Mac. Copy path works here.', 'info');
+      store.toast('Opening in an editor needs Hyperfocal Import on a Mac. Copy path works here.', 'info');
       return;
     }
     if (!app) {
@@ -244,7 +244,7 @@ class OpenIn {
     else go(r);
   };
 
-  /** Shows the library folder itself in Finder: checks the folder and the opener. */
+  /** Shows the library folder itself in Finder: checks the folder and the Mac app. */
   test = () => {
     const root = this.root();
     if (!root) return;

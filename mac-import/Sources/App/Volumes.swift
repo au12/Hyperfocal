@@ -102,14 +102,13 @@ enum InsertAgent {
         if arguments.first != program { _ = set(true) }
     }
 
-    /// What the agent runs: if a camera card is mounted and the app isn't open, open it on that card.
+    /// What the agent runs: if a camera card is mounted, open the app on that card. A copy
+    /// that is already running takes it from there: with its window open it sees the card
+    /// itself, and one that was started unseen for a link from Hyperfocal opens its window.
     static func cardInserted() -> Int32 {
         guard let card = Volumes.list().first(where: { $0.isCard }) else { return 0 }
         let bundle = Bundle.main.bundlePath
         guard bundle.hasSuffix(".app") else { return 0 }
-        let mine = Bundle.main.bundleIdentifier ?? "com.au12.hyperfocal-import"
-        let me = ProcessInfo.processInfo.processIdentifier
-        if NSRunningApplication.runningApplications(withBundleIdentifier: mine).contains(where: { $0.processIdentifier != me }) { return 0 }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         p.arguments = ["-a", bundle, "--args", "--card", card.path]

@@ -281,17 +281,17 @@ Lenticular opens in a new tab with the frames and its verdict on the burst; you 
 
 Opens a photo's original in DxO PhotoLab, Photoshop, Capture One or any other Mac app, or shows it in Finder, straight from the share as your Mac mounts it. Nothing is downloaded or copied, so the editor works on the original and its sidecars (DxO's `.dop`, for example) land next to it. Hyperfocal already moves a photo's `IMG_1234.CR3.dop` along with it on a reject or restore.
 
-1. Install **Hyperfocal Opener**, a small Mac app, once on each Mac: `curl -fsSL https://raw.githubusercontent.com/au12/Hyperfocal/main/mac/get.sh | bash`. A web page can't start an app; the opener handles Hyperfocal's `hyperfocal://` links.
+1. Install **Hyperfocal Import**, a Mac app, once on each Mac: `curl -fsSL https://raw.githubusercontent.com/au12/Hyperfocal/main/mac-import/get.sh | bash`. A web page can't start an app; this one handles Hyperfocal's `hyperfocal://` links, without opening a window, and mounts the library's share first when it has dropped. (It also [imports cards](#import-a-card-mac), which you don't have to set up to use Open in. Until v0.6 a separate app, Hyperfocal Opener, did the opening; the same line replaces it.)
 2. In **Settings → Open in**, set *Library folder on this computer* (for example `/Volumes/Photo/Library`; kept per browser) and the editors. `DxO PhotoLab` opens the newest version installed. Use **Test** to check the folder.
 3. Press **⌘E**, or use the open button in the single view, the selection's ⋯ menu, or the info panel's File section. The ▾ next to the button has the other editors, *Show in Finder* and *Copy path*.
 
-The first time, the browser asks to open the opener (Chrome: tick *Always allow*), and the opener asks you to allow the folder and each editor. It only opens image files inside folders you allowed, never follows a symlink out of them, and changes nothing. *Copy path* works on any computer without the opener. More in [mac/README.md](mac/README.md).
+The first time, the browser asks to open Hyperfocal Import (Chrome: tick *Always allow*), and the app asks you to allow the folder and each editor. It only opens image files inside folders you allowed, never follows a symlink out of them, and changes nothing. *Copy path* works on any computer without the app. More in [mac-import/README.md](mac-import/README.md#open-in-your-editor).
 
 If the editor writes XMP (DxO PhotoLab's metadata sync, for example), it shares `IMG_1234.xmp` with Hyperfocal and Excire: check that it keeps Hyperfocal's fields (picks, faces, people) before turning that on.
 
 ## Import a card (Mac)
 
-**Hyperfocal Import** is a Mac app for the way in: put a card in your laptop and its RAW photos are filed in the library by the date they were taken (`2026/1205`, or a folder per camera such as `2026/GRIII/12`), its JPEGs go to Immich, and videos stay on the card.
+**Hyperfocal Import**, the same Mac app that [opens photos in your editor](#open-in-your-editor-mac), is also the way in: put a card in your laptop and its RAW photos are filed in the library by the date they were taken (`2026/1205`, or a folder per camera such as `2026/GRIII/12`), its JPEGs go to Immich, and videos stay on the card.
 
 - It mounts the library's share again when it has dropped, before it reads or writes anything.
 - It shows where every file will go before copying, reads each copy back and compares it with the card, never replaces a file, and doesn't bring back a photo you rejected here.
@@ -663,9 +663,8 @@ cargo +nightly fuzz run xmp corpus/xmp seeds/xmp -- -max_total_time=60
 # image
 docker build -t hyperfocal .
 
-# the Mac apps (Swift; each folder's README has the details)
-mac/test.sh && mac/build.sh && mac/check.sh                       # Hyperfocal Opener
-mac-import/test.sh && mac-import/build.sh && mac-import/check.sh  # Hyperfocal Import (test.sh and check.sh also run on Linux)
+# the Mac app (Swift; its README has the details)
+mac-import/test.sh && mac-import/build.sh && mac-import/check.sh && mac-import/check-open.sh  # Hyperfocal Import, the Mac app (test.sh and check.sh also run on Linux)
 
 # release: notes in docs/releases/v0.2.0.md, then bump the version (Cargo, npm) and commit
 scripts/release.sh 0.2.0 && git push origin HEAD:main

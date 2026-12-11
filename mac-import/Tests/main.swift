@@ -1,5 +1,6 @@
-// Tests of the import core (Sources/Core): reading capture dates and cameras, filing
-// rules, the verified copy, duplicates, holding and delivering. No XCTest needed:
+// Tests of the core (Sources/Core): reading capture dates and cameras, filing rules,
+// the verified copy, duplicates, holding and delivering; Open in's links are tested in
+// OpenInTests.swift. No XCTest needed:
 //   mac-import/test.sh
 
 import Foundation
@@ -322,6 +323,17 @@ do {
     expect(s.expectedLibraryPath == "/Volumes/Photo/Library", "expected path from the share: \(s.expectedLibraryPath)")
     s.libraryPath = "/Volumes/Photo/Library/"
     expect(s.expectedLibraryPath == "/Volumes/Photo/Library", "expected path as set")
+    // Open in: would connecting the library's share bring a folder back?
+    expect(s.expectedSharePoint == "/Volumes/Photo", "where the share is mounted: \(s.expectedSharePoint)")
+    expect(s.shareHolds("/Volumes/Photo/Library") && s.shareHolds("/Volumes/Photo") && s.shareHolds("/Volumes/Photo/Other/2019"), "folders on the share")
+    expect(!s.shareHolds("/Volumes/Photo2/Library") && !s.shareHolds("/Volumes") && !s.shareHolds("/") && !s.shareHolds("/Users/adam/Pictures"), "folders elsewhere")
+    var whole = s
+    whole.folder = ""
+    whole.libraryPath = "/Volumes/Photo"
+    expect(whole.expectedSharePoint == "/Volumes/Photo" && whole.shareHolds("/Volumes/Photo/2019"), "a share that is the library itself")
+    var onDisk = Settings()
+    onDisk.libraryPath = "/Volumes/Disk/Library"
+    expect(onDisk.expectedSharePoint == "" && !onDisk.shareHolds("/Volumes/Disk/Library"), "a library on a disk has no share to connect")
     expect(smbURL(server: "tower.local", share: "Photo Library", user: "") == "smb://tower.local/Photo%20Library", "share with a space, no user")
     expect(smbURL(server: "nas", share: "p", user: "a b@c") == "smb://a%20b%40c@nas/p", "user with odd characters")
     expect(smbURL(server: "fe80::1", share: "p", user: "") == "smb://[fe80::1]/p", "IPv6 address")
@@ -1057,6 +1069,8 @@ do {
     expect(plural(1, "photo") == "1 photo" && plural(3, "photo") == "3 photos" && plural(2, "copy", "copies") == "2 copies", "plurals")
     expect(joinPath("a", "b") == "a/b" && joinPath("a/", "b") == "a/b" && joinPath("", "b") == "b" && joinPath("a", "") == "a", "paths")
 }
+
+openInTests()
 
 print(failures == 0 ? "✓ \(count) checks passed" : "✗ \(failures) of \(count) checks failed")
 exit(failures == 0 ? 0 : 1)

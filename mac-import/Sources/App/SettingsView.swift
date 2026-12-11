@@ -1,38 +1,120 @@
-// The settings window: where the library is, how photos are filed, the servers, and
-// what happens around an import.
+// The settings window: where the library is, how photos are filed, the servers, what
+// Hyperfocal's Open in may use, and what happens around an import.
 
 import AppKit
 import SwiftUI
 
+enum SettingsPane: Int, CaseIterable, Identifiable {
+    case library
+    case folders
+    case servers
+    case openIn
+    case general
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .library: return "Library"
+        case .folders: return "Folders"
+        case .servers: return "Immich & Hyperfocal"
+        case .openIn: return "Open in"
+        case .general: return "General"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .library: return "externaldrive"
+        case .folders: return "folder"
+        case .servers: return "network"
+        case .openIn: return "arrow.up.forward.app"
+        case .general: return "gearshape"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .library: return "Where your photos are kept, and the share it is on."
+        case .folders: return "Where a photo is filed, by camera and by the date it was taken."
+        case .servers: return "Where JPEGs go, and who is told about new photos."
+        case .openIn: return "Opening a photo from Hyperfocal in your editor."
+        case .general: return "What happens around an import."
+        }
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var model: AppModel
-    @State var tab = 0
-
-    private let titles = ["Library", "Folders", "Immich & Hyperfocal", "General"]
+    @State var pane: SettingsPane
 
     var body: some View {
-        VStack(spacing: 0) {
-            Picker("Section", selection: $tab) {
-                ForEach(0..<titles.count, id: \.self) { i in
-                    Text(titles[i]).tag(i)
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(SettingsPane.allCases) { item in
+                    SidebarItem(pane: item, selected: item == pane) { pane = item }
                 }
+                Spacer(minLength: 0)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.horizontal, 20)
-            .padding(.top, 14)
-            .padding(.bottom, 4)
-            Group {
-                switch tab {
-                case 0: LibrarySettings(model: model)
-                case 1: FolderSettings(model: model)
-                case 2: ServerSettings(model: model)
-                default: GeneralSettings(model: model)
+            .padding(10)
+            .frame(width: 204)
+            .frame(maxHeight: .infinity)
+            .background(Theme.shell)
+            Rectangle().fill(Theme.border).frame(width: 1)
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(pane.title).font(.system(size: 18, weight: .semibold))
+                    Text(pane.summary).font(.system(size: 12)).foregroundColor(Theme.text2)
                 }
+                .padding(.horizontal, 22)
+                .padding(.top, 16)
+                .padding(.bottom, 4)
+                detail.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.bg)
         }
-        .frame(width: 640, height: 600)
+        .foregroundColor(Theme.text)
+        .tint(Theme.accent)
+        .frame(width: 820, height: 640)
+    }
+
+    @ViewBuilder private var detail: some View {
+        switch pane {
+        case .library: LibrarySettings(model: model)
+        case .folders: FolderSettings(model: model)
+        case .servers: ServerSettings(model: model)
+        case .openIn: OpenInSettings()
+        case .general: GeneralSettings(model: model)
+        }
+    }
+}
+
+private struct SidebarItem: View {
+    let pane: SettingsPane
+    let selected: Bool
+    let choose: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: choose) {
+            HStack(spacing: 9) {
+                Image(systemName: pane.symbol)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(selected ? Theme.accent : Theme.text2)
+                    .frame(width: 20)
+                Text(pane.title)
+                    .font(.system(size: 13, weight: selected ? .medium : .regular))
+                    .foregroundColor(selected ? Theme.text : Theme.text2)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 32)
+            .background(selected ? Theme.accentBgStrong : (hovering ? Theme.surface2 : Color.clear))
+            .clipShape(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
     }
 }
 
@@ -40,8 +122,9 @@ struct SettingsView: View {
 private struct Hint: View {
     let text: String
     init(_ text: String) { self.text = text }
+
     var body: some View {
-        Text(text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(text).font(.system(size: 12)).foregroundColor(Theme.text2).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -52,16 +135,20 @@ private struct TestRow: View {
     let enabled: Bool
     let action: () -> Void
 
+    private var passed: Bool { (model.tests[name] ?? "").hasPrefix("✓") }
+
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Button("Test") { action() }.disabled(!enabled || model.testing.contains(name))
+        HStack(alignment: .center, spacing: 10) {
+            Button("Test") { action() }
+                .hf(.secondary, .small)
+                .disabled(!enabled || model.testing.contains(name))
             if model.testing.contains(name) {
                 ProgressView().controlSize(.small)
             }
             if let result = model.tests[name] {
                 Text(result)
-                    .font(.callout)
-                    .foregroundStyle(result.hasPrefix("✓") ? Color.green : Color.red)
+                    .font(.system(size: 12))
+                    .foregroundColor(passed ? Theme.positive : Theme.negative)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -70,20 +157,31 @@ private struct TestRow: View {
     }
 }
 
+/// The settings' forms, on the window's own background.
+private struct SettingsForm: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+    }
+}
+
 struct LibrarySettings: View {
     @ObservedObject var model: AppModel
+
+    private var chosen: String { model.settings.expectedLibraryPath }
 
     var body: some View {
         Form {
             Section {
                 LabeledContent("Library folder") {
                     HStack {
-                        Text(model.settings.expectedLibraryPath.isEmpty ? "Not chosen" : model.settings.expectedLibraryPath)
-                            .foregroundStyle(model.settings.expectedLibraryPath.isEmpty ? Color.secondary : Color.primary)
+                        Text(chosen.isEmpty ? "Not chosen" : chosen)
+                            .foregroundColor(chosen.isEmpty ? Theme.text3 : Theme.text)
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .textSelection(.enabled)
-                        Button("Choose…") { model.chooseLibraryFolder() }
+                        Button("Choose…") { model.chooseLibraryFolder() }.hf(.secondary, .small)
                     }
                 }
                 Hint("The folder that holds your year folders, for example /Volumes/Photo/Library. Connect the share in Finder once and choose the folder here: the share's details below are read from it.")
@@ -93,13 +191,13 @@ struct LibrarySettings: View {
                 TextField("Share", text: $model.settings.share, prompt: Text("Photo"))
                 TextField("Name", text: $model.settings.user, prompt: Text("your name on the server"))
                 TextField("Folder in the share", text: $model.settings.folder, prompt: Text("Library"))
-                Hint("Before photos are read or written, the share is mounted from this server if it isn't already. Put the server's address here (not its name) to always connect by address. macOS asks for the password the first time and keeps it in your keychain; this app never sees it. Leave Server empty for a library on a disk.")
+                Hint("Before photos are read, written or opened from Hyperfocal, the share is mounted from this server if it isn't already. Put the server's address here (not its name) to always connect by address. macOS asks for the password the first time and keeps it in your keychain; this app never sees it. Leave Server empty for a library on a disk.")
             }
             Section {
                 TestRow(model: model, name: "library", enabled: model.settings.hasLibrary) { model.testLibrary() }
             }
         }
-        .formStyle(.grouped)
+        .modifier(SettingsForm())
     }
 }
 
@@ -125,6 +223,10 @@ struct FolderSettings: View {
             set: { if i < model.settings.rules.cameras.count { model.settings.rules.cameras[i].folder = $0 } })
     }
 
+    private func remove(_ i: Int) {
+        if i < model.settings.rules.cameras.count { model.settings.rules.cameras.remove(at: i) }
+    }
+
     var body: some View {
         Form {
             Section("RAW photos") {
@@ -136,24 +238,19 @@ struct FolderSettings: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             TextField("Camera", text: matchBinding(i), prompt: Text("GR III")).labelsHidden().frame(width: 150)
-                            Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                            Image(systemName: "arrow.right").foregroundColor(Theme.text3)
                             TextField("Folder", text: folderBinding(i), prompt: Text("{YYYY}/GRIII/{MM}")).labelsHidden()
-                            Button {
-                                if i < model.settings.rules.cameras.count { model.settings.rules.cameras.remove(at: i) }
-                            } label: {
-                                Image(systemName: "minus.circle")
-                            }
-                            .buttonStyle(.borderless)
-                            .help("Remove this camera")
+                            IconButton(symbol: "minus.circle", help: "Remove this camera") { remove(i) }
                         }
                         if i < model.settings.rules.cameras.count, let problem = folderTemplateProblem(model.settings.rules.cameras[i].folder) {
-                            Text(problem).font(.callout).foregroundStyle(.red)
+                            Text(problem).font(.system(size: 12)).foregroundColor(Theme.negative)
                         }
                     }
                 }
                 Button("Add a Camera") {
                     model.settings.rules.cameras.append(CameraRule(match: "", folder: "{YYYY}/{MM}{DD}"))
                 }
+                .hf(.secondary, .small)
                 Hint("A camera matches when its name, as the photo records it (“RICOH GR III”, “Canon EOS R6”), contains the text on the left; capitals don't matter. {YYYY}, {YY}, {MM} and {DD} stand for the date the photo was taken, from its EXIF capture time. A photo without one is filed by the file's creation date, and failing that by the day of the import.")
             }
             Section("JPEG and HEIF pictures") {
@@ -164,7 +261,7 @@ struct FolderSettings: View {
                 Hint("A photo you rejected in Hyperfocal sits in this folder beside the others. It counts as imported, so a card that still holds it doesn't bring it back.")
             }
         }
-        .formStyle(.grouped)
+        .modifier(SettingsForm())
     }
 }
 
@@ -186,7 +283,67 @@ struct ServerSettings: View {
                 TestRow(model: model, name: "hyperfocal", enabled: !model.settings.hyperfocalURL.trimmed.isEmpty) { model.testHyperfocal() }
             }
         }
-        .formStyle(.grouped)
+        .modifier(SettingsForm())
+    }
+}
+
+/// What Hyperfocal's Open in may use on this Mac: the folders and apps allowed so far.
+struct OpenInSettings: View {
+    @State private var roots: [String] = []
+    @State private var apps: [String] = []
+    @State private var isHandler = true
+    @State private var otherHandler = ""
+
+    private func refresh() {
+        roots = Allowed.roots
+        apps = Allowed.apps.map { OpenIn.shownName(forAllowed: $0) }
+        isHandler = OpenIn.isHandler
+        otherHandler = OpenIn.handler().map { OpenIn.finderName($0) } ?? ""
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("Links from Hyperfocal") {
+                    if isHandler {
+                        Label("Open with this app", systemImage: "checkmark.circle.fill").foregroundColor(Theme.positive)
+                    } else {
+                        HStack(spacing: 8) {
+                            Text(otherHandler.isEmpty ? "Not taken by any app" : "Go to \(otherHandler)").foregroundColor(Theme.critical)
+                            Button("Use This App") { OpenIn.claimLinks { refresh() } }.hf(.secondary, .small)
+                        }
+                    }
+                }
+                Hint("In Hyperfocal, Open in (⌘E) and Show in Finder open a photo's original straight from the library, in the editor you chose. This app does the opening, with no window: it connects the library's share first when it has dropped. The library folder and the editors are set in Hyperfocal, under Settings → Open in.")
+            }
+            Section("Allowed folders") {
+                if roots.isEmpty {
+                    Text("None yet").foregroundColor(Theme.text3)
+                }
+                ForEach(roots, id: \.self) { root in
+                    Label(root, systemImage: "folder").lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                }
+            }
+            Section("Allowed apps") {
+                if apps.isEmpty {
+                    Text("None yet").foregroundColor(Theme.text3)
+                }
+                ForEach(apps, id: \.self) { app in
+                    Label(app, systemImage: "app")
+                }
+            }
+            Section {
+                Button("Forget Allowed Folders and Apps") {
+                    Allowed.forget()
+                    refresh()
+                }
+                .hf(.secondary, .small)
+                .disabled(roots.isEmpty && apps.isEmpty)
+                Hint("Any web page can fire a link, so you are asked once for each folder and each app. Only image files inside an allowed folder are ever opened, and nothing is changed, moved or deleted.")
+            }
+        }
+        .modifier(SettingsForm())
+        .onAppear { refresh() }
     }
 }
 
@@ -225,19 +382,20 @@ struct GeneralSettings: View {
                             try? FileManager.default.createDirectory(atPath: model.holdFolder, withIntermediateDirectories: true)
                             model.revealHeld()
                         }
+                        .hf(.secondary, .small)
                     }
                 }
                 Hint("Held photos are copied and checked like any other, laid out as they will be in the library, and sent on whenever the server can be reached while the app is open. They are never deleted from the card until they are on the server.")
             }
             Section("History") {
                 HStack {
-                    Button("Forget What Was Imported…") { confirmForget = true }
-                    Button("Show Log") { model.openLog() }
+                    Button("Forget What Was Imported…") { confirmForget = true }.hf(.secondary, .small)
+                    Button("Show Log") { model.openLog() }.hf(.secondary, .small)
                 }
                 Hint("The app remembers every photo it imported, so a card that is read again adds nothing, even when a photo has since been moved or rejected. Forgetting this makes it go by what is in the folders alone.")
             }
         }
-        .formStyle(.grouped)
+        .modifier(SettingsForm())
         .alert("Forget what was imported?", isPresented: $confirmForget) {
             Button("Forget", role: .destructive) { model.forgetHistory() }
             Button("Cancel", role: .cancel) {}

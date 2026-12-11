@@ -2,8 +2,8 @@
 # Checks the parts of the built app that only exist on a Mac and that check.sh can't
 # reach: a card as macOS mounts one (a FAT disk image), a HEIF picture read through
 # ImageIO, and, with SHARE=1, the library on a share that is mounted, dropped, mounted
-# again, and that stops answering (this Mac's own file sharing with guest access;
-# needs sudo). Run after test.sh and build.sh.
+# again (by an import, and by a link from Hyperfocal), and that stops answering (this
+# Mac's own file sharing with guest access; needs sudo). Run after test.sh and build.sh.
 #
 #   HFIMPORT_FULL_SAMPLE=whole-raw-file ./check-mac.sh      (see Tests/samples.sh)
 #   SHARE=1 ./check-mac.sh
@@ -185,6 +185,35 @@ assert open(os.path.join(T, 'src/DCIM/100CANON/IMG_0001.CR3'), 'rb').read() == o
   check "assert rc == 0 and o['library'] == '/Volumes/$SHARE_NAME/Library' and any('Connecting' in n for n in o['notes']), o"
   tool --import "$T/src"
   check "assert o['counts'].get('present') == 4, o['counts']"
+
+  if [[ -n "${CI:-}" ]]; then
+    echo "— a link from Hyperfocal (Open in) for a photo on the share, which has dropped: connected first, then shown"
+    # The app itself takes the link and reads its own settings: point them at this share
+    # (on the build machine only), and allow the folder as a person would have.
+    APP_STATE="$HOME/Library/Application Support/Hyperfocal Import"
+    LOG="$HOME/Library/Logs/Hyperfocal Import/import.log"
+    mkdir -p "$APP_STATE"
+    cp "$T/state/settings.json" "$APP_STATE/settings.json"
+    defaults write com.au12.hyperfocal-import allowedRoots -array "/Volumes/$SHARE_NAME/Library"
+    pkill -9 -x HyperfocalImport 2>/dev/null || true
+    umount "/Volumes/$SHARE_NAME"
+    [[ ! -d "/Volumes/$SHARE_NAME/Library" ]]
+    before=$(grep -c "Open in: showed 1 photo in Finder" "$LOG" 2>/dev/null || true)
+    open -a "$PWD/build/Hyperfocal Import.app" --env HFIMPORT_NO_KEYCHAIN=1 --env HFIMPORT_ALLOW_LOOPBACK=1 \
+      "hyperfocal://reveal?v=1&root=%2FVolumes%2F$SHARE_NAME%2FLibrary&p=2026%2F1205%2FIMG_0001.CR3"
+    shown=""
+    for _ in $(seq 80); do
+      now=$(grep -c "Open in: showed 1 photo in Finder" "$LOG" 2>/dev/null || true)
+      if [[ "${now:-0}" -gt "${before:-0}" ]]; then shown=1; break; fi
+      sleep 0.5
+    done
+    tail -5 "$LOG" || true
+    pkill -9 -x HyperfocalImport 2>/dev/null || true
+    rm -f "${APP_STATE:?}/settings.json"
+    defaults delete com.au12.hyperfocal-import allowedRoots >/dev/null 2>&1 || true
+    [[ -n "$shown" ]] || { echo "The link didn't show the photo within 40 seconds."; exit 1; }
+    [[ -d "/Volumes/$SHARE_NAME/Library" ]] || { echo "The link didn't connect the share."; exit 1; }
+  fi
 
   echo "— the server stops answering: the dead mount is cleared, and the reason is reported"
   sudo launchctl unload -w /System/Library/LaunchDaemons/com.apple.smbd.plist 2>/dev/null || true

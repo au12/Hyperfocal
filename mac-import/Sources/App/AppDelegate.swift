@@ -1,54 +1,179 @@
-// The app itself: its two windows and its menus.
+// The app itself. Opened to import, it has a window, settings and menus. Started for a
+// link from Hyperfocal (Open in), it has nothing to see: no window, no Dock icon, and
+// it quits by itself a little after the last link.
 
 import AppKit
 import SwiftUI
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    let model = AppModel()
-    private var window: NSWindow!
+private extension NSToolbarItem.Identifier {
+    static let brand = NSToolbarItem.Identifier("brand")
+    static let settings = NSToolbarItem.Identifier("settings")
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDelegate {
+    /// The import's state. It exists only once the window does: started for a link, the
+    /// app reads no keychain, watches no cards and delivers nothing.
+    private var model: AppModel?
+    private var window: NSWindow?
     private var settingsWindow: NSWindow?
     private let card: String?
-    /// Open the settings at this tab on launch (the screenshots in Tests/window.sh).
-    private let settingsTab: Int?
+    /// Open the settings at this pane on launch (the screenshots in Tests/window.sh).
+    private let settingsPane: Int?
 
-    init(card: String?, settingsTab: Int? = nil) {
+    private let links = LinkHandler()
+    private var linkArrived = false
+    private var quitTimer: Timer?
+    private var quitRequests: DispatchSourceSignal?
+    private var giveUpWaiting = false
+
+    init(card: String?, settingsPane: Int? = nil) {
         self.card = card
-        self.settingsTab = settingsTab
+        self.settingsPane = settingsPane
         super.init()
     }
 
+    // MARK: Starting
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // Hyperfocal's darkroom, whatever the system's appearance.
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        // Before launch completes, so the link that started the app arrives here too.
+        NSAppleEventManager.shared().setEventHandler(
+            self, andSelector: #selector(getURL(_:reply:)), forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL))
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        listenForQuitRequests()
+        links.finished = { [weak self] in self?.linkFinished() }
+        Allowed.adoptOpenerApprovals()
+        OpenIn.claimLinks()
+
+        if card != nil || settingsPane != nil {
+            showMainWindow()
+            return
+        }
+        // Started for a link: stay in the background.
+        if linkArrived { return }
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        if let e = event, e.eventClass == AEEventClass(kInternetEventClass), e.eventID == AEEventID(kAEGetURL) { return }
+        // Opened by a person (Finder, Spotlight, the Dock).
+        if let e = event, e.eventClass == AEEventClass(kCoreEventClass), e.eventID == AEEventID(kAEOpenApplication) {
+            showMainWindow()
+            return
+        }
+        // No telling what started it: give a link a moment to arrive before opening the window.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self = self, !self.linkArrived else { return }
+            self.showMainWindow()
+        }
+    }
+
+    /// install.sh asks a running copy to quit (SIGTERM) before it replaces the app. The
+    /// request is turned down while an import runs.
+    private func listenForQuitRequests() {
+        signal(SIGTERM, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        source.setEventHandler { [weak self] in
+            if let model = self?.model, model.phase == .importing { return }
+            NSApp.terminate(nil)
+        }
+        source.resume()
+        quitRequests = source
+    }
+
+    // MARK: Links from Hyperfocal (Open in)
+
+    @objc func getURL(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
+        linkArrived = true
+        quitTimer?.invalidate()
+        guard let text = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue, let url = URL(string: text) else {
+            linkFinished()
+            return
+        }
+        links.handle(url)
+    }
+
+    /// With no window open, the app quits a while after the last link.
+    private func linkFinished() {
+        guard window == nil else { return }
+        quitTimer?.invalidate()
+        quitTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self] _ in
+            guard let self = self, self.window == nil, !self.links.isBusy else { return }
+            NSApp.terminate(nil)
+        }
+    }
+
+    // MARK: The window
+
+    private func showMainWindow() {
+        if let window = window {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        quitTimer?.invalidate()
+        quitTimer = nil
+        // Until now the app was a background item (it may have been started for a link).
+        let wasActive = NSApp.isActive
+        NSApp.setActivationPolicy(.regular)
         buildMenu()
+
+        let model = AppModel()
+        self.model = model
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 900, height: 640), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered,
+            contentRect: NSRect(x: 0, y: 0, width: 960, height: 680), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered,
             defer: false)
         window.title = "Hyperfocal Import"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        window.backgroundColor = Theme.nsShell
         window.isReleasedWhenClosed = false
+        window.contentMinSize = NSSize(width: 860, height: 580)
+        let toolbar = NSToolbar(identifier: "HyperfocalImportMain")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        toolbar.allowsUserCustomization = false
+        window.toolbar = toolbar
+        window.toolbarStyle = .unified
         window.contentView = NSHostingView(rootView: MainView(model: model))
         window.delegate = self
-        if !window.setFrameUsingName("HyperfocalImportMain") { window.center() }
-        window.setFrameAutosaveName("HyperfocalImportMain")
+        if !window.setFrameUsingName("HyperfocalImportWindow") { window.center() }
+        window.setFrameAutosaveName("HyperfocalImportWindow")
         self.window = window
         model.window = window
         model.showSettings = { [weak self] in self?.showSettings() }
         window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if wasActive {
+            // An app that turns from a background item into an ordinary one while it is
+            // in front keeps the previous app's menu bar until it comes to the front anew.
+            NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.activate(options: [])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                NSApp.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil)
+            }
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
         model.start(card: card)
-        if settingsTab != nil || !model.settings.hasLibrary {
+        if settingsPane != nil || !model.settings.hasLibrary {
             showSettings()
         }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        // Started for a link there is no window, and an answered alert is not a reason to quit.
+        window != nil
+    }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { window.makeKeyAndOrderFront(nil) }
+        if window == nil || !flag { showMainWindow() }
         return true
     }
 
     /// Asks whether to stop the running import. When the answer is yes, the import is told
     /// to stop and the app quits by itself once it has (so no copy is cut off mid-file).
-    private func stopAndQuitIfConfirmed() {
+    private func stopAndQuitIfConfirmed(_ model: AppModel) {
         let alert = NSAlert()
         alert.messageText = "An import is running"
         alert.informativeText = "Photos already copied stay copied. The rest stay on the card and are picked up the next time it is read."
@@ -64,19 +189,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    private var giveUpWaiting = false
-
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if sender === window && model.phase == .importing {
-            if !model.quitAfterStop { stopAndQuitIfConfirmed() }
+        if sender === window, let model = model, model.phase == .importing {
+            if !model.quitAfterStop { stopAndQuitIfConfirmed(model) }
             return false
         }
         return true
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let model = model else { return .terminateNow }
         if model.phase == .importing && !giveUpWaiting {
-            if !model.quitAfterStop { stopAndQuitIfConfirmed() }
+            if !model.quitAfterStop { stopAndQuitIfConfirmed(model) }
             return .terminateCancel
         }
         model.saveNow()
@@ -85,14 +209,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return .terminateNow
     }
 
+    // MARK: The title bar
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.brand, .flexibleSpace, .settings]
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.brand, .flexibleSpace, .settings]
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        if itemIdentifier == .brand {
+            let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+            let view = NSHostingView(rootView: BrandMark())
+            view.frame.size = view.fittingSize
+            item.view = view
+            item.label = "Hyperfocal Import"
+            return item
+        }
+        if itemIdentifier == .settings {
+            let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+            item.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings")
+            item.label = "Settings"
+            item.toolTip = "Settings"
+            item.isBordered = true
+            item.target = self
+            item.action = #selector(showSettings)
+            return item
+        }
+        return nil
+    }
+
     // MARK: Settings window
 
     @objc func showSettings() {
+        guard let model = model else { return }
         if settingsWindow == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 600), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 640), styleMask: [.titled, .closable], backing: .buffered, defer: false)
             w.title = "Hyperfocal Import Settings"
+            w.titlebarAppearsTransparent = true
+            w.titlebarSeparatorStyle = .none
+            w.backgroundColor = Theme.nsShell
             w.isReleasedWhenClosed = false
-            w.contentView = NSHostingView(rootView: SettingsView(model: model, tab: settingsTab ?? 0))
+            let pane = SettingsPane(rawValue: settingsPane ?? 0) ?? .library
+            w.contentView = NSHostingView(rootView: SettingsView(model: model, pane: pane))
             w.center()
             settingsWindow = w
         }
@@ -102,12 +263,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     // MARK: Menus
 
-    @objc private func chooseFolder() { model.chooseFolder() }
-    @objc private func readAgain() { model.readAgain() }
-    @objc private func deliverHeld() { model.deliver(manual: true) }
-    @objc private func showHeld() { model.revealHeld() }
-    @objc private func showLog() { model.openLog() }
-    @objc private func showMain() { window.makeKeyAndOrderFront(nil) }
+    @objc private func chooseFolder() { model?.chooseFolder() }
+    @objc private func readAgain() { model?.readAgain() }
+    @objc private func deliverHeld() { model?.deliver(manual: true) }
+    @objc private func showHeld() { model?.revealHeld() }
+    @objc private func showLog() { model?.openLog() }
+    @objc private func showMain() { window?.makeKeyAndOrderFront(nil) }
 
     @objc private func showHelp() {
         if let url = URL(string: "https://github.com/au12/Hyperfocal/tree/main/mac-import#readme") {

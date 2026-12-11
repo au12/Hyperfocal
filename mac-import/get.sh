@@ -1,5 +1,6 @@
 #!/bin/bash
-# One-line install of Hyperfocal Import (the Mac app that files a card's photos in the library):
+# One-line install of Hyperfocal Import, the Mac app that files a card's photos in the
+# library and opens photos from Hyperfocal in your editor (Open in):
 #   curl -fsSL https://raw.githubusercontent.com/au12/Hyperfocal/main/mac-import/get.sh | bash
 set -euo pipefail
 TMP="$(mktemp -d)"
