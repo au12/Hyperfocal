@@ -18,7 +18,12 @@ MOUNT=""
 SERVER_PID=""
 SHARE_NAME="HFImportCheck$$"
 SHARED=""
+AGENT_ON=""
 cleanup() {
+  if [[ -n "$AGENT_ON" ]]; then
+    HFIMPORT_NO_KEYCHAIN=1 "$BIN" --open-on-insert off >/dev/null 2>&1 || true
+    pkill -x HyperfocalImport 2>/dev/null || true
+  fi
   [[ -n "$SERVER_PID" ]] && kill "$SERVER_PID" 2>/dev/null || true
   [[ -n "$MOUNT" ]] && hdiutil detach "$MOUNT" -force >/dev/null 2>&1 || true
   if [[ -n "$SHARED" ]]; then
@@ -211,14 +216,19 @@ fi
 
 if [[ "${AGENT:-}" == "1" ]]; then
   echo "::group::opening when a card goes in (the background item)"
-  set +e; OUT=$(HFIMPORT_NO_KEYCHAIN=1 "$BIN" --open-on-insert on); RC=$?; set -e
-  echo "$OUT"
-  check "assert rc == 0 and o['on'] is True and os.path.exists(o['item']), o"
-  launchctl print "gui/$(id -u)/com.au12.hyperfocal-import.inserted" 2>&1 | sed -n '1,12p' || true
+  # The card is made first, with the item still off, so that inserting it is one clean event.
   hdiutil create -quiet -size 48m -fs "MS-DOS FAT32" -volname HFCARD2 "$T/card2.dmg"
   MOUNT=$(hdiutil attach "$T/card2.dmg" | awk -F'\t' '/\/Volumes\//{print $NF}' | tail -1)
   cp -R "$T/src/DCIM" "$MOUNT/"
   hdiutil detach "$MOUNT" >/dev/null
+  MOUNT=""
+
+  AGENT_ON=1
+  set +e; OUT=$(HFIMPORT_NO_KEYCHAIN=1 "$BIN" --open-on-insert on); RC=$?; set -e
+  echo "$OUT"
+  check "assert rc == 0 and o['on'] is True and os.path.exists(o['item']), o"
+  launchctl print "gui/$(id -u)/com.au12.hyperfocal-import.inserted" 2>&1 | sed -n '1,12p' || true
+
   # Insert it: the item should open the app on the card.
   MOUNT=$(hdiutil attach "$T/card2.dmg" | awk -F'\t' '/\/Volumes\//{print $NF}' | tail -1)
   opened=""
@@ -227,9 +237,11 @@ if [[ "${AGENT:-}" == "1" ]]; then
     sleep 0.5
   done
   ps ax -o pid,command | grep -i "[H]yperfocalImport" || true
-  pkill -x HyperfocalImport 2>/dev/null || true
   set +e; OUT=$(HFIMPORT_NO_KEYCHAIN=1 "$BIN" --open-on-insert off); RC=$?; set -e
+  AGENT_ON=""
   check "assert rc == 0 and o['on'] is False and not os.path.exists(o['item']), o"
+  pkill -x HyperfocalImport 2>/dev/null || true
+  sleep 1
   hdiutil detach "$MOUNT" -force >/dev/null 2>&1 || true
   MOUNT=""
   [[ -n "$opened" ]] || { echo "The app wasn't opened by the background item within 30 seconds."; exit 1; }

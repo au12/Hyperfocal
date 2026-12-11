@@ -25,6 +25,7 @@ finish() {
 }
 trap finish EXIT
 
+pkill -x HyperfocalImport 2>/dev/null || true   # a copy left open would keep its own settings
 build/core-tests --make-card "$T/card"
 mkdir -p "$T/Photo/Library" "$STATE"
 python3 Tests/mock_servers.py --port 0 --store "$T/immich" > "$T/port" &
@@ -108,8 +109,14 @@ launch --card "$T/big"
 shot 7-slow 8
 quit
 
-echo "→ a card and a library that are volumes: read, imported, and the card ejected"
+echo "→ a card and a library that are volumes: the preview, the question, and the card ejected"
 : > "$STATE/imported.jsonl"   # a new library, so nothing in it was imported before
+kill "$SERVER_PID" 2>/dev/null || true
+: > "$T/port"
+python3 Tests/mock_servers.py --port 0 --store "$T/immich2" > "$T/port" &
+SERVER_PID=$!
+for _ in $(seq 100); do [[ -s "$T/port" ]] && break; sleep 0.1; done
+URL="http://127.0.0.1:$(head -1 "$T/port")"
 hdiutil create -quiet -size 64m -fs ExFAT -volname EOS_DIGITAL "$T/eos.dmg"
 hdiutil create -quiet -size 64m -fs APFS -volname Photo "$T/photo.dmg"
 CARD=$(hdiutil attach "$T/eos.dmg" | awk -F'\t' '/\/Volumes\//{print $NF}' | tail -1)
@@ -121,12 +128,23 @@ settings false true "$LIBVOL/Library"
 launch --card "$CARD"
 shot 8-card-preview 8
 quit
+
+settings true true "$LIBVOL/Library"
+launch --card "$CARD"
+shot 9-card-asking 14
+quit
+cmp -s "$T/card/DCIM/100CANON/IMG_0001.CR3" "$LIBVOL/Library/2026/1205/IMG_0001.CR3" || { echo "::error::The import from the card volume didn't reach the library volume"; FAILED=1; }
+[[ -f "$CARD/DCIM/100CANON/IMG_0001.CR3" ]] || { echo "::error::The card was changed while its question was unanswered"; FAILED=1; }
+
+# Once more from nothing, with no question and the card ejected at the end.
+: > "$STATE/imported.jsonl"
+find "${LIBVOL:?}/Library" -mindepth 1 -delete
 EJECT=true settings true false "$LIBVOL/Library"
 launch --card "$CARD"
-shot 9-card-done 14
+shot 10-card-ejected 14
 quit
 ls -R "$LIBVOL/Library" || true
-cmp -s "$T/card/DCIM/100CANON/IMG_0001.CR3" "$LIBVOL/Library/2026/1205/IMG_0001.CR3" || { echo "::error::The import from the card volume didn't reach the library volume"; FAILED=1; }
+cmp -s "$T/card/DCIM/100RICOH/R0000001.DNG" "$LIBVOL/Library/2026/GRIII/12/R0000001.DNG" || { echo "::error::The second import from the card volume didn't reach the library volume"; FAILED=1; }
 if [[ -d "$CARD/DCIM" ]]; then
   echo "::error::The card wasn't ejected after a clean import"
   FAILED=1
