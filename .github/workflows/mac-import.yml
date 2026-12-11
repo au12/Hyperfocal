@@ -1,0 +1,121 @@
+name: Mac import
+
+# Hyperfocal Import (mac-import/): the Mac app that files a card's RAW photos in the
+# library and sends its JPEGs to Immich. Tests the import core, builds the app
+# (universal), runs imports end to end from the command line and through the window,
+# and on main publishes HyperfocalImport.zip to the rolling `import-latest`
+# pre-release that mac-import/get.sh installs from. A pre-release, so it never shows as
+# Hyperfocal's latest release.
+
+on:
+  push:
+    branches: [main]
+    paths: [mac-import/**, assets/icon-512.png, .github/workflows/mac-import.yml]
+  pull_request:
+    paths: [mac-import/**, assets/icon-512.png, .github/workflows/mac-import.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write # the import-latest pre-release
+
+concurrency:
+  group: mac-import-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VERSION: 1.0.${{ github.run_number }}
+  BUILD: ${{ github.run_number }}
+
+jobs:
+  build:
+    name: Test, build and publish
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Real camera files (CC0, raw.pixls.us), kept between runs
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/samples
+            ${{ runner.temp }}/samples-full
+          key: hfimport-samples-v1
+
+      - name: Fetch the camera files that are missing
+        run: mac-import/Tests/samples.sh "$RUNNER_TEMP/samples"
+
+      - name: Unit tests
+        timeout-minutes: 12
+        run: |
+          xcrun swiftc --version
+          HFIMPORT_SAMPLES="$RUNNER_TEMP/samples" mac-import/test.sh
+
+      - name: Build
+        timeout-minutes: 12
+        run: |
+          mac-import/build.sh
+          app="mac-import/build/Hyperfocal Import.app"
+          lipo "$app/Contents/MacOS/HyperfocalImport" -verify_arch arm64 x86_64
+          codesign --verify --strict "$app"
+          test "$("$app/Contents/MacOS/HyperfocalImport" --version)" = "$VERSION"
+
+      - name: Imports end to end, from the command line
+        timeout-minutes: 12
+        run: HFIMPORT_SAMPLES="$RUNNER_TEMP/samples" mac-import/check.sh
+
+      - name: A card as macOS mounts it, and a HEIF picture
+        timeout-minutes: 12
+        run: HFIMPORT_FULL_SAMPLE="$RUNNER_TEMP/samples-full/R6.CR3" mac-import/check-mac.sh
+
+      - name: The library on a share that drops and comes back
+        timeout-minutes: 12
+        continue-on-error: true
+        run: SHARE=1 mac-import/check-mac.sh
+
+      - name: Opening when a card goes in
+        timeout-minutes: 12
+        continue-on-error: true
+        run: AGENT=1 mac-import/check-mac.sh
+
+      - name: The window
+        timeout-minutes: 12
+        run: mac-import/Tests/window.sh "$RUNNER_TEMP/window"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window
+          path: ${{ runner.temp }}/window
+          if-no-files-found: ignore
+
+      - name: Package
+        run: |
+          mkdir -p dist/HyperfocalImport
+          ditto "mac-import/build/Hyperfocal Import.app" "dist/HyperfocalImport/Hyperfocal Import.app"
+          cp mac-import/install.sh mac-import/uninstall.sh dist/HyperfocalImport/
+          (cd dist && ditto -c -k --keepParent HyperfocalImport HyperfocalImport.zip)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HyperfocalImport
+          path: dist/HyperfocalImport.zip
+
+      - name: Publish the import-latest pre-release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete import-latest --yes --cleanup-tag 2> /dev/null || true
+          gh release create import-latest dist/HyperfocalImport.zip \
+            --prerelease --latest=false --target "$GITHUB_SHA" \
+            --title "Hyperfocal Import for Mac (latest build)" \
+            --notes "Hyperfocal Import $VERSION, built from ${GITHUB_SHA::7}: the Mac app that files a card's RAW photos in the library and sends its JPEGs to Immich.
+
+          Install or update, in Terminal:
+
+          \`\`\`
+          curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/mac-import/get.sh | bash
+          \`\`\`
+
+          See [mac-import/README.md](https://github.com/${GITHUB_REPOSITORY}/tree/main/mac-import#readme)."

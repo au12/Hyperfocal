@@ -20,6 +20,7 @@ Hyperfocal indexes a plain `Year/Event` folder library of RAW files (CR2, CR3, D
 - [Send to Immich](#send-to-immich)
 - [Send to Lenticular](#send-to-lenticular)
 - [Open in your editor (Mac)](#open-in-your-editor-mac)
+- [Import a card (Mac)](#import-a-card-mac)
 - [Safety](#safety)
 - [Screenshots](#screenshots)
 - [Install on Unraid](#install-on-unraid)
@@ -287,6 +288,19 @@ Opens a photo's original in DxO PhotoLab, Photoshop, Capture One or any other Ma
 The first time, the browser asks to open the opener (Chrome: tick *Always allow*), and the opener asks you to allow the folder and each editor. It only opens image files inside folders you allowed, never follows a symlink out of them, and changes nothing. *Copy path* works on any computer without the opener. More in [mac/README.md](mac/README.md).
 
 If the editor writes XMP (DxO PhotoLab's metadata sync, for example), it shares `IMG_1234.xmp` with Hyperfocal and Excire: check that it keeps Hyperfocal's fields (picks, faces, people) before turning that on.
+
+## Import a card (Mac)
+
+**Hyperfocal Import** is a Mac app for the way in: put a card in your laptop and its RAW photos are filed in the library by the date they were taken (`2026/1205`, or a folder per camera such as `2026/GRIII/12`), its JPEGs go to Immich, and videos stay on the card.
+
+- It mounts the library's share again when it has dropped, before it reads or writes anything.
+- It shows where every file will go before copying, reads each copy back and compares it with the card, never replaces a file, and doesn't bring back a photo you rejected here.
+- When the server is slow or away it can hold an import on the laptop and deliver it later.
+- When it is done it asks whether to clear the imported photos off the card (No unless you say so), and asks Hyperfocal to look for the new photos.
+
+Install: `curl -fsSL https://raw.githubusercontent.com/au12/Hyperfocal/main/mac-import/get.sh | bash`. See [mac-import/README.md](mac-import/README.md).
+
+![Hyperfocal Import: the preview of a card](docs/screenshots/import-preview.png)
 
 ## Safety
 
@@ -648,6 +662,10 @@ cargo +nightly fuzz run xmp corpus/xmp seeds/xmp -- -max_total_time=60
 
 # image
 docker build -t hyperfocal .
+
+# the Mac apps (Swift; each folder's README has the details)
+mac/test.sh && mac/build.sh && mac/check.sh                       # Hyperfocal Opener
+mac-import/test.sh && mac-import/build.sh && mac-import/check.sh  # Hyperfocal Import (test.sh and check.sh also run on Linux)
 
 # release: notes in docs/releases/v0.2.0.md, then bump the version (Cargo, npm) and commit
 scripts/release.sh 0.2.0 && git push origin HEAD:main

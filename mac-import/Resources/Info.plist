@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>com.au12.hyperfocal-import</string>
+	<key>CFBundleName</key>
+	<string>Hyperfocal Import</string>
+	<key>CFBundleDisplayName</key>
+	<string>Hyperfocal Import</string>
+	<key>CFBundleExecutable</key>
+	<string>HyperfocalImport</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>__VERSION__</string>
+	<key>CFBundleVersion</key>
+	<string>__BUILD__</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.photography</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>Part of Hyperfocal. MIT License.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Hyperfocal Import reads the photos on your camera cards, and deletes imported ones from a card only when you say so.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Hyperfocal Import files your photos in your library on the server's share.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Hyperfocal Import connects to your server on this network: the library's share, Immich and Hyperfocal.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Hyperfocal Import reads photos from the folder you chose, or files them in the library folder you chose.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Hyperfocal Import reads photos from the folder you chose, or files them in the library folder you chose.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Hyperfocal Import reads photos from the folder you chose, or files them in the library folder you chose.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+</dict>
+</plist>

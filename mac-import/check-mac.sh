@@ -1,0 +1,251 @@
+#!/bin/bash
+# Checks the parts of the built app that only exist on a Mac and that check.sh can't
+# reach: a card as macOS mounts one (a FAT disk image), a HEIF picture read through
+# ImageIO, and, with SHARE=1, the library on a share that is mounted, dropped, mounted
+# again, and that stops answering (this Mac's own file sharing with guest access;
+# needs sudo). Run after test.sh and build.sh.
+#
+#   HFIMPORT_FULL_SAMPLE=whole-raw-file ./check-mac.sh      (see Tests/samples.sh)
+#   SHARE=1 ./check-mac.sh
+set -euo pipefail
+cd "$(dirname "$0")"
+BIN="$PWD/build/Hyperfocal Import.app/Contents/MacOS/HyperfocalImport"
+[[ -x "$BIN" ]] || { echo "Build first (build.sh)." >&2; exit 1; }
+[[ -x build/core-tests ]] || { echo "Run test.sh first: it builds the card maker." >&2; exit 1; }
+
+T="$(mktemp -d)"
+MOUNT=""
+SERVER_PID=""
+SHARE_NAME="HFImportCheck$$"
+SHARED=""
+AGENT_ON=""
+cleanup() {
+  if [[ -n "$AGENT_ON" ]]; then
+    HFIMPORT_NO_KEYCHAIN=1 "$BIN" --open-on-insert off >/dev/null 2>&1 || true
+    pkill -x HyperfocalImport 2>/dev/null || true
+  fi
+  [[ -n "$SERVER_PID" ]] && kill "$SERVER_PID" 2>/dev/null || true
+  [[ -n "$MOUNT" ]] && hdiutil detach "$MOUNT" -force >/dev/null 2>&1 || true
+  if [[ -n "$SHARED" ]]; then
+    umount -f "/Volumes/$SHARE_NAME" 2>/dev/null || true
+    sudo sharing -r "$SHARE_NAME" 2>/dev/null || true
+    # (sudo: what the guest wrote through the share isn't this user's to delete)
+    sudo rm -rf "/Users/Shared/${SHARE_NAME:?}"
+  fi
+  rm -rf "${T:?}"
+}
+trap cleanup EXIT
+
+tool() {
+  set +e
+  OUT=$(HFIMPORT_NO_KEYCHAIN=1 "$BIN" --state "$T/state" --zone UTC --hold-folder "$T/hold" "$@")
+  RC=$?
+  set -e
+}
+# check 'python over o (the tool's JSON), rc and tree(folder)'
+check() {
+  python3 - "$OUT" "$RC" "$T" "$1" <<'PY'
+import json, os, sys
+o = json.loads(sys.argv[1]) if sys.argv[1].strip()[:1] in ("{", "[") else sys.argv[1]
+rc, T, code = int(sys.argv[2]), sys.argv[3], sys.argv[4]
+def tree(d):
+    base = d if d.startswith("/") else os.path.join(T, d)
+    out = []
+    for root, dirs, files in os.walk(base):
+        for f in files:
+            out.append(os.path.relpath(os.path.join(root, f), base))
+    return sorted(out)
+try:
+    exec(code)
+except AssertionError as e:
+    print("CHECK FAILED:", code.strip())
+    print("  ", e)
+    print("  rc =", rc)
+    print("  output:", o if isinstance(o, str) else json.dumps(o, indent=1)[:4000])
+    sys.exit(1)
+PY
+}
+
+build/core-tests --make-card "$T/src"
+mkdir -p "$T/Photo/Library"
+LIB="$T/Photo/Library"
+
+echo "::group::a card as macOS mounts it (FAT disk image)"
+hdiutil create -quiet -size 48m -fs "MS-DOS FAT32" -volname HFCARD "$T/card.dmg"
+MOUNT=$(hdiutil attach "$T/card.dmg" | awk -F'\t' '/\/Volumes\//{print $NF}' | tail -1)
+echo "mounted at $MOUNT"
+[[ -d "$MOUNT" ]]
+cp -R "$T/src/DCIM" "$MOUNT/"
+# A RAW file with nothing readable in it: it is filed by the file's own date.
+head -c 3000 /dev/urandom > "$MOUNT/DCIM/100CANON/NODATE.CR2"
+touch -t 202311141000 "$MOUNT/DCIM/100CANON/NODATE.CR2"
+if command -v SetFile >/dev/null 2>&1; then SetFile -d "11/14/2023 10:00:00" "$MOUNT/DCIM/100CANON/NODATE.CR2" || true; fi
+ls -lU "$MOUNT/DCIM/100CANON" || true
+
+set +e; OUT=$("$BIN" --volumes); RC=$?; set -e
+check "
+print(o)
+mine = [v for v in o if v['path'] == '$MOUNT']
+assert rc == 0 and len(mine) == 1 and mine[0]['card'] and not mine[0]['readOnly'], o
+"
+tool --plan "$MOUNT" --library "$LIB" --immich "http://127.0.0.1:9"
+check "
+assert rc == 0 and o['counts'] == {'copy': 5, 'upload': 2, 'ignored': 2}, o['counts']
+plan = {f['name']: f for f in o['files']}
+assert plan['IMG_0001.CR3']['detail'] == '2026/1205/IMG_0001.CR3' and plan['R0000001.DNG']['detail'] == '2026/GRIII/12/R0000001.DNG', plan
+n = plan['NODATE.CR2']
+print('undated file:', n['filed'], n['filedBy'], n['folder'])
+assert n['filedBy'] in ('fileCreated', 'fileModified') and n['folder'] == '2023/1114', n
+assert not any(f['name'].startswith('._') for f in o['files']), 'hidden twins must be skipped'
+"
+python3 Tests/mock_servers.py --port 0 --store "$T/immich" > "$T/port" &
+SERVER_PID=$!
+for _ in $(seq 100); do [[ -s "$T/port" ]] && break; sleep 0.1; done
+URL="http://127.0.0.1:$(head -1 "$T/port")"
+tool --import "$MOUNT" --library "$LIB" --immich "$URL" --immich-key secret --delete
+check "
+assert rc == 0 and o['counts'] == {'imported': 5, 'uploaded': 2, 'ignored': 2}, o['counts']
+assert o['deleted'] == 7 and o['notDeleted'] == [], o
+left = [p for p in tree('$MOUNT') if not any(part.startswith('.') for part in p.split('/'))]
+print('left on the card:', left)
+assert sorted(os.path.basename(p) for p in left) == ['M0100.CTG', 'MVI_0004.MP4'], left
+lib = tree('Photo/Library')
+assert lib == ['2023/1114/NODATE.CR2', '2026/1205/IMG_0001.CR3', '2026/1205/IMG_0002.CR3', '2026/1206/IMG_0003.CR3', '2026/GRIII/12/R0000001.DNG'], lib
+"
+tool --import "$MOUNT" --library "$LIB" --immich "$URL" --immich-key secret
+check "assert rc == 0 and o['counts'] == {'ignored': 2}, o['counts']"
+kill "$SERVER_PID" 2>/dev/null || true
+SERVER_PID=""
+hdiutil detach "$MOUNT" >/dev/null
+MOUNT=""
+echo "::endgroup::"
+
+if [[ -n "${HFIMPORT_FULL_SAMPLE:-}" && -s "$HFIMPORT_FULL_SAMPLE" ]]; then
+  echo "::group::a HEIF picture, read through ImageIO"
+  mkdir -p "$T/heif/DCIM/100CANON"
+  if sips -s format heic "$HFIMPORT_FULL_SAMPLE" --out "$T/heif/DCIM/100CANON/IMG_0007.HEIC" >/dev/null 2>&1; then
+    tool --plan "$T/heif" --library "$LIB" --immich "http://127.0.0.1:9"
+    check "
+f = o['files'][0]
+print(f)
+assert f['kind'] == 'picture' and f['plan'] == 'upload', f
+assert f['camera'] == 'Canon EOS R6' and f['filed'] == '2021:05:12 12:18:20' and f['filedBy'] == 'exifOriginal', f
+"
+  else
+    echo "::warning::sips couldn't make a HEIF from the sample; skipped"
+  fi
+  echo "::endgroup::"
+fi
+
+if [[ "${SHARE:-}" == "1" ]]; then
+  echo "::group::the library on a share: mounted, dropped and mounted again"
+  # Under /Users/Shared: the file server can't enter this user's private temporary folder.
+  SHARE_DIR="/Users/Shared/$SHARE_NAME"
+  mkdir -p "$SHARE_DIR/Library"
+  chmod -R 777 "$SHARE_DIR"
+  sudo sysadminctl -smbGuestAccess on 2>&1 | tail -1 || true
+  sudo sharing -a "$SHARE_DIR" -S "$SHARE_NAME" -n "$SHARE_NAME" -s 001 -g 001
+  SHARED=1
+  sudo launchctl load -w /System/Library/LaunchDaemons/com.apple.smbd.plist 2>/dev/null || true
+  sudo launchctl kickstart system/com.apple.smbd 2>/dev/null || true
+  sleep 3
+  sharing -l | sed -n '1,20p' || true
+  # A library of its own, so a history of its own: nothing here was imported into it before.
+  mkdir -p "$T/state"
+  : > "$T/state/imported.jsonl"
+  cat > "$T/state/settings.json" <<JSON
+{"server": "127.0.0.1", "share": "$SHARE_NAME", "user": "guest", "folder": "Library"}
+JSON
+  export HFIMPORT_ALLOW_LOOPBACK=1
+  libcheck() {
+    set +e
+    OUT=$(HFIMPORT_NO_KEYCHAIN=1 "$BIN" --library-check --state "$T/state" --no-ui)
+    RC=$?
+    set -e
+    echo "$OUT"
+  }
+
+  libcheck
+  check "assert rc == 0 and o['library'] == '/Volumes/$SHARE_NAME/Library' and o['writable'] and o['volume']['type'] == 'smbfs', o"
+  libcheck
+  check "assert rc == 0 and o['library'] == '/Volumes/$SHARE_NAME/Library' and o['notes'] == [], ('already mounted: nothing to do', o)"
+
+  tool --import "$T/src"
+  check "
+assert rc == 0 and o['counts'] == {'imported': 4, 'ignored': 4}, o['counts']   # no Immich set up here, so the two pictures stay
+served = tree('$SHARE_DIR/Library')
+assert served == ['2026/1205/IMG_0001.CR3', '2026/1205/IMG_0002.CR3', '2026/1206/IMG_0003.CR3', '2026/GRIII/12/R0000001.DNG'], served
+assert open(os.path.join(T, 'src/DCIM/100CANON/IMG_0001.CR3'), 'rb').read() == open('$SHARE_DIR/Library/2026/1205/IMG_0001.CR3', 'rb').read()
+"
+
+  echo "— the share is disconnected: it is mounted again"
+  umount "/Volumes/$SHARE_NAME"
+  [[ ! -d "/Volumes/$SHARE_NAME/Library" ]]
+  libcheck
+  check "assert rc == 0 and o['library'] == '/Volumes/$SHARE_NAME/Library' and any('Connecting' in n for n in o['notes']), o"
+  tool --import "$T/src"
+  check "assert o['counts'].get('present') == 4, o['counts']"
+
+  echo "— the server stops answering: the dead mount is cleared, and the reason is reported"
+  sudo launchctl unload -w /System/Library/LaunchDaemons/com.apple.smbd.plist 2>/dev/null || true
+  sudo pkill -x smbd 2>/dev/null || true
+  sleep 2
+  libcheck
+  check "assert rc == 1 and 'error' in o, o"
+  tool --import "$T/src"
+  check "assert rc == 1 and o['stopped'] and 'The library' in o['problem'], o"
+  # As if this card had never been imported: forget the history and empty the served folder.
+  : > "$T/state/imported.jsonl"
+  sudo find "${SHARE_DIR:?}/Library" -mindepth 1 -delete
+  tool --import "$T/src" --hold-if-unreachable
+  check "assert rc == 0 and o['counts'].get('held') == 4, o['counts']"
+
+  echo "— the server is back: mounted again, and the held photos are delivered"
+  sudo launchctl load -w /System/Library/LaunchDaemons/com.apple.smbd.plist 2>/dev/null || true
+  sudo launchctl kickstart system/com.apple.smbd 2>/dev/null || true
+  sleep 3
+  libcheck
+  check "assert rc == 0 and o['library'] == '/Volumes/$SHARE_NAME/Library', o"
+  tool --deliver
+  check "
+assert o['counts'].get('imported') == 4, o['counts']
+assert tree('$SHARE_DIR/Library') == ['2026/1205/IMG_0001.CR3', '2026/1205/IMG_0002.CR3', '2026/1206/IMG_0003.CR3', '2026/GRIII/12/R0000001.DNG'], tree('$SHARE_DIR/Library')
+"
+  echo "::endgroup::"
+fi
+
+if [[ "${AGENT:-}" == "1" ]]; then
+  echo "::group::opening when a card goes in (the background item)"
+  # The card is made first, with the item still off, so that inserting it is one clean event.
+  hdiutil create -quiet -size 48m -fs "MS-DOS FAT32" -volname HFCARD2 "$T/card2.dmg"
+  MOUNT=$(hdiutil attach "$T/card2.dmg" | awk -F'\t' '/\/Volumes\//{print $NF}' | tail -1)
+  cp -R "$T/src/DCIM" "$MOUNT/"
+  hdiutil detach "$MOUNT" >/dev/null
+  MOUNT=""
+
+  AGENT_ON=1
+  set +e; OUT=$(HFIMPORT_NO_KEYCHAIN=1 "$BIN" --open-on-insert on); RC=$?; set -e
+  echo "$OUT"
+  check "assert rc == 0 and o['on'] is True and os.path.exists(o['item']), o"
+  launchctl print "gui/$(id -u)/com.au12.hyperfocal-import.inserted" 2>&1 | sed -n '1,12p' || true
+
+  # Insert it: the item should open the app on the card.
+  MOUNT=$(hdiutil attach "$T/card2.dmg" | awk -F'\t' '/\/Volumes\//{print $NF}' | tail -1)
+  opened=""
+  for _ in $(seq 60); do
+    if pgrep -f "HyperfocalImport --card" >/dev/null; then opened=1; break; fi
+    sleep 0.5
+  done
+  ps ax -o pid,command | grep -i "[H]yperfocalImport" || true
+  set +e; OUT=$(HFIMPORT_NO_KEYCHAIN=1 "$BIN" --open-on-insert off); RC=$?; set -e
+  AGENT_ON=""
+  check "assert rc == 0 and o['on'] is False and not os.path.exists(o['item']), o"
+  pkill -x HyperfocalImport 2>/dev/null || true
+  sleep 1
+  hdiutil detach "$MOUNT" -force >/dev/null 2>&1 || true
+  MOUNT=""
+  [[ -n "$opened" ]] || { echo "The app wasn't opened by the background item within 30 seconds."; exit 1; }
+  echo "::endgroup::"
+fi
+
+echo "✓ check-mac.sh passed"
