@@ -1,0 +1,58 @@
+// The command line on a Mac: the core's commands (--plan, --import, --deliver), plus
+// two that look at the Mac itself.
+//
+//   --volumes                         the cards and removable volumes the app sees
+//   --library-check [--state FOLDER] [--no-ui]
+//                                     connect the library as set up (mounting its share) and try writing to it
+
+import Foundation
+
+func runCommandLine(_ arguments: [String]) -> Int32 {
+    func emit(_ object: Any) {
+        if let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]) {
+            print(String(decoding: data, as: UTF8.self))
+        }
+    }
+
+    if arguments.first == "--volumes" {
+        emit(
+            Volumes.list().map { v in
+                ["path": v.path, "name": v.name, "capacity": v.capacity, "card": v.isCard, "readOnly": v.readOnly] as [String: Any]
+            })
+        return 0
+    }
+
+    if arguments.first == "--library-check" {
+        var state = AppPaths.state
+        var ui = true
+        var rest = Array(arguments.dropFirst())
+        while !rest.isEmpty {
+            let a = rest.removeFirst()
+            if a == "--state", !rest.isEmpty {
+                state = rest.removeFirst()
+            } else if a == "--no-ui" {
+                ui = false
+            } else {
+                print("Unknown option \(a).")
+                return 2
+            }
+        }
+        let settings = Settings.load(from: settingsPath(state))
+        var notes: [String] = []
+        do {
+            let path = try LibraryMount.ensure(settings, allowUI: ui) { notes.append($0) }
+            try LibraryMount.checkWritable(path)
+            var object: [String: Any] = ["library": path, "writable": true, "notes": notes]
+            if let v = LibraryMount.volume(of: path) {
+                object["volume"] = ["type": v.type, "on": v.on, "from": v.from]
+            }
+            emit(object)
+            return 0
+        } catch {
+            emit(["error": "\(error)", "notes": notes])
+            return 1
+        }
+    }
+
+    return runTool(arguments, platform: macPlatform()) { print($0) }
+}

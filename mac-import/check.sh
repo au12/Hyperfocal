@@ -19,13 +19,13 @@ T="$(mktemp -d)"
 SERVER_PID=""
 cleanup() {
   [[ -n "$SERVER_PID" ]] && kill "$SERVER_PID" 2>/dev/null || true
-  rm -rf "$T"
+  rm -rf "${T:?}"
 }
 trap cleanup EXIT
 
 start_server() { # [mock_servers.py options]
   : > "$T/port"
-  rm -rf "$T/immich"
+  rm -rf "${T:?}/immich"
   python3 Tests/mock_servers.py --port 0 --store "$T/immich" "$@" > "$T/port" &
   SERVER_PID=$!
   for _ in $(seq 100); do [[ -s "$T/port" ]] && break; sleep 0.1; done
@@ -36,10 +36,10 @@ stop_server() {
   wait "$SERVER_PID" 2>/dev/null || true
   SERVER_PID=""
 }
-new_card() { rm -rf "$T/card"; build/core-tests --make-card "$T/card"; }
+new_card() { rm -rf "${T:?}/card"; build/core-tests --make-card "$T/card"; }
 new_world() { # a fresh card, library, history and holding folder
   new_card
-  rm -rf "$T/Photo" "$T/state" "$T/hold"
+  rm -rf "${T:?}/Photo" "${T:?}/state" "${T:?}/hold"
   mkdir -p "$T/Photo/Library"
   LIB="$T/Photo/Library"
 }
@@ -151,7 +151,7 @@ assert not o['rescanAsked'] and immich['calls']['rescan'] == was['calls']['resca
 echo "::endgroup::"
 
 echo "::group::with the history lost, the servers themselves say what they have"
-rm -rf "$T/state"
+rm -rf "${T:?}/state"
 tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret
 check "
 assert rc == 0 and counts == {'present': 6, 'ignored': 2}, counts
@@ -168,7 +168,7 @@ assert rc == 0 and o['deleted'] == 2 and o['notDeleted'] == [], o   # the two pi
 assert 'DCIM/100CANON/IMG_0001.JPG' not in card and 'DCIM/100CANON/IMG_0001.CR3' in card and 'DCIM/100CANON/MVI_0004.MP4' in card, card
 "
 new_card
-rm -rf "$T/state" "$T/Photo/Library"; mkdir -p "$LIB"
+rm -rf "${T:?}/state" "${T:?}/Photo/Library"; mkdir -p "$LIB"
 tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --delete
 check "
 assert rc == 0 and o['deleted'] == 6, o
@@ -297,11 +297,11 @@ assert lib == ['2026/2026-12-05/IMG_0001.CR3', '2026/2026-12-05/IMG_0002.CR3', '
 stop_server
 echo "::endgroup::"
 
-if [[ -n "${HFIMPORT_SAMPLES:-}" && -d "$HFIMPORT_SAMPLES" ]]; then
+if [[ -n "${HFIMPORT_SAMPLES:-}" && -n "$(find "$HFIMPORT_SAMPLES" -maxdepth 1 -type f ! -name '*.part' 2>/dev/null | head -1)" ]]; then
   echo "::group::real camera files from $HFIMPORT_SAMPLES"
   new_world
-  rm -rf "$T/card"; mkdir -p "$T/card/DCIM/100MIXED"
-  cp "$HFIMPORT_SAMPLES"/* "$T/card/DCIM/100MIXED/"
+  rm -rf "${T:?}/card"; mkdir -p "$T/card/DCIM/100MIXED"
+  find "$HFIMPORT_SAMPLES" -maxdepth 1 \( -type f -o -type l \) ! -name '*.part' -exec cp {} "$T/card/DCIM/100MIXED/" \;
   tool --import "$T/card" --library "$LIB"
   check "
 print('  ', lib)
