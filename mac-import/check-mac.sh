@@ -31,7 +31,7 @@ trap cleanup EXIT
 
 tool() {
   set +e
-  OUT=$("$BIN" --state "$T/state" --zone UTC --hold-folder "$T/hold" "$@")
+  OUT=$(HFIMPORT_NO_KEYCHAIN=1 "$BIN" --state "$T/state" --zone UTC --hold-folder "$T/hold" "$@")
   RC=$?
   set -e
 }
@@ -150,7 +150,7 @@ JSON
   export HFIMPORT_ALLOW_LOOPBACK=1
   libcheck() {
     set +e
-    OUT=$("$BIN" --library-check --state "$T/state" --no-ui)
+    OUT=$(HFIMPORT_NO_KEYCHAIN=1 "$BIN" --library-check --state "$T/state" --no-ui)
     RC=$?
     set -e
     echo "$OUT"

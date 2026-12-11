@@ -13,8 +13,15 @@ if arguments.first == "--inserted" {
     exit(InsertAgent.cardInserted())
 }
 
-let commands: Set<String> = ["--version", "--help", "-h", "--plan", "--import", "--deliver", "--volumes", "--library-check"]
-if arguments.contains(where: { commands.contains($0) }) {
+// Opened as an app: no arguments, the app's own two options, or what the system passes
+// along (-psn…, -NS…, -Apple…). Anything else is the command line, which answers an
+// unknown option with a message instead of opening a window.
+func opensWindow(_ arguments: [String]) -> Bool {
+    guard let first = arguments.first else { return true }
+    return first == "--card" || first == "--settings" || first.hasPrefix("-psn") || first.hasPrefix("-NS") || first.hasPrefix("-Apple")
+}
+
+if !opensWindow(arguments) {
     exit(runCommandLine(arguments))
 }
 

@@ -66,7 +66,12 @@ enum Keychain {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
     }
 
+    /// HFIMPORT_NO_KEYCHAIN=1 leaves the keychain alone (the checks set it, so that they
+    /// neither see a real key nor wait on a locked keychain).
+    static let disabled = ProcessInfo.processInfo.environment["HFIMPORT_NO_KEYCHAIN"] == "1"
+
     static func get(_ account: String) -> String? {
+        if disabled { return nil }
         var q = query(account)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -78,6 +83,7 @@ enum Keychain {
     /// Stores a secret; an empty one removes it. False when the keychain refused.
     @discardableResult
     static func set(_ account: String, _ value: String) -> Bool {
+        if disabled { return true }
         let q = query(account)
         if value.isEmpty {
             let status = SecItemDelete(q as CFDictionary)

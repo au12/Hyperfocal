@@ -30,6 +30,7 @@ jobs:
   build:
     name: Test, build and publish
     runs-on: macos-15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -45,11 +46,13 @@ jobs:
         run: mac-import/Tests/samples.sh "$RUNNER_TEMP/samples"
 
       - name: Unit tests
+        timeout-minutes: 12
         run: |
           xcrun swiftc --version
           HFIMPORT_SAMPLES="$RUNNER_TEMP/samples" mac-import/test.sh
 
       - name: Build
+        timeout-minutes: 12
         run: |
           mac-import/build.sh
           app="mac-import/build/Hyperfocal Import.app"
@@ -58,16 +61,20 @@ jobs:
           test "$("$app/Contents/MacOS/HyperfocalImport" --version)" = "$VERSION"
 
       - name: Imports end to end, from the command line
+        timeout-minutes: 12
         run: HFIMPORT_SAMPLES="$RUNNER_TEMP/samples" mac-import/check.sh
 
       - name: A card as macOS mounts it, and a HEIF picture
+        timeout-minutes: 12
         run: HFIMPORT_FULL_SAMPLE="$RUNNER_TEMP/samples-full/R6.CR3" mac-import/check-mac.sh
 
       - name: The library on a share that drops and comes back
+        timeout-minutes: 12
         continue-on-error: true
         run: SHARE=1 mac-import/check-mac.sh
 
       - name: The window
+        timeout-minutes: 12
         run: mac-import/Tests/window.sh "$RUNNER_TEMP/window"
 
       - uses: actions/upload-artifact@v4

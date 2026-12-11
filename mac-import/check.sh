@@ -46,7 +46,7 @@ new_world() { # a fresh card, library, history and holding folder
 # Runs the tool; prints its JSON; never stops the script (the exit code is in $RC).
 tool() {
   set +e
-  OUT=$("$BIN" --state "$T/state" --zone UTC --hold-folder "$T/hold" "$@")
+  OUT=$(HFIMPORT_NO_KEYCHAIN=1 "$BIN" --state "$T/state" --zone UTC --hold-folder "$T/hold" "$@")
   RC=$?
   set -e
 }

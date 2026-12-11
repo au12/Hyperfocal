@@ -33,7 +33,7 @@ settings() { # autoImport askDelete
 {"libraryPath": "$T/Photo/Library", "immichURL": "$URL", "hyperfocalURL": "$URL", "autoImport": $1, "askDelete": $2, "ejectWhenDone": false, "holdFolder": "$T/hold"}
 JSON
 }
-launch() { open "$APP" --env HFIMPORT_IMMICH_KEY=secret --args "$@"; }
+launch() { open "$APP" --env HFIMPORT_IMMICH_KEY=secret --env HFIMPORT_NO_KEYCHAIN=1 --args "$@"; }
 shot() { # name, seconds to wait first
   sleep "$2"
   if pgrep -x HyperfocalImport >/dev/null; then
