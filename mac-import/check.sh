@@ -70,6 +70,8 @@ def by(rel, key="outcome"):
 def same(a, b):
     return open(os.path.join(T, a), "rb").read() == open(os.path.join(T, b), "rb").read()
 lib, card, hold = tree("Photo/Library"), tree("card"), tree("hold")
+# On a Mac, deleting a file takes its "._" twin along; compare cards without those.
+plain = [p for p in card if not os.path.basename(p).startswith("._")]
 counts = o.get("counts", {}) if isinstance(o, dict) else {}
 try:
     exec(code)
@@ -172,7 +174,7 @@ rm -rf "${T:?}/state" "${T:?}/Photo/Library"; mkdir -p "$LIB"
 tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --delete
 check "
 assert rc == 0 and o['deleted'] == 6, o
-assert card == ['.Spotlight-V100/store.db', 'DCIM/100CANON/._IMG_0001.CR3', 'DCIM/100CANON/MVI_0004.MP4', 'DCIM/CANONMSC/M0100.CTG', 'MISC/thumbs/T0001.JPG', 'System Volume Information/x.CR2'], card
+assert plain == ['.Spotlight-V100/store.db', 'DCIM/100CANON/MVI_0004.MP4', 'DCIM/CANONMSC/M0100.CTG', 'MISC/thumbs/T0001.JPG', 'System Volume Information/x.CR2'], card
 assert lib == $RAW_FILES
 "
 stop_server

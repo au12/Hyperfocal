@@ -1012,9 +1012,11 @@ do {
     card.write(raw2, filler(77))
     let d = deleteFromCard(run.summary.deletable)
     expect(d.deleted == 3 && d.failed.count == 1 && d.failed[0].name == "IMG_0002.CR3", "three deleted, the changed one kept: \(d)")
+    // (On a Mac, deleting a file takes its "._" twin along, which holds nothing but that file's Finder details.)
+    let left = card.tree().filter { !($0 as NSString).lastPathComponent.hasPrefix("._") }
     expect(
-        card.tree() == [".Spotlight-V100/store.db", "DCIM/100CANON/._IMG_0001.CR3", "DCIM/100CANON/IMG_0001.JPG", "DCIM/100CANON/IMG_0002.CR3", "DCIM/100CANON/MVI_0004.MP4", "DCIM/100RICOH/R0000001.JPG", "DCIM/CANONMSC/M0100.CTG", "MISC/thumbs/T0001.JPG", "System Volume Information/x.CR2"],
-        "videos, pictures that weren't uploaded and everything else stay: \(card.tree())")
+        left == [".Spotlight-V100/store.db", "DCIM/100CANON/IMG_0001.JPG", "DCIM/100CANON/IMG_0002.CR3", "DCIM/100CANON/MVI_0004.MP4", "DCIM/100RICOH/R0000001.JPG", "DCIM/CANONMSC/M0100.CTG", "MISC/thumbs/T0001.JPG", "System Volume Information/x.CR2"],
+        "videos, pictures that weren't uploaded and everything else stay: \(left)")
     let gone = deleteFromCard(run.summary.deletable)
     expect(gone.deleted == 0 && gone.failed.count == 4, "deleting twice does nothing more")
 }

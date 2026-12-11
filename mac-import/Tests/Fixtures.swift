@@ -164,6 +164,7 @@ final class Scratch {
         return full
     }
 
+    @discardableResult
     func dir(_ rel: String) -> String {
         let full = joinPath(path, rel)
         try! FileManager.default.createDirectory(atPath: full, withIntermediateDirectories: true)
