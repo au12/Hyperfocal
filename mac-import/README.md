@@ -6,7 +6,7 @@ where they belong.
 - **RAW photos** are copied into your library on the server, filed by the date they were
   taken: `2026/1205` by default, and `2026/GRIII/12` for a Ricoh GR III. Both are settings.
 - **JPEG and HEIF pictures** are uploaded to Immich through its API. They are not put in
-  the library.
+  the library. (With no Immich address set, they stay on the card.)
 - **Videos and everything else** are left on the card.
 - **The share is mounted for you.** If your library's share has dropped, the app mounts
   it again from the server's address before it reads or writes anything.
@@ -58,7 +58,8 @@ Settings opens the first time (later: **⌘,**).
 Insert a card. The window lists where every file on it would go before anything is
 copied: each library folder with its count, what goes to Immich, what is already
 imported, and what stays on the card. **Import** does it; the bar shows the file, the
-speed and the time left, and **Stop** stops after the file in hand.
+speed and the time left. **Stop** stops at once: what is finished stays, and the file in
+hand is dropped, never left half-copied.
 
 When it is done:
 
@@ -105,8 +106,9 @@ The preview marks every photo that isn't filed by its EXIF date.
 Off by default: **Always import to this Mac first** (Settings → General).
 
 On by default: when the server can't be reached, or photos are reaching it at under
-5 MB a second with more than five minutes to go, the app **offers to hold the rest of
-that import on this Mac**. Held photos are copied and checked like any other into
+5 MB a second with more than five minutes to go (both numbers are settings), the app
+**offers to hold the rest of that import on this Mac**. Unanswered for two minutes, it
+carries on as it was. Held photos are copied and checked like any other into
 `~/Pictures/Hyperfocal Import`, laid out as they will be in the library, and delivered
 to the server when it can be reached again while the app is open (or with **Deliver
 Now**). The app doesn't push held photos over a metered connection or right back at a
@@ -130,6 +132,7 @@ APP=~/Applications/Hyperfocal\ Import.app/Contents/MacOS/HyperfocalImport
 "$APP" --import /Volumes/EOS_DIGITAL      # import with the app's settings
 "$APP" --deliver                          # send what is held on this Mac
 "$APP" --library-check                    # mount the library as set up and try writing to it
+"$APP" --open-on-insert on                # the background item (on, off or status)
 "$APP" --help
 ```
 
