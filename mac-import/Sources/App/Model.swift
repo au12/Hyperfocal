@@ -98,6 +98,8 @@ final class Generation {
 /// Progress changes ten times a second; it lives apart so only the progress bar redraws.
 final class ProgressState: ObservableObject {
     @Published var value: ImportProgress? = nil
+    /// Stop was pressed; the file in hand is being finished or dropped.
+    @Published var stopping = false
 }
 
 final class AppModel: ObservableObject {
@@ -143,6 +145,8 @@ final class AppModel: ObservableObject {
     weak var window: NSWindow?
     /// Opens the settings window (set by the app delegate).
     var showSettings: (() -> Void)?
+    /// Quit as soon as the import that is being stopped has stopped.
+    var quitAfterStop = false
 
     private let work = DispatchQueue(label: "com.au12.hyperfocal-import.work", qos: .userInitiated)
     private let ledger = Ledger(path: AppPaths.ledger)
@@ -632,6 +636,7 @@ final class AppModel: ObservableObject {
         problem = nil
         ejected = false
         stop.set(false)
+        progress.stopping = false
         let immich = makeImmich()
         let hyperfocal = makeHyperfocal()
         immichInFlight = immich
@@ -665,6 +670,7 @@ final class AppModel: ObservableObject {
     func stopImport() {
         guard phase == .importing else { return }
         stop.set(true)
+        progress.stopping = true
         immichInFlight?.http.cancel()
     }
 
@@ -700,6 +706,11 @@ final class AppModel: ObservableObject {
         heldCount = held
         phase = .finished
         progress.value = nil
+        progress.stopping = false
+        if quitAfterStop {
+            NSApp.terminate(nil)
+            return
+        }
         if summary.count(.held) > 0 && !settings.holdAlways {
             // Held because the server was slow or away: don't push at it again until the network changes.
             waitForNetworkChange = true

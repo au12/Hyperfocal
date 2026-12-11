@@ -28,9 +28,10 @@ checkout instead (needs the Command Line Tools: `xcode-select --install`):
 git clone https://github.com/au12/Hyperfocal && Hyperfocal/mac-import/install.sh
 ```
 
-The app isn't notarized, so macOS asks again after each update whether it may read
-removable volumes (your cards) and network volumes (the share), and may ask once more for
-your login keychain's password before it reads the Immich key.
+The first time, macOS asks whether the app may read removable volumes (your cards) and
+network volumes (the share), and connect to devices on your local network (Immich and
+Hyperfocal). The app isn't notarized, so macOS asks these again after each update, and may
+ask for your login keychain's password before the app reads the Immich key.
 
 ## Set up
 

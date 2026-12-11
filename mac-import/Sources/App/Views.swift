@@ -429,6 +429,7 @@ struct ProgressPanel: View {
     let stop: () -> Void
 
     private var title: String {
+        if state.stopping { return "Stopping…" }
         guard let p = state.value else { return "Getting ready…" }
         return p.name.isEmpty ? p.activity + "…" : "\(p.activity) \(p.name)"
     }
@@ -447,7 +448,7 @@ struct ProgressPanel: View {
             HStack {
                 Text(title).font(.headline).lineLimit(1).truncationMode(.middle)
                 Spacer()
-                Button("Stop") { stop() }
+                Button("Stop") { stop() }.disabled(state.stopping)
             }
             ProgressView(value: min(max(state.value?.fraction ?? 0, 0), 1))
             Text(detail).font(.callout).foregroundStyle(.secondary).monospacedDigit()

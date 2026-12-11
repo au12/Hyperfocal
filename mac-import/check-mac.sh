@@ -144,7 +144,9 @@ if [[ "${SHARE:-}" == "1" ]]; then
   sudo launchctl kickstart system/com.apple.smbd 2>/dev/null || true
   sleep 3
   sharing -l | sed -n '1,20p' || true
+  # A library of its own, so a history of its own: nothing here was imported into it before.
   mkdir -p "$T/state"
+  : > "$T/state/imported.jsonl"
   cat > "$T/state/settings.json" <<JSON
 {"server": "127.0.0.1", "share": "$SHARE_NAME", "user": "guest", "folder": "Library"}
 JSON

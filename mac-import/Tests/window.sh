@@ -90,14 +90,15 @@ shot 5-empty 5
 quit
 
 echo "→ a library that can't be reached: the question"
+build/core-tests --make-big-card "$T/big"
 settings true true "$T/Photo/Missing"
-launch --card "$T/card"
+launch --card "$T/big"
 shot 6-unreachable 8
 quit
 [[ ! -e "$T/Photo/Missing" ]] || { echo "::error::A library folder that wasn't there was created"; FAILED=1; }
+[[ ! -e "$T/hold" ]] || { echo "::error::Photos were held without being asked"; FAILED=1; }
 
 echo "→ a server that counts as slow: the offer to hold"
-build/core-tests --make-big-card "$T/big"
 settings true true "$T/Photo/Library" ', "slowMBPerSecond": 1000000000, "slowMinutesLeft": 0, "slowAfterSeconds": 0'
 launch --card "$T/big"
 shot 7-slow 8

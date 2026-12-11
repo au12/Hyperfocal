@@ -46,29 +46,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return true
     }
 
-    /// True when it is fine to go: nothing is running, or the user chose to stop it.
-    private func mayStop() -> Bool {
-        guard model.phase == .importing else { return true }
+    /// Asks whether to stop the running import. When the answer is yes, the import is told
+    /// to stop and the app quits by itself once it has (so no copy is cut off mid-file).
+    private func stopAndQuitIfConfirmed() {
         let alert = NSAlert()
         alert.messageText = "An import is running"
         alert.informativeText = "Photos already copied stay copied. The rest stay on the card and are picked up the next time it is read."
         alert.addButton(withTitle: "Keep Importing")
         alert.addButton(withTitle: "Stop and Quit")
-        return alert.runModal() == .alertSecondButtonReturn
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        model.quitAfterStop = true
+        model.stopImport()
+        // If a server never lets go of the file in hand, quit anyway.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
+            self?.giveUpWaiting = true
+            NSApp.terminate(nil)
+        }
     }
+
+    private var giveUpWaiting = false
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if sender === window && model.phase == .importing {
-            guard mayStop() else { return false }
-            model.stopImport()
+            if !model.quitAfterStop { stopAndQuitIfConfirmed() }
+            return false
         }
         return true
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if model.phase == .importing {
-            guard mayStop() else { return .terminateCancel }
-            model.stopImport()
+        if model.phase == .importing && !giveUpWaiting {
+            if !model.quitAfterStop { stopAndQuitIfConfirmed() }
+            return .terminateCancel
         }
         model.saveNow()
         Log.shared.write("Hyperfocal Import quit.")
