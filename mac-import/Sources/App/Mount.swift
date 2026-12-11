@@ -31,7 +31,8 @@ enum LibraryMount {
     static func mounts() -> [MountedVolume] {
         let count = getfsstat(nil, 0, MNT_NOWAIT)
         guard count > 0 else { return [] }
-        var list = [statfs](repeating: statfs(), count: Int(count) + 8)
+        // (Spelled with a type annotation: bare `statfs` in an expression is the function of that name.)
+        var list: [statfs] = Array(repeating: statfs(), count: Int(count) + 8)
         let size = Int32(list.count * MemoryLayout<statfs>.stride)
         let got = list.withUnsafeMutableBufferPointer { getfsstat($0.baseAddress, size, MNT_NOWAIT) }
         guard got > 0 else { return [] }
