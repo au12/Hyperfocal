@@ -41,7 +41,7 @@ struct ImportProgress {
     /// "Copying", "Checking the copy of", "Uploading", "Holding".
     var activity: String
     var name: String
-    /// Position among the files that have work to do, from 1.
+    /// Position among the files that have work to do, from 1 (0 of 0 before that is known).
     var index: Int
     var count: Int
     var fraction: Double
@@ -351,7 +351,7 @@ final class ImportEngine {
     /// Gets the library folder, asking what to do when it can't be reached. False: stop.
     private func acquireLibrary() -> Bool {
         hooks.progress(
-            ImportProgress(activity: "Connecting to the library", name: "", index: 1, count: 1, fraction: 0, bytesPerSecond: nil, secondsLeft: nil, holding: false))
+            ImportProgress(activity: "Connecting to the library", name: "", index: 0, count: 0, fraction: 0, bytesPerSecond: nil, secondsLeft: nil, holding: false))
         do {
             try connectLibrary()
             hooks.log("Library: \(root ?? "")")
