@@ -146,7 +146,8 @@ enum Planned: Equatable {
 }
 
 /// Plans every item against the library (pass nil when it can't be reached).
-func planImport(items: [Item], libraryRoot: String?, rejectFolder: String, ledger: Ledger, includeGone: Bool) -> [Planned] {
+/// `immichSetUp` false: pictures have nowhere to go and stay on the card.
+func planImport(items: [Item], libraryRoot: String?, rejectFolder: String, ledger: Ledger, includeGone: Bool, immichSetUp: Bool = true) -> [Planned] {
     let index = libraryRoot.map { LibraryIndex(root: $0, rejectFolder: rejectFolder) }
     return items.map { item in
         switch item.route {
@@ -157,7 +158,7 @@ func planImport(items: [Item], libraryRoot: String?, rejectFolder: String, ledge
                 if r.state == LedgerRecord.imported { return .present(path: "Immich") }
                 if let hold = r.hold, fileExists(hold) { return .held(path: hold) }
             }
-            return .upload
+            return immichSetUp ? .upload : .ignored
         case .library(let folder):
             guard let index = index else {
                 if let r = ledger.record(kind: LedgerRecord.library, key: item.key) {

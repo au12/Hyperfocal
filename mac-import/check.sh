@@ -97,7 +97,7 @@ echo "::endgroup::"
 
 echo "::group::plan: where everything would go, and nothing is touched"
 new_world
-tool --plan "$T/card" --library "$LIB"
+tool --plan "$T/card" --library "$LIB" --immich "http://127.0.0.1:9"
 check '
 assert rc == 0, rc
 assert o["scanned"].endswith("/DCIM"), o["scanned"]
@@ -112,8 +112,19 @@ gr = next(f for f in o["files"] if f["name"] == "R0000001.DNG")
 assert gr["camera"] == "RICOH GR III" and gr["filed"] == "2026:12:05 09:00:00" and gr["filedBy"] == "exifOriginal" and gr["folder"] == "2026/GRIII/12", gr
 assert lib == [] and not os.path.exists(os.path.join(T, "state")), (lib, "a plan must write nothing")
 '
-tool --plan "$T/card" --library "$T/Photo/Missing"
+tool --plan "$T/card" --library "$T/Photo/Missing" --immich "http://127.0.0.1:9"
 check 'assert rc == 0 and "libraryProblem" in o and o["counts"] == {"unchecked": 4, "upload": 2, "ignored": 2}, o'
+tool --plan "$T/card" --library "$LIB"
+check '
+jpg = next(f for f in o["files"] if f["name"] == "IMG_0001.JPG")
+assert o["counts"] == {"copy": 4, "ignored": 4} and jpg["plan"] == "ignored" and "Immich" in jpg["detail"], (o["counts"], jpg)   # no Immich set up: pictures stay
+'
+tool --import "$T/card" --library "$LIB"
+check '
+assert rc == 0 and counts == {"imported": 4, "ignored": 4}, (rc, counts)   # and that is not a failure
+assert by("DCIM/100CANON/IMG_0001.JPG", "detail") == "left on the card: Immich isn\x27t set up", o
+'
+new_world
 tool --plan "$T/card"
 check 'assert rc == 0 and "No library is set" in o["libraryProblem"], o'
 echo "::endgroup::"

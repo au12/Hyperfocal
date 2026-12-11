@@ -93,6 +93,7 @@ struct Settings: Codable, Equatable {
         o.rejectFolder = rejectFolder
         o.holdAlways = holdAlways
         o.offerHold = offerHold
+        o.immichExpected = !immichURL.trimmed.isEmpty
         o.slowBytesPerSecond = max(slowMBPerSecond, 0) * 1_000_000
         o.slowMinSecondsLeft = max(slowMinutesLeft, 0) * 60
         o.slowAfterSeconds = max(slowAfterSeconds, 0)

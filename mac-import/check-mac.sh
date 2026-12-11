@@ -24,7 +24,8 @@ cleanup() {
   if [[ -n "$SHARED" ]]; then
     umount -f "/Volumes/$SHARE_NAME" 2>/dev/null || true
     sudo sharing -r "$SHARE_NAME" 2>/dev/null || true
-    rm -rf "/Users/Shared/${SHARE_NAME:?}"
+    # (sudo: what the guest wrote through the share isn't this user's to delete)
+    sudo rm -rf "/Users/Shared/${SHARE_NAME:?}"
   fi
   rm -rf "${T:?}"
 }
@@ -82,7 +83,7 @@ print(o)
 mine = [v for v in o if v['path'] == '$MOUNT']
 assert rc == 0 and len(mine) == 1 and mine[0]['card'] and not mine[0]['readOnly'], o
 "
-tool --plan "$MOUNT" --library "$LIB"
+tool --plan "$MOUNT" --library "$LIB" --immich "http://127.0.0.1:9"
 check "
 assert rc == 0 and o['counts'] == {'copy': 5, 'upload': 2, 'ignored': 2}, o['counts']
 plan = {f['name']: f for f in o['files']}
@@ -118,7 +119,7 @@ if [[ -n "${HFIMPORT_FULL_SAMPLE:-}" && -s "$HFIMPORT_FULL_SAMPLE" ]]; then
   echo "::group::a HEIF picture, read through ImageIO"
   mkdir -p "$T/heif/DCIM/100CANON"
   if sips -s format heic "$HFIMPORT_FULL_SAMPLE" --out "$T/heif/DCIM/100CANON/IMG_0007.HEIC" >/dev/null 2>&1; then
-    tool --plan "$T/heif" --library "$LIB"
+    tool --plan "$T/heif" --library "$LIB" --immich "http://127.0.0.1:9"
     check "
 f = o['files'][0]
 print(f)
@@ -166,7 +167,7 @@ JSON
 
   tool --import "$T/src"
   check "
-assert rc == 1 and o['counts'].get('imported') == 4, o['counts']   # no Immich here, so the two pictures fail
+assert rc == 0 and o['counts'] == {'imported': 4, 'ignored': 4}, o['counts']   # no Immich set up here, so the two pictures stay
 served = tree('$SHARE_DIR/Library')
 assert served == ['2026/1205/IMG_0001.CR3', '2026/1205/IMG_0002.CR3', '2026/1206/IMG_0003.CR3', '2026/GRIII/12/R0000001.DNG'], served
 assert open(os.path.join(T, 'src/DCIM/100CANON/IMG_0001.CR3'), 'rb').read() == open('$SHARE_DIR/Library/2026/1205/IMG_0001.CR3', 'rb').read()
@@ -190,9 +191,9 @@ assert open(os.path.join(T, 'src/DCIM/100CANON/IMG_0001.CR3'), 'rb').read() == o
   check "assert rc == 1 and o['stopped'] and 'The library' in o['problem'], o"
   # As if this card had never been imported: forget the history and empty the served folder.
   : > "$T/state/imported.jsonl"
-  find "${SHARE_DIR:?}/Library" -mindepth 1 -delete
+  sudo find "${SHARE_DIR:?}/Library" -mindepth 1 -delete
   tool --import "$T/src" --hold-if-unreachable
-  check "assert rc == 0 and o['counts'].get('held') == 6, o['counts']"
+  check "assert rc == 0 and o['counts'].get('held') == 4, o['counts']"
 
   echo "— the server is back: mounted again, and the held photos are delivered"
   sudo launchctl load -w /System/Library/LaunchDaemons/com.apple.smbd.plist 2>/dev/null || true

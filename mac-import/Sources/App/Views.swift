@@ -187,7 +187,10 @@ struct ReadingView: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            if model.readTotal > 0 {
+            if let note = model.readNote {
+                ProgressView()
+                Text(note).foregroundStyle(.secondary)
+            } else if model.readTotal > 0 {
                 ProgressView(value: Double(model.readDone), total: Double(max(model.readTotal, 1))).frame(width: 320)
                 Text("Reading photo \(model.readDone) of \(model.readTotal) on \(model.sourceName)…").foregroundStyle(.secondary).monospacedDigit()
             } else {
@@ -287,7 +290,7 @@ struct FileStatus {
             case .held:
                 return FileStatus(symbol: "tray.full", color: Color.blue, text: "Held on this Mac", place: r.detail)
             case .ignored:
-                return FileStatus(symbol: "minus.circle", color: Color.secondary, text: "Stays on the card", place: "")
+                return FileStatus(symbol: "minus.circle", color: Color.secondary, text: "Stays on the card", place: row.item.file.kind == .picture ? "Immich isn't set up" : "")
             case .failed:
                 return FileStatus(symbol: "exclamationmark.triangle.fill", color: Color.red, text: "Failed", place: r.detail, help: r.detail)
             case .skipped:
@@ -310,7 +313,8 @@ struct FileStatus {
         case .held(let path):
             return FileStatus(symbol: "tray.full", color: Color.blue, text: "Held on this Mac", place: path)
         case .ignored:
-            return FileStatus(symbol: "minus.circle", color: Color.secondary, text: "Stays on the card", place: "")
+            let why = row.item.file.kind == .picture ? "Immich isn't set up" : ""
+            return FileStatus(symbol: "minus.circle", color: Color.secondary, text: "Stays on the card", place: why)
         }
     }
 }

@@ -309,6 +309,10 @@ do {
     let defaults = s.engineOptions(home: "/Users/adam")
     expect(defaults.slowBytesPerSecond == 5_000_000 && defaults.slowMinSecondsLeft == 300 && defaults.slowAfterSeconds == 15, "slow means under 5 MB/s with over 5 minutes left")
     expect(defaults.holdFolder == "/Users/adam/Pictures/Hyperfocal Import" && defaults.offerHold && !defaults.holdAlways && defaults.rejectFolder == "_Rejected", "options from the settings")
+    expect(!defaults.immichExpected, "no Immich address: pictures aren't expected to go anywhere")
+    var withImmich = s
+    withImmich.immichURL = "http://10.0.10.5:2283"
+    expect(withImmich.engineOptions(home: "/Users/adam").immichExpected, "an Immich address: they are")
     s.server = " 10.0.10.5 "
     s.share = "Photo"
     s.user = "adam"
@@ -719,6 +723,17 @@ do {
     expect(run.outcome(raw2) == ItemResult(outcome: .rejected, detail: "2026/1205/_rejected/IMG_0002.CR3", verified: false), "rejected already")
     expect(run.summary.count(.imported) == 2 && run.summary.deletable.map { $0.rel } == [raw3, rawGR], "only what this run verified may be deleted")
     expect(lib.tree().count == 4, "two files added")
+
+    // No Immich set up: pictures have nowhere to go, which is not a failure.
+    let noImmich = planImport(items: items, libraryRoot: lib.path, rejectFolder: "_Rejected", ledger: ledger, includeGone: false, immichSetUp: false)
+    expect(noImmich[1] == .ignored && noImmich[6] == .ignored && noImmich[0] == .present(path: "2026/1205/IMG_0001.CR3"), "without Immich, pictures stay on the card: \(noImmich)")
+    let quiet = importCard(card.path, library: lib.path, ledger: Ledger(path: ledger.path), hold: joinPath(state.path, "hold")) { options, _ in options.immichExpected = false }
+    expect(quiet.summary.count(.failed) == 0 && quiet.summary.count(.ignored) == 4 && quiet.outcome(jpg1)?.detail == "left on the card: Immich isn't set up", "and the import doesn't count them as failed: \(quiet.summary.counts)")
+    let quietHold = importCard(card.path, library: lib.path, ledger: Ledger(), hold: joinPath(state.path, "hold-quiet")) { options, _ in
+        options.immichExpected = false
+        options.holdAlways = true
+    }
+    expect(quietHold.summary.count(.held) == 4 && quietHold.summary.count(.ignored) == 4, "nor are they held for an Immich that isn't there: \(quietHold.summary.counts)")
 
     // No library to check against: the preview says so.
     let blind = planImport(items: items, libraryRoot: nil, rejectFolder: "_Rejected", ledger: Ledger(), includeGone: false)

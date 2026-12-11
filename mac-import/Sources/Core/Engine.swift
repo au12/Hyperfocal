@@ -82,6 +82,9 @@ struct EngineOptions {
     var offerHold = true
     /// Import again what was imported before and is no longer where it was put.
     var includeGone = false
+    /// Whether pictures are meant to go to Immich at all. False (no Immich address set):
+    /// they are left on the card instead of counting as failures.
+    var immichExpected = true
     /// Below this the server counts as slow…
     var slowBytesPerSecond = 5_000_000.0
     /// …once this much time has gone into talking to it…
@@ -314,6 +317,7 @@ final class ImportEngine {
             let known = item.held == nil ? ledger.record(kind: LedgerRecord.immich, key: item.key) : nil
             if known != nil { continue }
             // Held: copied and read back on this Mac. Uploaded: sent once. No Immich set up: nothing to do.
+            if immich == nil && !options.immichExpected { continue }
             work[i] = holding ? item.file.size * 2 : (immich == nil ? 0 : item.file.size)
         }
         workTotal = work.reduce(0, +)
@@ -346,6 +350,8 @@ final class ImportEngine {
 
     /// Gets the library folder, asking what to do when it can't be reached. False: stop.
     private func acquireLibrary() -> Bool {
+        hooks.progress(
+            ImportProgress(activity: "Connecting to the library", name: "", index: 1, count: 1, fraction: 0, bytesPerSecond: nil, secondsLeft: nil, holding: false))
         do {
             try connectLibrary()
             hooks.log("Library: \(root ?? "")")
@@ -623,7 +629,9 @@ final class ImportEngine {
     private func importPictures(_ indices: [Int]) {
         guard let immich = immich else {
             for i in indices {
-                if holding {
+                if !options.immichExpected && items[i].held == nil {
+                    finish(i, ItemResult(outcome: .ignored, detail: "left on the card: Immich isn't set up", verified: false))
+                } else if holding {
                     begin(i)
                     finish(i, hold(items[i], kind: LedgerRecord.immich, folder: "Immich"))
                 } else {

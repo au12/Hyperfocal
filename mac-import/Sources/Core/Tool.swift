@@ -196,10 +196,13 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
             if !settings.holdAlways {
                 do { root = try library() } catch { libraryNote = "\(error)" }
             }
-            let plan = planImport(items: scan.items, libraryRoot: root, rejectFolder: settings.rejectFolder, ledger: ledger, includeGone: flags.contains("--include-gone"))
+            let plan = planImport(
+                items: scan.items, libraryRoot: root, rejectFolder: settings.rejectFolder, ledger: ledger, includeGone: flags.contains("--include-gone"),
+                immichSetUp: !settings.immichURL.trimmed.isEmpty)
             var counts: [String: Int] = [:]
             let files: [[String: Any]] = zip(scan.items, plan).map { item, p in
-                let (what, detail) = describe(p)
+                var (what, detail) = describe(p)
+                if p == .ignored && item.file.kind == .picture { detail = "Immich isn't set up" }
                 counts[what, default: 0] += 1
                 var folder = ""
                 if case .library(let f) = item.route { folder = f }

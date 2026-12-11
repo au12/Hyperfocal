@@ -53,6 +53,8 @@ struct Overview {
     var videos = 0
     var others = 0
     var unchecked = 0
+    /// Pictures with nowhere to go: Immich has no address.
+    var unsent = 0
     var renamed = 0
     var byFileDate = 0
     var byImportDate = 0
@@ -125,6 +127,8 @@ final class AppModel: ObservableObject {
     @Published var phase: Phase = .empty
     @Published var readDone = 0
     @Published var readTotal = 0
+    /// What the preview is waiting for once the card is read ("Checking the library…").
+    @Published var readNote: String? = nil
     @Published var rows: [FileRow] = []
     @Published var overview = Overview()
     @Published var libraryNote: String? = nil
@@ -433,6 +437,7 @@ final class AppModel: ObservableObject {
         phase = .reading
         readDone = 0
         readTotal = 0
+        readNote = nil
         let settings = self.settings
         let includeGone = self.includeGone
         yieldDelivery.set(true)
@@ -455,13 +460,18 @@ final class AppModel: ObservableObject {
                 var root: String? = nil
                 var note: String? = nil
                 if !settings.holdAlways {
+                    DispatchQueue.main.async {
+                        if run == self.generation.current { self.readNote = "Checking the library for photos already there…" }
+                    }
                     do {
-                        root = try LibraryMount.ensure(settings, allowUI: false) { Log.shared.write($0) }
+                        root = try LibraryMount.ensure(settings, allowUI: false, quick: true) { Log.shared.write($0) }
                     } catch {
                         note = "\(error)"
                     }
                 }
-                let plan = planImport(items: scan.items, libraryRoot: root, rejectFolder: settings.rejectFolder, ledger: self.ledger, includeGone: includeGone)
+                let plan = planImport(
+                    items: scan.items, libraryRoot: root, rejectFolder: settings.rejectFolder, ledger: self.ledger, includeGone: includeGone,
+                    immichSetUp: !settings.immichURL.trimmed.isEmpty)
                 var rows: [FileRow] = []
                 rows.reserveCapacity(plan.count)
                 for (i, item) in scan.items.enumerated() {
@@ -550,7 +560,11 @@ final class AppModel: ObservableObject {
                 o.held += 1
                 touch("held", .holding, "Held on this Mac") { $0.existing += 1 }
             case .ignored:
-                if row.item.file.kind == .video { o.videos += 1 } else { o.others += 1 }
+                switch row.item.file.kind {
+                case .video: o.videos += 1
+                case .picture: o.unsent += 1
+                default: o.others += 1
+                }
                 touch("card", .card, "Stays on the card") { $0.existing += 1 }
             }
         }
@@ -578,6 +592,7 @@ final class AppModel: ObservableObject {
             case .card:
                 var kinds: [String] = []
                 if o.videos > 0 { kinds.append(plural(o.videos, "video")) }
+                if o.unsent > 0 { kinds.append(plural(o.unsent, "picture")) }
                 if o.others > 0 { kinds.append(plural(o.others, "other file")) }
                 parts.append(kinds.joined(separator: ", "))
             }
@@ -604,8 +619,10 @@ final class AppModel: ObservableObject {
     /// Things worth knowing before pressing Import.
     var cautions: [String] {
         var out: [String] = []
-        if overview.toImmich > 0 && makeImmich() == nil && !settings.holdAlways {
-            out.append("Immich isn't set up, so \(plural(overview.toImmich, "picture")) can't be sent. Add its address and an API key in Settings.")
+        if overview.unsent > 0 {
+            out.append("Immich isn't set up, so \(plural(overview.unsent, "picture")) \(overview.unsent == 1 ? "stays" : "stay") on the card. Add its address and an API key in Settings.")
+        } else if overview.toImmich > 0 && makeImmich() == nil && !settings.holdAlways {
+            out.append("Immich has no API key yet, so \(plural(overview.toImmich, "picture")) can't be sent. Add one in Settings.")
         }
         if let note = libraryNote, overview.toLibrary > 0 {
             out.append("The library wasn't checked for photos already there: \(note) It is connected when you import.")

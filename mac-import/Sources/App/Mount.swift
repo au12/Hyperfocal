@@ -72,8 +72,9 @@ enum LibraryMount {
     // MARK: Making sure the library is there
 
     /// Returns the library folder, mounting its share when it isn't mounted. Throws with
-    /// the reason when the library can't be reached.
-    static func ensure(_ settings: Settings, allowUI: Bool, log: @escaping (String) -> Void = { _ in }) throws -> String {
+    /// the reason when the library can't be reached. `quick`: give up sooner (a preview
+    /// shouldn't wait long for a server that isn't there; the import itself tries properly).
+    static func ensure(_ settings: Settings, allowUI: Bool, quick: Bool = false, log: @escaping (String) -> Void = { _ in }) throws -> String {
         guard settings.hasLibrary else {
             throw ImportError(kind: .setup, message: "The library isn't set up yet. Choose it in Settings.")
         }
@@ -106,7 +107,7 @@ enum LibraryMount {
         guard let address = settings.shareURL else {
             throw ImportError(kind: .setup, message: "The share isn't set up yet. Enter its server and name in Settings.")
         }
-        let point = try mount(address, user: settings.user.trimmed, share: share, server: server, allowUI: allowUI, log: log)
+        let point = try mount(address, user: settings.user.trimmed, share: share, server: server, allowUI: allowUI, patience: quick ? 8 : 20, log: log)
         let library = joinPath(point, sub)
         guard isAlive(library, timeout: 15) else {
             let why = sub.isEmpty ? "it can't be read" : "it has no folder named \(sub)"
@@ -194,14 +195,16 @@ enum LibraryMount {
         return (outcome.status, outcome.points)
     }
 
-    private static func mount(_ address: String, user: String, share: String, server: String, allowUI: Bool, log: @escaping (String) -> Void) throws -> String {
+    private static func mount(
+        _ address: String, user: String, share: String, server: String, allowUI: Bool, patience: Double, log: @escaping (String) -> Void
+    ) throws -> String {
         guard let url = URL(string: address) else {
             throw ImportError(kind: .setup, message: "\(address) isn't a share address. Check the server and share in Settings.")
         }
         let shown = "\(share) on \(server)"
         // Quietly first: the keychain usually has the password. Only when the server asks
         // for one is the system's own name-and-password window shown.
-        var (status, points) = attempt(url, user: user, ui: false, timeout: 45)
+        var (status, points) = attempt(url, user: user, ui: false, timeout: patience)
         log("Connecting \(shown): \(describe(status, silent: true)).")
         var silent = true
         if allowUI, [EPERM, EACCES, EAUTH, ENEEDAUTH].contains(status) || (status < 0 && status != -128 && status != -1) {
