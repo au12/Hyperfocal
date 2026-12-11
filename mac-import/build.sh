@@ -44,6 +44,19 @@ cp "$ICON" "$ICONSET/icon_512x512.png"
 sips -z 1024 1024 "$ICON" --out "$ICONSET/icon_512x512@2x.png" >/dev/null
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 
+# Hyperfocal's accent (the web app's --accent-strong) for the system's own controls:
+# default buttons in alerts, pop-up menus, focus rings. It needs Xcode's actool; with
+# only the Command Line Tools the app is built without it and uses the system's accent.
+if xcrun --find actool >/dev/null 2>&1; then
+  echo "→ Compiling the accent colour…"
+  xcrun actool Resources/Assets.xcassets --compile "$APP/Contents/Resources" --platform macosx \
+    --minimum-deployment-target 13.0 --accent-color AccentColor \
+    --output-partial-info-plist "$(mktemp -d)/assets.plist" >/dev/null \
+    || echo "  (actool failed; the app uses the system's accent colour)"
+else
+  echo "→ No actool (Xcode): the app uses the system's accent colour."
+fi
+
 echo "→ Signing (ad-hoc)…"
 codesign --force --sign - --identifier com.au12.hyperfocal-import "$APP"
 

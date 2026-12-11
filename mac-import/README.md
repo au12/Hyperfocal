@@ -1,7 +1,8 @@
 # Hyperfocal Import
 
-A Mac app for the other end of Hyperfocal: put a card in your laptop and its photos go
-where they belong.
+A Mac app for the other end of Hyperfocal. It does two things:
+
+**It files a card's photos.** Put a card in your laptop and its photos go where they belong.
 
 - **RAW photos** are copied into your library on the server, filed by the date they were
   taken: `2026/1205` by default, and `2026/GRIII/12` for a Ricoh GR III. Both are settings.
@@ -10,6 +11,15 @@ where they belong.
 - **Videos and everything else** are left on the card.
 - **The share is mounted for you.** If your library's share has dropped, the app mounts
   it again from the server's address before it reads or writes anything.
+
+**It opens photos from Hyperfocal in your editor.** Hyperfocal's **Open in** (**⌘E**) opens a
+photo's original in DxO PhotoLab, Photoshop, Capture One… or shows it in Finder, straight
+from the library share as your Mac mounts it. This app does the opening, unseen: no
+window and no Dock icon. See [Open in your editor](#open-in-your-editor). Until December
+2026 a separate app, Hyperfocal Opener, did this; installing this one replaces it.
+
+The two are independent: you can use Open in without setting up importing, and the other
+way round.
 
 macOS 13 or later, Apple Silicon or Intel.
 
@@ -23,8 +33,10 @@ In Terminal:
 curl -fsSL https://raw.githubusercontent.com/au12/Hyperfocal/main/mac-import/get.sh | bash
 ```
 
-It goes to `~/Applications/Hyperfocal Import.app`. Run the same line to update. From a
-checkout instead (needs the Command Line Tools: `xcode-select --install`):
+It goes to `~/Applications/Hyperfocal Import.app`. Run the same line to update; a copy
+that is open is asked to quit first, and does unless it is importing. If Hyperfocal
+Opener is installed, it is removed, and the folders and editors you allowed carry over.
+From a checkout instead (needs the Command Line Tools: `xcode-select --install`):
 
 ```sh
 git clone https://github.com/au12/Hyperfocal && Hyperfocal/mac-import/install.sh
@@ -35,9 +47,9 @@ network volumes (the share), and connect to devices on your local network (Immic
 Hyperfocal). The app isn't notarized, so macOS asks these again after each update, and may
 ask for your login keychain's password before the app reads the Immich key.
 
-## Set up
+## Import a card: set up
 
-Settings opens the first time (later: **⌘,**).
+Settings opens the first time you open the app (later: **⌘,**).
 
 1. **Library.** Connect the share in Finder once, then **Choose…** the folder that holds
    your year folders, for example `/Volumes/Photo/Library`. The share's server, name and
@@ -55,7 +67,9 @@ Settings opens the first time (later: **⌘,**).
 4. **General.** Whether the app opens when a card goes in, whether it starts importing
    without asking, and what happens afterwards.
 
-## Using it
+(**Open in** lists what Hyperfocal's Open in may use; see [below](#open-in-your-editor).)
+
+## Import a card: using it
 
 Insert a card. The window lists where every file on it would go before anything is
 copied: each library folder with its count, what goes to Immich, what is already
@@ -126,6 +140,81 @@ starts whenever a disk is connected. It looks for a camera card (a volume with a
 folder) and opens the app on it; nothing keeps running in between. With **Start importing
 without asking** on as well, a card is imported as soon as it is read.
 
+## Open in your editor
+
+In Hyperfocal, **Open in** opens a photo's original in your editor, or shows it in
+Finder, straight from the library share as this Mac mounts it. Nothing is downloaded or
+copied, so the editor's sidecars (DxO's `.dop`, for example) land next to the original.
+
+A web page can't start an app, so Hyperfocal hands this app a `hyperfocal://` link and
+the app does the rest. Started that way it shows no window and no Dock icon, and quits by
+itself half a minute after the last link. If the library's share is the one set up in
+this app and it has dropped, it is mounted again first.
+
+### Set up
+
+Nothing in this app. In Hyperfocal:
+
+1. **Settings → Open in**.
+2. **Library folder on this computer**: where this Mac mounts the library, for example
+   `/Volumes/Photo/Library`. The line under it shows how a photo's path maps, so you can
+   check it. It's kept per browser, since each computer can mount the share somewhere else.
+3. **Test** shows that folder in Finder through this app.
+4. **Editors**: app names as Finder shows them; capitals, spaces and punctuation don't
+   matter, and the bundle's own file name works too (DxO installs `DXOPhotoLab10.app`, which
+   Finder shows as *DxO PhotoLab 10*). A name without a version opens the newest version
+   installed: `DxO PhotoLab` opens `DxO PhotoLab 10` (and 11 once you upgrade). A bundle
+   identifier (`com.adobe.Photoshop`, or `com.dxo.PhotoLab` for the newest PhotoLab) or a
+   full path to an `.app` also works. The first is the default.
+
+The first time, the browser asks whether to open Hyperfocal Import (in Chrome, Edge and
+Arc, tick **Always allow**; Safari may ask each time), and the app asks you to allow the
+folder and each editor. After that it's one click or **⌘E**.
+
+### Using it
+
+- **⌘E** (Lightroom's Edit In key): open the photo in the single view, the compare view's
+  active photo, the selection, or the photo under the grid cursor in the default editor.
+  Changeable in the keyboard shortcuts (*Open in your editor*). *Show in Finder* has no
+  key by default; give it one there if you like.
+- **Single view**: the open button next to Send to Immich, and ▾ for the other editors,
+  Show in Finder and Copy path.
+- **Selection**: the ⋯ menu has the same.
+- **Info panel → File**: the default editor, Finder, and Path.
+- A RAW+JPEG pair opens as the RAW. Up to 200 photos open at a time.
+- **Copy path** copies the path for this computer, and works on any computer (Windows
+  paths too, with a `D:\…` folder), with no app.
+
+If nothing happens on the first try, Hyperfocal says so and links here: either the app
+isn't installed, or the browser is waiting for you to allow it.
+
+### What it allows
+
+Any web page can fire a `hyperfocal://` link, so the app trusts nothing in the link:
+
+- **You allow each folder and each app once.** It asks, naming the folder and the app with
+  its path. **Settings → Open in** (in this app) lists what you allowed and can forget it
+  all.
+- **Only image files inside an allowed folder** are opened: RAW formats, JPEG, HEIC, TIFF,
+  PNG, PSD and the like. Paths with `..`, absolute paths, and symlinks that lead out of
+  the folder are refused, and so are scripts, apps and anything else.
+- **Folders too broad to be a library** can't be allowed: `/`, `/Volumes`, `/Users`, your
+  home folder, the system folders.
+- It never changes, moves or deletes anything. It hands files to the app you chose or to
+  Finder.
+
+### The link
+
+```
+hyperfocal://open?v=1&root=/Volumes/Photo/Library&app=DxO%20PhotoLab&p=2019/Trip/IMG_1.CR3&p=…
+hyperfocal://reveal?v=1&root=/Volumes/Photo/Library&p=2019/Trip/IMG_1.CR3
+hyperfocal://reveal?v=1&root=/Volumes/Photo/Library        (the folder itself: Test)
+```
+
+Values are percent-encoded (`%20` for spaces, never `+`). `p` is a photo's path inside the
+library, as Hyperfocal stores it. A link with `v` above 1 is from a newer Hyperfocal and
+asks you to update the app.
+
 ## From Terminal
 
 The app's own program is also a command-line tool; it prints JSON.
@@ -137,6 +226,8 @@ APP=~/Applications/Hyperfocal\ Import.app/Contents/MacOS/HyperfocalImport
 "$APP" --deliver                          # send what is held on this Mac
 "$APP" --library-check                    # mount the library as set up and try writing to it
 "$APP" --open-on-insert on                # the background item (on, off or status)
+"$APP" --check 'hyperfocal://open?v=1&root=…&app=DxO%20PhotoLab&p=…'   # what a link would do; opens nothing
+"$APP" --apps /Volumes/Photo/Library/2025/IMG_1.CR3   # every app Open in finds, and the names each answers to
 "$APP" --help
 ```
 
@@ -149,6 +240,7 @@ APP=~/Applications/Hyperfocal\ Import.app/Contents/MacOS/HyperfocalImport
 | `~/Library/Logs/Hyperfocal Import/import.log` | what each import did (**File → Show Log**) |
 | `~/Pictures/Hyperfocal Import` | photos held for the server |
 | login keychain, “Hyperfocal Import” | the Immich key and Hyperfocal's password |
+| preferences (`com.au12.hyperfocal-import`) | the folders and apps Open in was allowed |
 
 ## Uninstall
 
@@ -156,21 +248,24 @@ APP=~/Applications/Hyperfocal\ Import.app/Contents/MacOS/HyperfocalImport
 curl -fsSL https://raw.githubusercontent.com/au12/Hyperfocal/main/mac-import/uninstall.sh | bash
 ```
 
-It removes the app, its background item, its settings and its saved keys. Photos are
-never touched; if some are still held on this Mac, they and the record of them stay.
+It removes the app, its background item, its settings, its saved keys and what Open in
+was allowed. Photos are never touched; if some are still held on this Mac, they and the
+record of them stay.
 
 ## Development
 
 | | |
 |---|---|
-| `Sources/Core` | the import itself, Foundation only: reading dates and cameras, filing rules, the verified copy, duplicates, holding and delivering, Immich and Hyperfocal, the command line |
-| `Sources/App` | the Mac parts: the window, mounting the share (NetFS), cards, the keychain, the background item |
-| `test.sh` | unit tests of the core (`Tests/main.swift`); runs on a Mac and on Linux |
+| `Sources/Core` | Foundation only: reading dates and cameras, filing rules, the verified copy, duplicates, holding and delivering, Immich and Hyperfocal, the command line; and Open in's links, path checks and picking an app by name (`OpenIn.swift`) |
+| `Sources/App` | the Mac parts: the window and its look (`Theme.swift`, after the web app's), mounting the share (NetFS), cards, the keychain, the background item, and taking links (`Links.swift`) |
+| `test.sh` | unit tests of the core (`Tests/main.swift`, `Tests/OpenInTests.swift`); runs on a Mac and on Linux |
 | `build.sh` | builds `build/Hyperfocal Import.app`, universal, ad-hoc signed |
 | `check.sh` | imports end to end from the command line into a scratch library and stand-in Immich and Hyperfocal (`Tests/mock_servers.py`) |
-| `check-mac.sh` | a card as macOS mounts it (a disk image), a HEIF picture, and with `SHARE=1` a share that is dropped and mounted again |
-| `Tests/window.sh` | opens the app, imports through its window and takes pictures of it (the two above are from it, with the tests' card) |
+| `check-open.sh` | what links would do (`--check`) against a scratch library: a symlink out, a script, a missing file, an unmounted share, too-broad folders, apps by name, bundle identifier and path |
+| `check-mac.sh` | a card as macOS mounts it (a disk image), a HEIF picture, and with `SHARE=1` a share that is dropped and mounted again, by an import and by a link |
+| `Tests/window.sh` | opens the app, imports through its window, sends it links and takes pictures (the two above are from it, with the tests' card) |
 
 `.github/workflows/mac-import.yml` runs all of them on every change to `mac-import/` and
 publishes `HyperfocalImport.zip` to the rolling `import-latest` pre-release that `get.sh`
-installs from.
+installs from. The app's version is `1.1.<build number>`; Hyperfocal's own releases don't
+change it.

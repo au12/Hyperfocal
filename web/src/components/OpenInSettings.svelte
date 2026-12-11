@@ -1,12 +1,12 @@
 <script lang="ts">
   // Settings → Open in: where this computer mounts the library, the editors to open
-  // photos in, and Hyperfocal Opener, the Mac app that does the opening (lib/openin).
+  // photos in, and Hyperfocal Import, the Mac app that does the opening (lib/openin).
   // Everything here is kept per browser.
   import { store } from '../lib/store.svelte';
   import { openIn, isMac, normRoot, OPENER_URL } from '../lib/openin.svelte';
   import Icon from './Icon.svelte';
 
-  const INSTALL = 'curl -fsSL https://raw.githubusercontent.com/au12/Hyperfocal/main/mac/get.sh | bash';
+  const INSTALL = 'curl -fsSL https://raw.githubusercontent.com/au12/Hyperfocal/main/mac-import/get.sh | bash';
   /** Common Mac photo editors, offered while typing (any app name works). */
   const SUGGEST = ['DxO PhotoLab', 'Adobe Photoshop', 'Adobe Lightroom Classic', 'Capture One', 'Affinity Photo 2', 'Pixelmator Pro', 'Photomator', 'Luminar Neo', 'ON1 Photo RAW', 'darktable', 'Preview'];
 
@@ -83,7 +83,7 @@
       onkeydown={(e) => e.key === 'Enter' && (e.currentTarget as HTMLInputElement).blur()}
     />
     {#if isMac}
-      <button class="btn sm" onclick={() => { saveRoot(); openIn.test(); }} disabled={!normRoot(root)} title="Show this folder in Finder, through Hyperfocal Opener"><Icon name="folder-open" />Test</button>
+      <button class="btn sm" onclick={() => { saveRoot(); openIn.test(); }} disabled={!normRoot(root)} title="Show this folder in Finder, through Hyperfocal Import"><Icon name="folder-open" />Test</button>
     {/if}
   </div>
   {#if example.local}
@@ -111,16 +111,16 @@
   <button class="btn sm" onclick={add}><Icon name="plus" />Add an editor</button>
 </div>
 
-<h3>Hyperfocal Opener</h3>
+<h3>Hyperfocal Import</h3>
 {#if isMac}
-  <p class="note dim">A web page can’t start an app, so a small Mac app does it. Install it once on each Mac, in Terminal:</p>
+  <p class="note dim">A web page can’t start an app, so a Mac app does it: Hyperfocal Import, which also files a card’s photos in the library. Install it once on each Mac, in Terminal:</p>
   <div class="row">
     <input id="openin-install" class="field grow mono small" readonly value={INSTALL} onfocus={(e) => (e.currentTarget as HTMLInputElement).select()} />
     <button class="btn sm" onclick={copyInstall}><Icon name={copied ? 'check' : 'copy'} />{copied ? 'Copied' : 'Copy'}</button>
   </div>
-  <p class="note dim">The first time, the browser asks to open Hyperfocal Opener (in Chrome, tick <i>Always allow</i>), and the opener asks you to allow this folder and each editor. It only opens image files, only inside folders you allowed. <a href={OPENER_URL} target="_blank" rel="noopener">More about the opener</a></p>
+  <p class="note dim">The first time, the browser asks to open Hyperfocal Import (in Chrome, tick <i>Always allow</i>), and the app asks you to allow this folder and each editor. It only opens image files, only inside folders you allowed, and works without opening a window. It takes over from Hyperfocal Opener, which the same line replaces. <a href={OPENER_URL} target="_blank" rel="noopener">More about Open in</a></p>
 {:else}
-  <p class="note dim">Opening in an editor needs Hyperfocal Opener, a small Mac app. On other computers, <i>Copy path</i> (in the selection’s menu and the info panel) gives the photo’s path for this folder. <a href={OPENER_URL} target="_blank" rel="noopener">More about the opener</a></p>
+  <p class="note dim">Opening in an editor needs Hyperfocal Import, a Mac app. On other computers, <i>Copy path</i> (in the selection’s menu and the info panel) gives the photo’s path for this folder. <a href={OPENER_URL} target="_blank" rel="noopener">More about Open in</a></p>
 {/if}
 
 <style>

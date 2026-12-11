@@ -92,7 +92,7 @@ struct SourceBar: View {
         HStack(spacing: 10) {
             IconTile(symbol: "sdcard", tint: model.source == nil ? Theme.text3 : Theme.accent)
             Picker("Card", selection: selection) {
-                Text(model.volumes.isEmpty ? "No card inserted" : "Choose a card").tag("")
+                Text(model.volumes.contains(where: { $0.isCard }) ? "Choose a card" : "No card inserted").tag("")
                 ForEach(choices) { choice in
                     Text(choice.label).tag(choice.id)
                 }
@@ -210,6 +210,9 @@ struct EmptyState: View {
 
     private var glowColors: [Color] { Theme.spectrumColors + [Theme.spectrumColors[0]] }
 
+    /// A camera card is in, and none is chosen (two cards, or its import is done).
+    private var hasCard: Bool { model.volumes.contains(where: { $0.isCard }) }
+
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
@@ -223,7 +226,7 @@ struct EmptyState: View {
                     .shadow(color: Color.black.opacity(0.55), radius: 18, x: 0, y: 10)
             }
             .frame(height: 170)
-            Text(model.volumes.isEmpty ? "Insert a card" : "Choose a card")
+            Text(hasCard ? "Choose a card" : "Insert a card")
                 .font(.system(size: 22, weight: .semibold))
                 .padding(.top, 14)
             Text("Its RAW photos are filed in your library by the date they were taken, and its JPEGs go to Immich.")
