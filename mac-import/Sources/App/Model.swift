@@ -635,10 +635,7 @@ final class AppModel: ObservableObject {
         let immich = makeImmich()
         let hyperfocal = makeHyperfocal()
         immichInFlight = immich
-        var options = EngineOptions(holdFolder: holdFolder)
-        options.rejectFolder = settings.rejectFolder
-        options.holdAlways = settings.holdAlways
-        options.offerHold = settings.offerHold
+        var options = settings.engineOptions(home: AppPaths.home)
         options.includeGone = includeGone
         var hooks = EngineHooks(library: {
             let path = try LibraryMount.ensure(settings, allowUI: true) { Log.shared.write($0) }
@@ -873,8 +870,8 @@ final class AppModel: ObservableObject {
         let settings = self.settings
         let immich = makeImmich()
         let hyperfocal = makeHyperfocal()
-        var options = EngineOptions(holdFolder: holdFolder)
-        options.rejectFolder = settings.rejectFolder
+        var options = settings.engineOptions(home: AppPaths.home)
+        options.holdAlways = false
         options.offerHold = false
         var unreachable: String? = nil
         var hooks = EngineHooks(library: { try LibraryMount.ensure(settings, allowUI: manual) { Log.shared.write($0) } })

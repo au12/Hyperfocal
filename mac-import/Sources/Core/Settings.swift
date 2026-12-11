@@ -27,6 +27,12 @@ struct Settings: Codable, Equatable {
     var offerHold = true
     /// Where held photos wait. Empty: ~/Pictures/Hyperfocal Import.
     var holdFolder = ""
+    /// The server counts as slow below this many megabytes a second…
+    var slowMBPerSecond = 5.0
+    /// …when more than this many minutes of the import would still be left…
+    var slowMinutesLeft = 5.0
+    /// …judged once this many seconds have gone into talking to it.
+    var slowAfterSeconds = 15.0
 
     /// After an import, ask whether to delete the imported photos from the card (the answer defaults to No).
     var askDelete = true
@@ -53,6 +59,9 @@ struct Settings: Codable, Equatable {
         holdAlways = get(.holdAlways, holdAlways)
         offerHold = get(.offerHold, offerHold)
         holdFolder = get(.holdFolder, holdFolder)
+        slowMBPerSecond = get(.slowMBPerSecond, slowMBPerSecond)
+        slowMinutesLeft = get(.slowMinutesLeft, slowMinutesLeft)
+        slowAfterSeconds = get(.slowAfterSeconds, slowAfterSeconds)
         askDelete = get(.askDelete, askDelete)
         ejectWhenDone = get(.ejectWhenDone, ejectWhenDone)
         autoImport = get(.autoImport, autoImport)
@@ -76,6 +85,18 @@ struct Settings: Codable, Equatable {
         if !set.isEmpty { return set.count > 1 && set.hasSuffix("/") ? String(set.dropLast()) : set }
         guard usesShare else { return "" }
         return joinPath("/Volumes/" + share.trimmed, cleanSubfolder(folder))
+    }
+
+    /// The engine's options as these settings have them.
+    func engineOptions(home: String) -> EngineOptions {
+        var o = EngineOptions(holdFolder: resolvedHoldFolder(home: home))
+        o.rejectFolder = rejectFolder
+        o.holdAlways = holdAlways
+        o.offerHold = offerHold
+        o.slowBytesPerSecond = max(slowMBPerSecond, 0) * 1_000_000
+        o.slowMinSecondsLeft = max(slowMinutesLeft, 0) * 60
+        o.slowAfterSeconds = max(slowAfterSeconds, 0)
+        return o
     }
 
     func resolvedHoldFolder(home: String) -> String {

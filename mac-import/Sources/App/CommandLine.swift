@@ -4,6 +4,7 @@
 //   --volumes                         the cards and removable volumes the app sees
 //   --library-check [--state FOLDER] [--no-ui]
 //                                     connect the library as set up (mounting its share) and try writing to it
+//   --open-on-insert on|off|status    the background item that opens the app when a card goes in
 
 import Foundation
 
@@ -20,6 +21,23 @@ func runCommandLine(_ arguments: [String]) -> Int32 {
                 ["path": v.path, "name": v.name, "capacity": v.capacity, "card": v.isCard, "readOnly": v.readOnly] as [String: Any]
             })
         return 0
+    }
+
+    if arguments.first == "--open-on-insert" {
+        let want = arguments.count > 1 ? arguments[1] : "status"
+        var problem: String? = nil
+        switch want {
+        case "on": problem = InsertAgent.set(true)
+        case "off": problem = InsertAgent.set(false)
+        case "status": break
+        default:
+            print("Use --open-on-insert on, off or status.")
+            return 2
+        }
+        var object: [String: Any] = ["on": InsertAgent.isInstalled, "item": InsertAgent.plistPath]
+        if let problem = problem { object["error"] = problem }
+        emit(object)
+        return problem == nil ? 0 : 1
     }
 
     if arguments.first == "--library-check" {

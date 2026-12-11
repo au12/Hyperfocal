@@ -144,9 +144,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
     }
 
     func engineOptions() -> EngineOptions {
-        var o = EngineOptions(holdFolder: settings.resolvedHoldFolder(home: platform.home))
-        o.rejectFolder = settings.rejectFolder
-        o.holdAlways = settings.holdAlways
+        var o = settings.engineOptions(home: platform.home)
         o.offerHold = flags.contains("--hold-if-unreachable") || flags.contains("--hold-if-slow")
         o.includeGone = flags.contains("--include-gone")
         o.zone = zone

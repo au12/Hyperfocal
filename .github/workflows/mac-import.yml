@@ -73,6 +73,11 @@ jobs:
         continue-on-error: true
         run: SHARE=1 mac-import/check-mac.sh
 
+      - name: Opening when a card goes in
+        timeout-minutes: 12
+        continue-on-error: true
+        run: AGENT=1 mac-import/check-mac.sh
+
       - name: The window
         timeout-minutes: 12
         run: mac-import/Tests/window.sh "$RUNNER_TEMP/window"

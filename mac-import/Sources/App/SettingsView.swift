@@ -8,14 +8,31 @@ struct SettingsView: View {
     @ObservedObject var model: AppModel
     @State var tab = 0
 
+    private let titles = ["Library", "Folders", "Immich & Hyperfocal", "General"]
+
     var body: some View {
-        TabView(selection: $tab) {
-            LibrarySettings(model: model).tabItem { Label("Library", systemImage: "externaldrive") }.tag(0)
-            FolderSettings(model: model).tabItem { Label("Folders", systemImage: "folder") }.tag(1)
-            ServerSettings(model: model).tabItem { Label("Immich & Hyperfocal", systemImage: "server.rack") }.tag(2)
-            GeneralSettings(model: model).tabItem { Label("General", systemImage: "gearshape") }.tag(3)
+        VStack(spacing: 0) {
+            Picker("Section", selection: $tab) {
+                ForEach(0..<titles.count, id: \.self) { i in
+                    Text(titles[i]).tag(i)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 20)
+            .padding(.top, 14)
+            .padding(.bottom, 4)
+            Group {
+                switch tab {
+                case 0: LibrarySettings(model: model)
+                case 1: FolderSettings(model: model)
+                case 2: ServerSettings(model: model)
+                default: GeneralSettings(model: model)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 620, height: 560)
+        .frame(width: 640, height: 600)
     }
 }
 
@@ -191,6 +208,15 @@ struct GeneralSettings: View {
             }
             Section("When the server is slow or away") {
                 Toggle("Offer to hold the photos on this Mac", isOn: $model.settings.offerHold)
+                LabeledContent("Slow means under") {
+                    HStack(spacing: 6) {
+                        TextField("MB per second", value: $model.settings.slowMBPerSecond, format: .number).labelsHidden().frame(width: 56).multilineTextAlignment(.trailing)
+                        Text("MB a second, with more than")
+                        TextField("minutes", value: $model.settings.slowMinutesLeft, format: .number).labelsHidden().frame(width: 44).multilineTextAlignment(.trailing)
+                        Text("minutes to go")
+                    }
+                }
+                .disabled(!model.settings.offerHold)
                 Toggle("Always import to this Mac first", isOn: $model.settings.holdAlways)
                 LabeledContent("Holding folder") {
                     HStack {

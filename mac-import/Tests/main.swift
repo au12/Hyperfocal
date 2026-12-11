@@ -12,8 +12,17 @@ import Glibc
 setvbuf(stdout, nil, _IOLBF, 0)
 
 // check.sh asks for the tests' card as a folder: build/core-tests --make-card FOLDER
+// (--make-big-card: three 6 MB photos, enough to watch a copy's speed.)
 if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--make-card" {
     makeCard(Scratch(at: CommandLine.arguments[2]))
+    exit(0)
+}
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--make-big-card" {
+    let card = Scratch(at: CommandLine.arguments[2])
+    for n in 1...3 {
+        let f = ExifFields(make: "Canon", model: "Canon EOS R6", original: "2026:12:05 10:00:0\(n)")
+        card.write("DCIM/100CANON/IMG_100\(n).CR3", cr3Bytes(f, padding: 6_000_000))
+    }
     exit(0)
 }
 
@@ -297,6 +306,9 @@ do {
     var s = Settings()
     expect(!s.hasLibrary && !s.usesShare && s.shareURL == nil && s.expectedLibraryPath == "", "nothing set")
     expect(s.rules == FolderRules() && s.rejectFolder == "_Rejected" && !s.holdAlways && s.offerHold && s.askDelete && !s.autoImport, "defaults")
+    let defaults = s.engineOptions(home: "/Users/adam")
+    expect(defaults.slowBytesPerSecond == 5_000_000 && defaults.slowMinSecondsLeft == 300 && defaults.slowAfterSeconds == 15, "slow means under 5 MB/s with over 5 minutes left")
+    expect(defaults.holdFolder == "/Users/adam/Pictures/Hyperfocal Import" && defaults.offerHold && !defaults.holdAlways && defaults.rejectFolder == "_Rejected", "options from the settings")
     s.server = " 10.0.10.5 "
     s.share = "Photo"
     s.user = "adam"

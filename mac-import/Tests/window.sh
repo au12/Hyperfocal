@@ -28,9 +28,9 @@ SERVER_PID=$!
 for _ in $(seq 100); do [[ -s "$T/port" ]] && break; sleep 0.1; done
 URL="http://127.0.0.1:$(head -1 "$T/port")"
 
-settings() { # autoImport askDelete
+settings() { # autoImport askDelete [library folder] [more JSON, starting with a comma]
   cat > "$STATE/settings.json" <<JSON
-{"libraryPath": "$T/Photo/Library", "immichURL": "$URL", "hyperfocalURL": "$URL", "autoImport": $1, "askDelete": $2, "ejectWhenDone": false, "holdFolder": "$T/hold"}
+{"libraryPath": "${3:-$T/Photo/Library}", "immichURL": "$URL", "hyperfocalURL": "$URL", "autoImport": $1, "askDelete": $2, "ejectWhenDone": false, "holdFolder": "$T/hold"${4:-}}
 JSON
 }
 launch() { open "$APP" --env HFIMPORT_IMMICH_KEY=secret --env HFIMPORT_NO_KEYCHAIN=1 --args "$@"; }
@@ -87,6 +87,20 @@ quit
 echo "→ no card"
 launch
 shot 5-empty 5
+quit
+
+echo "→ a library that can't be reached: the question"
+settings true true "$T/Photo/Missing"
+launch --card "$T/card"
+shot 6-unreachable 8
+quit
+[[ ! -e "$T/Photo/Missing" ]] || { echo "::error::A library folder that wasn't there was created"; FAILED=1; }
+
+echo "→ a server that counts as slow: the offer to hold"
+build/core-tests --make-big-card "$T/big"
+settings true true "$T/Photo/Library" ', "slowMBPerSecond": 1000000000, "slowMinutesLeft": 0, "slowAfterSeconds": 0'
+launch --card "$T/big"
+shot 7-slow 8
 quit
 
 echo "— the app's log —"

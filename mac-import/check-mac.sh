@@ -24,6 +24,7 @@ cleanup() {
   if [[ -n "$SHARED" ]]; then
     umount -f "/Volumes/$SHARE_NAME" 2>/dev/null || true
     sudo sharing -r "$SHARE_NAME" 2>/dev/null || true
+    rm -rf "/Users/Shared/${SHARE_NAME:?}"
   fi
   rm -rf "${T:?}"
 }
@@ -132,10 +133,10 @@ fi
 
 if [[ "${SHARE:-}" == "1" ]]; then
   echo "::group::the library on a share: mounted, dropped and mounted again"
-  SHARE_DIR="$T/share"
+  # Under /Users/Shared: the file server can't enter this user's private temporary folder.
+  SHARE_DIR="/Users/Shared/$SHARE_NAME"
   mkdir -p "$SHARE_DIR/Library"
   chmod -R 777 "$SHARE_DIR"
-  chmod 755 "$T"
   sudo sysadminctl -smbGuestAccess on 2>&1 | tail -1 || true
   sudo sharing -a "$SHARE_DIR" -S "$SHARE_NAME" -n "$SHARE_NAME" -s 001 -g 001
   SHARED=1
@@ -164,9 +165,9 @@ JSON
   tool --import "$T/src"
   check "
 assert rc == 1 and o['counts'].get('imported') == 4, o['counts']   # no Immich here, so the two pictures fail
-served = tree('share/Library')
+served = tree('$SHARE_DIR/Library')
 assert served == ['2026/1205/IMG_0001.CR3', '2026/1205/IMG_0002.CR3', '2026/1206/IMG_0003.CR3', '2026/GRIII/12/R0000001.DNG'], served
-assert open(os.path.join(T, 'src/DCIM/100CANON/IMG_0001.CR3'), 'rb').read() == open(os.path.join(T, 'share/Library/2026/1205/IMG_0001.CR3'), 'rb').read()
+assert open(os.path.join(T, 'src/DCIM/100CANON/IMG_0001.CR3'), 'rb').read() == open('$SHARE_DIR/Library/2026/1205/IMG_0001.CR3', 'rb').read()
 "
 
   echo "— the share is disconnected: it is mounted again"
@@ -200,8 +201,35 @@ assert open(os.path.join(T, 'src/DCIM/100CANON/IMG_0001.CR3'), 'rb').read() == o
   tool --deliver
   check "
 assert o['counts'].get('imported') == 4, o['counts']
-assert tree('share/Library') == ['2026/1205/IMG_0001.CR3', '2026/1205/IMG_0002.CR3', '2026/1206/IMG_0003.CR3', '2026/GRIII/12/R0000001.DNG'], tree('share/Library')
+assert tree('$SHARE_DIR/Library') == ['2026/1205/IMG_0001.CR3', '2026/1205/IMG_0002.CR3', '2026/1206/IMG_0003.CR3', '2026/GRIII/12/R0000001.DNG'], tree('$SHARE_DIR/Library')
 "
+  echo "::endgroup::"
+fi
+
+if [[ "${AGENT:-}" == "1" ]]; then
+  echo "::group::opening when a card goes in (the background item)"
+  set +e; OUT=$(HFIMPORT_NO_KEYCHAIN=1 "$BIN" --open-on-insert on); RC=$?; set -e
+  echo "$OUT"
+  check "assert rc == 0 and o['on'] is True and os.path.exists(o['item']), o"
+  launchctl print "gui/$(id -u)/com.au12.hyperfocal-import.inserted" 2>&1 | sed -n '1,12p' || true
+  hdiutil create -quiet -size 48m -fs "MS-DOS FAT32" -volname HFCARD2 "$T/card2.dmg"
+  MOUNT=$(hdiutil attach "$T/card2.dmg" | awk -F'\t' '/\/Volumes\//{print $NF}' | tail -1)
+  cp -R "$T/src/DCIM" "$MOUNT/"
+  hdiutil detach "$MOUNT" >/dev/null
+  # Insert it: the item should open the app on the card.
+  MOUNT=$(hdiutil attach "$T/card2.dmg" | awk -F'\t' '/\/Volumes\//{print $NF}' | tail -1)
+  opened=""
+  for _ in $(seq 60); do
+    if pgrep -f "HyperfocalImport --card" >/dev/null; then opened=1; break; fi
+    sleep 0.5
+  done
+  ps ax -o pid,command | grep -i "[H]yperfocalImport" || true
+  pkill -x HyperfocalImport 2>/dev/null || true
+  set +e; OUT=$(HFIMPORT_NO_KEYCHAIN=1 "$BIN" --open-on-insert off); RC=$?; set -e
+  check "assert rc == 0 and o['on'] is False and not os.path.exists(o['item']), o"
+  hdiutil detach "$MOUNT" -force >/dev/null 2>&1 || true
+  MOUNT=""
+  [[ -n "$opened" ]] || { echo "The app wasn't opened by the background item within 30 seconds."; exit 1; }
   echo "::endgroup::"
 fi
 
