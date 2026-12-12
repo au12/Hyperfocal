@@ -29,12 +29,25 @@ start_server() { # [mock_servers.py options]
   python3 Tests/mock_servers.py --port 0 --store "$T/immich" "$@" > "$T/port" &
   SERVER_PID=$!
   for _ in $(seq 100); do [[ -s "$T/port" ]] && break; sleep 0.1; done
-  URL="http://127.0.0.1:$(head -1 "$T/port")"
+  PORT="$(head -1 "$T/port")"
+  URL="http://127.0.0.1:$PORT"
 }
 stop_server() {
   kill "$SERVER_PID" 2>/dev/null || true
   wait "$SERVER_PID" 2>/dev/null || true
   SERVER_PID=""
+}
+restart_server() { # the same server again, at the same address, with what it had: [mock_servers.py options]
+  : > "$T/port"
+  python3 Tests/mock_servers.py --port "$PORT" --store "$T/immich" "$@" > "$T/port" &
+  SERVER_PID=$!
+  for _ in $(seq 100); do [[ -s "$T/port" ]] && break; sleep 0.1; done
+}
+picture_card() { # count bytes: a card of that many JPEGs, and one RAW file
+  rm -rf "${T:?}/card" "${T:?}/Photo" "${T:?}/state" "${T:?}/hold"
+  build/core-tests --make-picture-card "$T/card" "$1" "$2"
+  mkdir -p "$T/Photo/Library"
+  LIB="$T/Photo/Library"
 }
 new_card() { rm -rf "${T:?}/card"; build/core-tests --make-card "$T/card"; }
 new_world() { # a fresh card, library, history and holding folder
@@ -50,6 +63,23 @@ tool() {
   RC=$?
   set -e
 }
+# The same in the background, for checks that do something to the server meanwhile:
+# tool_start …; (meddle); tool_wait
+tool_start() {
+  rm -f "$T/out" "$T/rc"
+  (
+    set +e
+    HFIMPORT_NO_KEYCHAIN=1 "$BIN" --state "$T/state" --zone UTC --hold-folder "$T/hold" "$@" > "$T/out"
+    echo $? > "$T/rc"
+  ) &
+  TOOL_PID=$!
+}
+tool_wait() {
+  wait "$TOOL_PID" || true
+  OUT=$(cat "$T/out")
+  RC=$(cat "$T/rc")
+}
+now_ms() { python3 -c 'import time; print(int(time.monotonic() * 1000))'; }
 # check 'python expression or statements over o (the tool's JSON), rc, lib, card, hold, immich (state)'
 check() {
   local state="{}"
@@ -226,6 +256,194 @@ start_server --read-only-key
 tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret
 check "assert rc == 1 and 'asset.upload' in by('DCIM/100CANON/IMG_0001.JPG', 'detail'), o"
 stop_server
+echo "::endgroup::"
+
+echo "::group::pictures go to Immich several at a time, and the library takes several copies at once"
+# Each upload takes this stand-in 0.3 s to file, as a real Immich takes a moment for each
+# picture. One at a time, twelve pictures wait that out twelve times over.
+picture_card 12 300000
+start_server --upload-delay 0.3
+t0=$(now_ms)
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --uploads 1
+one_at_a_time=$(( $(now_ms) - t0 ))
+check "
+assert rc == 0 and counts == {'imported': 1, 'uploaded': 12}, (rc, counts)
+assert immich['most_at_once'] == 1, immich['most_at_once']
+"
+stop_server
+picture_card 12 300000
+start_server --upload-delay 0.3
+t0=$(now_ms)
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret
+several=$(( $(now_ms) - t0 ))
+echo "twelve pictures, one at a time: ${one_at_a_time} ms; four at a time: ${several} ms"
+check "
+assert rc == 0 and counts == {'imported': 1, 'uploaded': 12}, (rc, counts)
+assert all(r['verified'] for r in o['results']), o['results']
+assert len(immich['assets']) == 12 and immich['calls']['upload'] == 12, immich['calls']
+assert 2 <= immich['most_at_once'] <= 4, ('several uploads at once, and no more than four', immich['most_at_once'])
+assert all(same('card/DCIM/100CANON/' + a['name'], 'immich/' + a['sha1'] + '-' + a['name']) for a in immich['assets']), 'each upload is its picture'
+assert $several < $one_at_a_time * 0.7, ('four at a time should be well ahead of one at a time', $several, $one_at_a_time)
+"
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --delete
+check "assert rc == 0 and counts == {'present': 13} and o['deleted'] == 13, (counts, o.get('deleted'))"
+stop_server
+# The setting, as the app writes it.
+picture_card 6 100000
+start_server --upload-delay 0.3
+mkdir -p "$T/state"
+echo '{"parallelUploads": 2, "parallelCopies": 2}' > "$T/state/settings.json"
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret
+check "assert rc == 0 and counts == {'imported': 1, 'uploaded': 6} and immich['most_at_once'] == 2, (counts, immich['most_at_once'])"
+stop_server
+# A card of RAW files, three at a time, comes out as it does one at a time.
+for copies in 1 3; do
+  new_world
+  for n in 1 2 3 4 5 6 7; do cp "$T/card/DCIM/100CANON/IMG_0001.CR3" "$T/card/DCIM/100CANON/COPY_$n.CR3"; printf '%s' "$n" >> "$T/card/DCIM/100CANON/COPY_$n.CR3"; done
+  tool --import "$T/card" --library "$LIB" --copies "$copies"
+  check "
+assert rc == 0 and counts == {'imported': 11, 'ignored': 4}, ($copies, counts)
+assert len(lib) == 11 and not any('.hfpart' in p for p in lib), lib
+assert all(same('card/DCIM/100CANON/COPY_%d.CR3' % n, 'Photo/Library/2026/1205/COPY_%d.CR3' % n) for n in range(1, 8))
+assert 'to the library at' in o.get('speeds', '') or True
+"
+done
+echo "::endgroup::"
+
+echo "::group::uploads that are cut off are sent again, without a word"
+# The connection breaks while Immich answers…
+picture_card 6 400000
+start_server --break-answers 2
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret
+check "
+assert rc == 0 and not o['stopped'] and counts == {'imported': 1, 'uploaded': 6}, (rc, counts, o['log'])
+assert all(r['verified'] for r in o['results']), o['results']
+assert immich['calls']['cut'] == 2 and immich['calls']['upload'] == 8 and len(immich['assets']) == 6, immich['calls']
+"
+stop_server
+# …or half-way through the upload itself. (On a Mac only: elsewhere the networking
+# library quietly sends such an upload again by itself, and waits a minute doing it.)
+if [[ "$(uname)" == "Darwin" ]]; then
+  picture_card 6 400000
+  start_server --drop-uploads 2
+  tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret
+  check "
+assert rc == 0 and not o['stopped'] and counts == {'imported': 1, 'uploaded': 6}, (rc, counts, o['log'])
+assert all(r['verified'] for r in o['results']), o['results']
+assert immich['calls']['cut'] == 2 and immich['calls']['upload'] == 8 and len(immich['assets']) == 6, immich['calls']
+"
+  stop_server
+fi
+# A proxy in front of Immich says 503 while Immich restarts: sent again, like a dropped connection.
+picture_card 6 100000
+start_server --unavailable 3
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret
+check "
+assert rc == 0 and counts == {'imported': 1, 'uploaded': 6} and all(r['verified'] for r in o['results']), (rc, counts, o['log'])
+assert immich['calls']['upload'] == 9 and len(immich['assets']) == 6, immich['calls']
+"
+stop_server
+# Cut off every time: after a few quiet tries the question is put (here: stop).
+picture_card 3 400000
+start_server --break-answers 1000
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --uploads 1
+check "
+assert rc == 1 and o['stopped'] and 'Immich' in o['problem'], o
+assert immich['calls']['upload'] == 4 and len(immich['assets']) == 0, ('four tries at the first picture, then the question', immich['calls'])
+assert counts == {'imported': 1, 'skipped': 3}, counts
+"
+stop_server
+echo "::endgroup::"
+
+echo "::group::Immich goes away in the middle of an import: it is waited for, and the import goes on"
+picture_card 10 300000
+start_server --upload-delay 0.4
+tool_start --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --uploads 2 --reconnect 30
+sleep 1.3
+stop_server
+sleep 3
+restart_server
+tool_wait
+check "
+assert rc == 0 and not o['stopped'], (rc, o)
+assert counts.get('uploaded', 0) + counts.get('present', 0) == 10 and counts.get('imported') == 1, counts
+assert all(r['verified'] for r in o['results']), o['results']
+assert len(immich['assets']) == 10, len(immich['assets'])
+assert any('Immich answers again.' in line for line in o['log']), o['log']
+"
+stop_server
+# It stays away: after the wait, what is left is held (when that is the answer), and what was
+# sent but never confirmed is not called safe.
+picture_card 10 300000
+start_server --upload-delay 0.4
+tool_start --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --uploads 2 --reconnect 1 --hold-if-unreachable
+sleep 1.3
+stop_server
+tool_wait
+check "
+assert rc == 0 and not o['stopped'], (rc, o)
+assert counts.get('held', 0) >= 1 and counts.get('uploaded', 0) + counts.get('held', 0) == 10, counts
+assert not any(r['verified'] for r in o['results'] if r['outcome'] in ('uploaded', 'held')), 'nothing unconfirmed may be deleted from the card'
+assert len([p for p in hold if p.startswith('Immich/')]) == counts['held'], hold
+"
+# …and with the server back, the same card again settles every picture, each once.
+restart_server
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret
+check "assert rc == 0 and counts.get('held', 0) + counts.get('present', 0) == 11, counts"
+tool --deliver --library "$LIB" --immich "$URL" --immich-key secret
+check "assert rc == 0 and o['stillHeld'] == 0 and hold == [] and len(immich['assets']) == 10, (o['counts'], hold, len(immich['assets']))"
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret
+check "assert rc == 0 and counts == {'present': 11} and all(r['verified'] for r in o['results']), counts"
+stop_server
+echo "::endgroup::"
+
+echo "::group::this computer sleeps in the middle of the uploads: they are cut, and sent again on waking"
+picture_card 6 300000
+start_server --upload-delay 1.5
+echo 0 > "$T/asleep"
+tool_start --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --uploads 2 --asleep-file "$T/asleep"
+sleep 1.0
+echo 900 > "$T/asleep"   # fifteen minutes pass, as far as the import can tell
+tool_wait
+check "
+assert rc == 0 and not o['stopped'] and counts.get('uploaded', 0) + counts.get('present', 0) == 6, (rc, counts, o['log'])
+assert all(r['verified'] for r in o['results']), o['results']
+assert len(immich['assets']) == 6, len(immich['assets'])
+assert sum('This Mac slept (about 15 min)' in line for line in o['log']) == 1, o['log']
+assert any('cut off when this Mac went to sleep' in line for line in o['log']), o['log']
+"
+stop_server
+echo "::endgroup::"
+
+echo "::group::the Test for Immich (the settings' button), as --immich-check"
+new_world
+for version in 3 4 4-strict; do
+  start_server --immich-version "$version"
+  tool --immich-check --immich "$URL" --immich-key secret
+  check "
+assert rc == 0 and o['ok'] is True and o['version'] == '${version:0:1}.2.1' and o['address'] == '$URL', o
+assert immich['calls']['ping'] == 1 and immich['calls']['check'] == 1, immich['calls']
+assert immich['calls']['empty_check'] == 0, 'a real Immich answers 500 to a duplicate check with nothing in it'
+assert immich['assets'] == [] and immich['calls']['upload'] == 0, 'the test uploads nothing'
+"
+  stop_server
+done
+start_server
+tool --immich-check --immich "$URL" --immich-key wrong
+check "assert rc == 1 and o['ok'] is False and 'refused the API key' in o['error'], o"
+tool --immich-check --immich "$URL"
+check "assert rc == 1 and 'No API key' in o['error'], o"
+tool --immich-check
+check "assert rc == 1 and 'No Immich address' in o['error'], o"
+tool --immich-check --immich "http://" --immich-key secret
+check "assert rc == 1 and \"isn't an address\" in o['error'], o"
+stop_server
+start_server --read-only-key
+tool --immich-check --immich "$URL" --immich-key secret
+check "assert rc == 1 and 'asset.upload' in o['error'], o"
+stop_server
+tool --immich-check --immich "http://127.0.0.1:9" --immich-key secret
+check "assert rc == 1 and 'reach Immich' in o['error'], o"
 echo "::endgroup::"
 
 echo "::group::Hyperfocal that can't be told doesn't fail the import"

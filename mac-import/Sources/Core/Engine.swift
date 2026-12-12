@@ -1,6 +1,11 @@
 // Runs an import: RAW files into the library (or onto this Mac when the server is
-// being held), pictures to Immich, then a nudge to Hyperfocal. One file at a time, on
-// whatever thread calls run(); the app calls it off the main thread.
+// being held), pictures to Immich, then a nudge to Hyperfocal.
+//
+// Several files move at once (a few copies to the library, a few uploads to Immich),
+// because one file at a time leaves the network idle while the card is read, while the
+// server puts a file on its disk, and while Immich files a picture. What a file goes
+// through is unchanged: every copy is still read back and compared before it counts.
+// The app calls run() off the main thread.
 
 import Foundation
 #if canImport(Darwin)
@@ -38,8 +43,10 @@ struct ItemResult: Equatable {
 }
 
 struct ImportProgress {
-    /// "Copying", "Checking the copy of", "Uploading", "Holding".
+    /// "Copying", "Checking the copy of", "Uploading", "Holding"; or, with no name, what
+    /// the import is waiting for ("Reconnecting to Immich").
     var activity: String
+    /// The file that was begun last, of those in hand.
     var name: String
     /// Position among the files that have work to do, from 1 (0 of 0 before that is known).
     var index: Int
@@ -48,6 +55,8 @@ struct ImportProgress {
     var bytesPerSecond: Double?
     var secondsLeft: Double?
     var holding: Bool
+    /// How many files are in hand at this moment.
+    var atOnce: Int = 1
 }
 
 enum UnreachableChoice {
@@ -56,9 +65,15 @@ enum UnreachableChoice {
     case stop
 }
 
+/// What the engine asks of whoever runs it. Never two of these at once, but not always
+/// from the thread that called run(); `slowServer` alone may be waiting for its answer
+/// while the others are called.
 struct EngineHooks {
     /// Makes sure the library is there (mounting its share if need be) and returns its folder.
     var library: () throws -> String
+    /// The same without showing anything (no password window), for trying again unasked:
+    /// after a drop, and while the question about an unreachable library is up.
+    var probeLibrary: (() throws -> String)? = nil
     var progress: (ImportProgress) -> Void = { _ in }
     var finished: (_ index: Int, _ result: ItemResult) -> Void = { _, _ in }
     var log: (String) -> Void = { _ in }
@@ -66,6 +81,9 @@ struct EngineHooks {
     var slowServer: (_ bytesPerSecond: Double, _ secondsLeft: Double) -> Bool = { _, _ in false }
     /// The library or Immich can't be reached.
     var unreachable: (_ what: String, _ why: String, _ canHold: Bool) -> UnreachableChoice = { _, _, _ in .stop }
+    /// The server answers again while that question is still up: take the question away.
+    /// (Whatever `unreachable` then returns is ignored.)
+    var withdraw: () -> Void = {}
     var isCancelled: () -> Bool = { false }
 
     init(library: @escaping () throws -> String) {
@@ -93,6 +111,23 @@ struct EngineOptions {
     var slowMinSecondsLeft = 300.0
     var zone = TimeZone.current
 
+    /// How many RAW files are copied to the library at once…
+    var parallelCopies = 3
+    /// …and how many pictures are sent to Immich at once.
+    var parallelUploads = 4
+    /// A server that was answering and no longer does is tried again for this long
+    /// before anyone is asked…
+    var reconnectSeconds = 15.0
+    /// …and for this long when this Mac has just woken, when the network needs a moment…
+    var reconnectAfterWakeSeconds = 45.0
+    /// …every so often.
+    var retryEverySeconds = 2.0
+    /// While the question about an unreachable server is up, the server is tried again
+    /// this often, and the question is withdrawn when it answers. 0: never.
+    var recheckSeconds = 8.0
+    /// How long this Mac has been asleep in all (see secondsAsleep): a jump is a sleep.
+    var asleep: () -> Double = secondsAsleep
+
     init(holdFolder: String) {
         self.holdFolder = holdFolder
     }
@@ -114,6 +149,9 @@ struct ImportSummary {
     var rescanAsked: Bool
     /// Why the import stopped early, when a server couldn't be reached.
     var problem: String?
+    /// How fast it went ("5.6 GB to the library at 29 MB/s · 2.1 GB to Immich at 45 MB/s"),
+    /// when enough was moved to say.
+    var speeds: String? = nil
 
     func count(_ o: Outcome) -> Int { counts[o] ?? 0 }
 }
@@ -140,6 +178,44 @@ private struct SpeedWindow {
     }
 }
 
+private let theLibrary = "The library"
+private let theImmich = "Immich"
+
+/// A server's name inside a sentence: "the library", "Immich".
+private func inSentence(_ what: String) -> String { what == theLibrary ? "the library" : what }
+
+/// What a RAW file needs next.
+private enum Step {
+    case done(ItemResult)
+    /// Another file in hand has to be finished first (the same photo, or the same name).
+    case wait
+    case hold
+    /// A held photo whose file is already in the library: compare the two.
+    case compare(path: String, root: String)
+    case copy(root: String, device: UInt64?, name: String, epoch: Int, wake: Int)
+}
+
+/// A name in the library taken by a copy that is under way.
+private struct Reservation {
+    var folder: String
+    var name: String
+    var source: String
+}
+
+/// An upload Immich has yet to confirm it holds.
+private struct Unconfirmed {
+    var index: Int
+    var sha1: String
+    var asset: String
+}
+
+/// What became of a picture that was sent.
+private enum Sent {
+    case present(asset: String?, trashed: Bool, sha1: String)
+    case unsupported
+    case uploaded(asset: String, sha1: String, bytes: Int64)
+}
+
 final class ImportEngine {
     private let items: [Item]
     private var options: EngineOptions
@@ -147,6 +223,15 @@ final class ImportEngine {
     private let immich: ImmichClient?
     private let hyperfocal: HyperfocalClient?
     private let hooks: EngineHooks
+
+    /// Files move on several threads at once. Everything below is read and changed only
+    /// with this lock held, and the hooks are called with it held (so never two at a
+    /// time), except `slowServer`, whose question may stay up while the other files
+    /// carry on. It is not held while a file's bytes move; it is held while a server is
+    /// being reconnected or asked about, so that one thread does that for all of them.
+    private let lock = NSRecursiveLock()
+    /// Copies onto this Mac's own disk go one at a time: there the card is the limit.
+    private let holdLock = NSLock()
 
     private var results: [ItemResult?]
     private var holding: Bool
@@ -161,8 +246,10 @@ final class ImportEngine {
     private var work: [Int64]
     private var workTotal: Int64 = 0
     private var workDone: Int64 = 0
-    private var currentWork: Int64 = 0
-    private var currentPlanned: Int64 = 0
+    /// The files in hand, in the order they were begun; how far each is; what is being done with it.
+    private var inHand: [Int] = []
+    private var moved: [Int: Int64] = [:]
+    private var doing: [Int: String] = [:]
     private var position = 0
     private var workCount = 0
     private var lastEmit = 0.0
@@ -170,11 +257,55 @@ final class ImportEngine {
     private var displaySpeed = SpeedWindow(span: 20, minimum: 2)
     private var workSpeed = SpeedWindow(span: 45, minimum: 4)
 
-    // The server's own speed: bytes against the time spent writing to it and reading back.
+    // The server's own speed: bytes against the time something was being written to it or
+    // read back from it (counted once, however many files were at it).
     private var serverBytes: Int64 = 0
-    private var serverSeconds = 0.0
     private var serverSpeed: SpeedWindow
     private var askedSlow = false
+    private let cardClock = BusyClock()
+    private let serverClock = BusyClock()
+    private let writeClock = BusyClock()
+    private let storeClock = BusyClock()
+    private let readBackClock = BusyClock()
+
+    // Names and photos in hand, so that two files never go for one name.
+    private var reserved: [Int: Reservation] = [:]
+    private var namesInHand: Set<String> = []
+    private var keysInHand: Set<String> = []
+
+    // Connections. A file notes the number when it sets out; if the number has moved on
+    // by the time it fails, another thread has already reconnected, and it just tries again.
+    private var libraryEpoch = 0
+    private var immichEpoch = 0
+    /// Servers that answered during this import.
+    private var reached: Set<String> = []
+    /// Time spent reconnecting or waiting for an answer to a question, which is nobody's speed.
+    private var paused = 0.0
+
+    // Sleep.
+    private var asleepSeen = 0.0
+    private var wakeEpoch = 0
+    private var lastWake: Double? = nil
+    /// The wake that Immich's connections were last renewed for.
+    private var sessionWake = 0
+
+    // Pictures.
+    private var unconfirmed: [Unconfirmed] = []
+    private var refused: String? = nil
+    /// Pictures are read whole before they are sent: this much is in memory right now.
+    private var bytesInMemory: Int64 = 0
+    private let memoryBudget: Int64 = 256_000_000
+
+    // What the log says about speed afterwards.
+    private var cardBytes: Int64 = 0
+    private var libraryBytes: Int64 = 0
+    private var libraryFiles = 0
+    private var librarySeconds = 0.0
+    private var writtenBytes: Int64 = 0
+    private var readBackBytes: Int64 = 0
+    private var immichBytes: Int64 = 0
+    private var immichFiles = 0
+    private var immichSeconds = 0.0
 
     private var newFolders: [String: Int] = [:]
 
@@ -193,10 +324,17 @@ final class ImportEngine {
 
     private var cancelled: Bool { stopped || hooks.isCancelled() }
 
+    private func locked<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
+
     // MARK: Run
 
     func run() -> ImportSummary {
         let began = monotonicSeconds()
+        asleepSeen = options.asleep()
         let raws = items.indices.filter { if case .library = items[$0].route { return true } else { return false } }
         let pictures = items.indices.filter { items[$0].route == .immich }
         for i in items.indices where items[i].route == .ignored {
@@ -212,15 +350,15 @@ final class ImportEngine {
             if let problem = spaceProblem(raws) {
                 for i in raws { finish(i, ItemResult(outcome: .failed, detail: problem, verified: false)) }
             } else {
-                for i in raws {
-                    if cancelled { break }
-                    begin(i)
-                    finish(i, importRAW(i))
-                }
+                let start = (monotonicSeconds(), paused)
+                each(raws, atOnce: holding ? 1 : options.parallelCopies) { self.importRAW($0) }
+                librarySeconds = (monotonicSeconds() - start.0) - (paused - start.1)
             }
         }
         if !pictures.isEmpty && !cancelled {
+            let start = (monotonicSeconds(), paused)
             importPictures(pictures)
+            immichSeconds = (monotonicSeconds() - start.0) - (paused - start.1)
         }
         for i in items.indices where results[i] == nil {
             finish(i, ItemResult(outcome: .skipped, detail: "not reached: the import was stopped", verified: false))
@@ -229,7 +367,7 @@ final class ImportEngine {
         hooks.progress(
             ImportProgress(
                 activity: "Finishing", name: "", index: max(workCount, 1), count: max(workCount, 1), fraction: 1, bytesPerSecond: nil, secondsLeft: nil,
-                holding: holding))
+                holding: holding, atOnce: 0))
 
         var rescanProblem: String? = nil
         var rescanAsked = false
@@ -243,6 +381,7 @@ final class ImportEngine {
                 hooks.log("Hyperfocal wasn't told about the new photos: \(error)")
             }
         }
+        let speeds = speedReport()
 
         let final = results.map { $0 ?? ItemResult(outcome: .skipped, detail: "", verified: false) }
         var counts: [Outcome: Int] = [:]
@@ -256,7 +395,33 @@ final class ImportEngine {
         return ImportSummary(
             results: final, counts: counts, deletable: deletable, failures: failures,
             folders: newFolders.sorted { $0.key < $1.key }.map { (folder: $0.key, count: $0.value) }, bytes: transferred,
-            seconds: monotonicSeconds() - began, stopped: cancelled, rescanProblem: rescanProblem, rescanAsked: rescanAsked, problem: stopReason)
+            seconds: monotonicSeconds() - began, stopped: cancelled, rescanProblem: rescanProblem, rescanAsked: rescanAsked, problem: stopReason,
+            speeds: speeds)
+    }
+
+    /// Runs `body` for each of these files, up to `atOnce` at a time: on this thread and
+    /// on as many more as that takes. Files not begun when the import is stopped are left.
+    private func each(_ indices: [Int], atOnce: Int, _ body: @escaping (Int) -> Void) {
+        var next = 0
+        let take: () -> Int? = {
+            self.locked {
+                guard next < indices.count, !self.cancelled else { return nil }
+                next += 1
+                return indices[next - 1]
+            }
+        }
+        let group = DispatchGroup()
+        for _ in 0..<max(0, min(atOnce, indices.count) - 1) {
+            group.enter()
+            let thread = Thread {
+                while let i = take() { pooled { body(i) } }
+                group.leave()
+            }
+            thread.qualityOfService = .userInitiated
+            thread.start()
+        }
+        while let i = take() { pooled { body(i) } }
+        group.wait()
     }
 
     // MARK: Bookkeeping
@@ -264,8 +429,7 @@ final class ImportEngine {
     private func finish(_ i: Int, _ r: ItemResult) {
         results[i] = r
         workDone += work[i]
-        currentWork = 0
-        currentPlanned = 0
+        drop(i)
         switch r.outcome {
         case .ignored: break
         case .failed: hooks.log("FAILED \(items[i].file.rel): \(r.detail)")
@@ -274,26 +438,64 @@ final class ImportEngine {
         hooks.finished(i, r)
     }
 
+    /// finish, from a thread that doesn't hold the lock.
+    private func settle(_ i: Int, _ r: ItemResult) {
+        locked { finish(i, r) }
+    }
+
     private func begin(_ i: Int) {
-        currentWork = 0
-        currentPlanned = work[i]
         if work[i] > 0 { position += 1 }
     }
 
-    private func emit(_ activity: String, _ item: Item, force: Bool = false) {
+    /// A file's bytes start moving (again, when it is being tried a second time).
+    private func start(_ i: Int, _ what: String) {
+        if !inHand.contains(i) { inHand.append(i) }
+        moved[i] = 0
+        doing[i] = what
+        emit(force: true)
+    }
+
+    private func drop(_ i: Int) {
+        if let at = inHand.firstIndex(of: i) { inHand.remove(at: at) }
+        moved[i] = nil
+        doing[i] = nil
+    }
+
+    private var doneSoFar: Int64 {
+        var done = workDone
+        for i in inHand { done += min(moved[i] ?? 0, work[i]) }
+        return done
+    }
+
+    private func emit(force: Bool = false) {
         let now = monotonicSeconds()
-        guard force || now - lastEmit >= 0.1 else { return }
+        guard let shown = inHand.last, force || now - lastEmit >= 0.1 else { return }
         lastEmit = now
-        let done = workDone + min(currentWork, max(currentPlanned, 0))
+        let done = doneSoFar
         displaySpeed.add(now, Double(transferred))
         workSpeed.add(now, Double(done))
         var left: Double? = nil
         if let rate = workSpeed.rate, rate > 1 { left = Double(max(workTotal - done, 0)) / rate }
         hooks.progress(
             ImportProgress(
-                activity: activity, name: item.file.name, index: max(position, 1), count: max(workCount, 1),
+                activity: doing[shown] ?? "Copying", name: items[shown].file.name, index: max(position, 1), count: max(workCount, 1),
                 fraction: workTotal > 0 ? min(1, Double(done) / Double(workTotal)) : 1, bytesPerSecond: displaySpeed.rate, secondsLeft: left,
-                holding: holding))
+                holding: holding, atOnce: inHand.count))
+    }
+
+    /// Says what the import is waiting for, in place of a file's name.
+    private func note(_ activity: String) {
+        hooks.progress(
+            ImportProgress(
+                activity: activity, name: "", index: max(position, 1), count: max(workCount, 1),
+                fraction: workTotal > 0 ? min(1, Double(doneSoFar) / Double(workTotal)) : 1, bytesPerSecond: nil, secondsLeft: nil, holding: holding,
+                atOnce: 0))
+    }
+
+    /// After a wait that had nothing to do with speed, the speeds start afresh.
+    private func restartSpeeds() {
+        displaySpeed = SpeedWindow(span: 20, minimum: 2)
+        workSpeed = SpeedWindow(span: 45, minimum: 4)
     }
 
     /// Works out how much there is to do, so the progress bar and the time left mean something.
@@ -346,64 +548,182 @@ final class ImportEngine {
         return nil
     }
 
+    /// How fast the import went, for the log (in full) and the summary (in short).
+    private func speedReport() -> String? {
+        var log: [String] = []
+        var short: [String] = []
+        let card = cardClock.seconds
+        if cardBytes >= 4_000_000, card > 0.01 {
+            log.append("the card was read at \(formatRate(cardBytes, card))")
+        }
+        if libraryBytes >= 4_000_000, librarySeconds > 0.01 {
+            let write = writeClock.seconds
+            let back = readBackClock.seconds
+            var parts: [String] = []
+            if write > 0.01 { parts.append("written at \(formatRate(writtenBytes, write))") }
+            parts.append("the server took \(String(format: "%.0f", storeClock.seconds)) s to put them on its disk")
+            if back > 0.01 { parts.append("read back at \(formatRate(readBackBytes, back))") }
+            log.append(
+                "\(plural(libraryFiles, "RAW file")), \(formatBytes(libraryBytes)), reached the library at \(formatRate(libraryBytes, librarySeconds)), up to \(options.parallelCopies) at a time (\(parts.joined(separator: ", ")))"
+            )
+            short.append("\(formatBytes(libraryBytes)) to the library at \(formatRate(libraryBytes, librarySeconds))")
+        }
+        if immichBytes >= 4_000_000, immichSeconds > 0.01 {
+            log.append(
+                "\(plural(immichFiles, "picture")), \(formatBytes(immichBytes)), reached Immich at \(formatRate(immichBytes, immichSeconds)), up to \(options.parallelUploads) at a time"
+            )
+            short.append("\(formatBytes(immichBytes)) to Immich at \(formatRate(immichBytes, immichSeconds))")
+        }
+        if !log.isEmpty { hooks.log("Speeds: " + log.joined(separator: "; ") + ".") }
+        return short.isEmpty ? nil : short.joined(separator: " · ")
+    }
+
+    // MARK: Sleep
+
+    /// Whether this Mac slept since the last look. If it did, whatever was on the network
+    /// then is gone, whether or not anything has said so yet.
+    @discardableResult
+    private func noticeSleep() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = options.asleep()
+        let slept = now - asleepSeen
+        guard slept >= 2 else { return false }
+        asleepSeen = now
+        wakeEpoch += 1
+        lastWake = monotonicSeconds()
+        hooks.log("This Mac slept (\(slept < 60 ? "\(Int(slept.rounded())) seconds" : formatDuration(slept))). Picking the import up where it was.")
+        restartSpeeds()
+        return true
+    }
+
+    private var wokeLately: Bool {
+        guard let at = lastWake else { return false }
+        return monotonicSeconds() - at < 120
+    }
+
     // MARK: Reaching the servers
 
     /// Gets the library folder, asking what to do when it can't be reached. False: stop.
     private func acquireLibrary() -> Bool {
         hooks.progress(
-            ImportProgress(activity: "Connecting to the library", name: "", index: 0, count: 0, fraction: 0, bytesPerSecond: nil, secondsLeft: nil, holding: false))
+            ImportProgress(
+                activity: "Connecting to the library", name: "", index: 0, count: 0, fraction: 0, bytesPerSecond: nil, secondsLeft: nil, holding: false,
+                atOnce: 0))
         do {
             try connectLibrary()
             hooks.log("Library: \(root ?? "")")
             return true
         } catch {
             hooks.log("The library can't be reached: \(error)")
-            return ask("The library", "\(error)", canHold: options.offerHold) { try self.connectLibrary() }
+            return ask(theLibrary, "\(error)", canHold: options.offerHold, reconnect: { try self.connectLibrary() }, quietly: quietLibrary)
         }
     }
 
     /// Asks for the library (mounting its share if need be) and notes which device it is
     /// on, so a share that later drops is noticed before anything is written.
-    private func connectLibrary() throws {
-        let r = try hooks.library()
+    /// `quietly`: without showing anything, when there is a way to.
+    private func connectLibrary(quietly: Bool = false) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        let r = try (quietly ? (hooks.probeLibrary ?? hooks.library) : hooks.library)()
         guard isDirectory(r), let device = deviceID(r) else {
             throw ImportError(kind: .destination, message: "The library folder \(r) isn't there.", code: ENOENT)
         }
         root = r
         rootDevice = device
-        index = LibraryIndex(root: r, rejectFolder: options.rejectFolder)
+        let fresh = LibraryIndex(root: r, rejectFolder: options.rejectFolder)
+        // Names taken by copies that are under way stay taken.
+        for held in reserved.values { fresh.noteAdded(folder: held.folder, name: held.name, plannedFrom: held.source) }
+        index = fresh
+        reached.insert(theLibrary)
+    }
+
+    /// The quiet way to the library, for trying again while a question is up; nil when
+    /// there is none (then the question simply waits for its answer).
+    private var quietLibrary: (() throws -> Void)? {
+        hooks.probeLibrary == nil ? nil : { try self.connectLibrary(quietly: true) }
     }
 
     /// Before each copy: the library must still be the folder, on the device, it was.
-    private func checkLibrary() throws {
-        guard let root = root, isDirectory(root), let device = deviceID(root) else {
+    private func checkLibrary(_ root: String, _ was: UInt64?) throws {
+        guard isDirectory(root), let device = deviceID(root) else {
             throw ImportError(kind: .destination, message: "The library is no longer there.", code: ENOENT)
         }
-        if let was = rootDevice, was != device {
+        if let was = was, was != device {
             throw ImportError(kind: .destination, message: "The library's share is no longer mounted at \(root).", code: ENXIO)
         }
     }
 
+    /// A server that was answering a moment ago: tries it again for a little while before
+    /// anyone is asked, and for longer when this Mac has just woken, when the network
+    /// needs a moment to come back. True: it answers again. `why` ends as the last reason.
+    private func awaitServer(_ what: String, why: inout String, _ probe: () throws -> Void) -> Bool {
+        lock.lock()
+        let entered = monotonicSeconds()
+        defer {
+            paused += monotonicSeconds() - entered
+            restartSpeeds()
+            lock.unlock()
+        }
+        var began = monotonicSeconds()
+        var said = false
+        while true {
+            if noticeSleep() { began = monotonicSeconds() }
+            if cancelled { return false }
+            let patience = wokeLately ? options.reconnectAfterWakeSeconds : (reached.contains(what) ? options.reconnectSeconds : 0)
+            if monotonicSeconds() - began >= patience { return false }
+            if !said {
+                said = true
+                hooks.log("\(what) isn't answering (\(why)) Trying again for up to \(Int(patience)) seconds.")
+                note("Reconnecting to \(inSentence(what))")
+            }
+            // A short wait between tries, cut short by Stop.
+            let until = monotonicSeconds() + options.retryEverySeconds
+            while monotonicSeconds() < until {
+                if cancelled { return false }
+                Thread.sleep(forTimeInterval: min(0.1, max(options.retryEverySeconds, 0.001)))
+            }
+            do {
+                try probe()
+                hooks.log("\(what) answers again.")
+                return true
+            } catch {
+                why = "\(error)"
+            }
+        }
+    }
+
     /// Asks what to do about a server that can't be reached. True: carry on (holding, or
-    /// connected again). False: stop.
-    private func ask(_ what: String, _ why: String, canHold: Bool, reconnect: () throws -> Void) -> Bool {
+    /// connected again). False: stop. With `quietly`, the server is tried again every few
+    /// seconds while the question is up, and the question is taken back when it answers.
+    private func ask(_ what: String, _ why: String, canHold: Bool, reconnect: () throws -> Void, quietly: (() throws -> Void)? = nil) -> Bool {
+        lock.lock()
+        let entered = monotonicSeconds()
+        defer {
+            paused += monotonicSeconds() - entered
+            restartSpeeds()
+            lock.unlock()
+        }
         var reason = why
         while true {
             if cancelled { return false }
-            switch hooks.unreachable(what, reason, canHold) {
-            case .hold:
+            switch question(what, reason, canHold, quietly) {
+            case .none:
+                return false
+            case .some(.hold):
                 guard canHold else { continue }
                 holding = true
-                hooks.log("Holding on this Mac: \(what.lowercased()) can't be reached.")
+                hooks.log("Holding on this Mac: \(inSentence(what)) can't be reached.")
                 return true
-            case .retry:
+            case .some(.retry):
                 do {
                     try reconnect()
                     return true
                 } catch {
                     reason = "\(error)"
                 }
-            case .stop:
+            case .some(.stop):
                 stopped = true
                 stopReason = "\(what) couldn't be reached: \(reason)"
                 return false
@@ -411,54 +731,103 @@ final class ImportEngine {
         }
     }
 
-    private func noteServer(_ bytes: Int, _ seconds: Double) {
+    /// Puts the question and waits for the answer. When there is a quiet way to try the
+    /// server, it is tried every few seconds meanwhile; once it answers, the question is
+    /// withdrawn and that counts as "try again". Nil: the import was stopped meanwhile.
+    private func question(_ what: String, _ why: String, _ canHold: Bool, _ quietly: (() throws -> Void)?) -> UnreachableChoice? {
+        guard let quietly = quietly, options.recheckSeconds > 0 else { return hooks.unreachable(what, why, canHold) }
+        final class Answer: @unchecked Sendable {
+            var choice = UnreachableChoice.stop
+            let given = DispatchSemaphore(value: 0)
+        }
+        let answer = Answer()
+        let unreachable = hooks.unreachable
+        let shown = "\(why)\n\n\(what) is tried again every few seconds, and the import carries on by itself when it answers."
+        Thread.detachNewThread {
+            answer.choice = unreachable(what, shown, canHold)
+            answer.given.signal()
+        }
+        while true {
+            if answer.given.wait(timeout: .now() + options.recheckSeconds) == .success { return answer.choice }
+            if cancelled {
+                hooks.withdraw()
+                return nil
+            }
+            noticeSleep()
+            guard (try? quietly()) != nil else { continue }
+            // It answers again. An answer given in this very moment still stands.
+            if answer.given.wait(timeout: .now()) == .success { return answer.choice }
+            hooks.log("\(what) answers again: carrying on without waiting for an answer.")
+            hooks.withdraw()
+            return .retry
+        }
+    }
+
+    private func noteServer(_ bytes: Int) {
         serverBytes += Int64(bytes)
-        serverSeconds += seconds
-        serverSpeed.add(serverSeconds, Double(serverBytes))
+        serverSpeed.add(serverClock.seconds, Double(serverBytes))
     }
 
     /// The server's speed and the time left, when it is slow enough to offer holding.
     private func slowOffer() -> (rate: Double, left: Double)? {
         guard options.offerHold, !askedSlow, !holding, serverBytes >= 8_000_000, let rate = serverSpeed.rate, rate < options.slowBytesPerSecond
         else { return nil }
-        let done = workDone + min(currentWork, currentPlanned)
+        let done = doneSoFar
         let overall = workSpeed.rate ?? rate
         let left = Double(max(workTotal - done, 0)) / max(overall, 1)
         return left > options.slowMinSecondsLeft ? (rate, left) : nil
     }
 
-    private func serverTick(_ item: Item) -> CopyTick {
-        return { bytes, phase, seconds in
-            if self.cancelled { throw ImportError(kind: .cancelled, message: "Stopped.") }
-            switch phase {
-            case .read:
-                return
-            case .write:
-                self.noteServer(bytes, seconds)
-                self.transferred += Int64(bytes)
-                self.currentWork += Int64(bytes)
-            case .verify:
-                self.noteServer(bytes, seconds)
-                self.currentWork += Int64(bytes)
-            }
-            self.emit(phase == .verify ? "Checking the copy of" : "Copying", item)
-            if item.held == nil, let offer = self.slowOffer() {
-                self.askedSlow = true
-                self.hooks.log(String(format: "The server is slow: %.1f MB/s, %@ left.", offer.rate / 1e6, formatDuration(offer.left)))
-                if self.hooks.slowServer(offer.rate, offer.left) {
-                    throw ImportError(kind: .switchToHold, message: "Holding the rest on this Mac.")
+    private func serverTick(_ i: Int, _ item: Item) -> CopyTick {
+        return { bytes, phase, _ in
+            var offer: (rate: Double, left: Double)? = nil
+            try self.locked {
+                self.noticeSleep()
+                if self.cancelled { throw ImportError(kind: .cancelled, message: "Stopped.") }
+                // Another file's slow server, or a server that went away, turned this import to holding.
+                if self.holding { throw ImportError(kind: .switchToHold, message: "Holding the rest on this Mac.") }
+                switch phase {
+                case .read:
+                    return
+                case .write:
+                    self.noteServer(bytes)
+                    self.transferred += Int64(bytes)
+                    self.cardBytes += Int64(bytes)
+                    self.writtenBytes += Int64(bytes)
+                    self.moved[i, default: 0] += Int64(bytes)
+                case .verify:
+                    self.noteServer(bytes)
+                    self.readBackBytes += Int64(bytes)
+                    self.moved[i, default: 0] += Int64(bytes)
                 }
+                self.doing[i] = phase == .verify ? "Checking the copy of" : "Copying"
+                self.emit()
+                if item.held == nil, let found = self.slowOffer() {
+                    self.askedSlow = true
+                    self.hooks.log(String(format: "The server is slow: %.1f MB/s, %@ left.", found.rate / 1e6, formatDuration(found.left)))
+                    offer = found
+                }
+            }
+            // Asked without the lock: the other files carry on while the question is up.
+            if let offer = offer, self.hooks.slowServer(offer.rate, offer.left) {
+                self.locked { self.holding = true }
+                throw ImportError(kind: .switchToHold, message: "Holding the rest on this Mac.")
             }
         }
     }
 
-    private func localTick(_ item: Item) -> CopyTick {
+    private func localTick(_ i: Int) -> CopyTick {
         return { bytes, phase, _ in
-            if self.cancelled { throw ImportError(kind: .cancelled, message: "Stopped.") }
-            if phase == .read { return }
-            if phase == .write { self.transferred += Int64(bytes) }
-            self.currentWork += Int64(bytes)
-            self.emit("Holding", item)
+            try self.locked {
+                if self.cancelled { throw ImportError(kind: .cancelled, message: "Stopped.") }
+                if phase == .read { return }
+                if phase == .write {
+                    self.transferred += Int64(bytes)
+                    self.cardBytes += Int64(bytes)
+                }
+                self.moved[i, default: 0] += Int64(bytes)
+                self.emit()
+            }
         }
     }
 
@@ -478,81 +847,174 @@ final class ImportEngine {
     private func failed(_ why: String) -> ItemResult { ItemResult(outcome: .failed, detail: why, verified: false) }
     private var skipped: ItemResult { ItemResult(outcome: .skipped, detail: "not reached: the import was stopped", verified: false) }
 
-    private func importRAW(_ i: Int) -> ItemResult {
+    /// Decides what a RAW file needs next, and takes its name in the library when it is
+    /// to be copied. Call with the lock held.
+    private func nextStep(_ i: Int, _ item: Item, _ folder: String) -> Step {
+        noticeSleep()
+        if cancelled { return .done(skipped) }
+        if holding { return .hold }
+        guard let index = index, let root = root else { return .done(failed("The library isn't available.")) }
+        // The same photo twice on one card: the second waits to see how the first one ends.
+        if keysInHand.contains(item.key) { return .wait }
+        switch index.standing(of: item, folder: folder, ledger: ledger, includeGone: options.includeGone) {
+        case .present(let path, let known):
+            // "Already there" as a copy that is still being made: wait until it is.
+            if namesInHand.contains(path.lowercased()) { return .wait }
+            if item.held != nil { return .compare(path: path, root: root) }
+            return .done(ItemResult(outcome: .present, detail: path, verified: known))
+        case .rejected(let path, let known):
+            return .done(ItemResult(outcome: .rejected, detail: path, verified: known))
+        case .gone(let path):
+            return .done(ItemResult(outcome: .gone, detail: path, verified: false))
+        case .held(let path):
+            return .done(ItemResult(outcome: .held, detail: path, verified: false))
+        case .new(let name):
+            index.noteAdded(folder: folder, name: name, plannedFrom: item.file.path)
+            reserved[i] = Reservation(folder: folder, name: name, source: item.file.path)
+            namesInHand.insert(joinPath(folder, name).lowercased())
+            keysInHand.insert(item.key)
+            start(i, "Copying")
+            return .copy(root: root, device: rootDevice, name: name, epoch: libraryEpoch, wake: wakeEpoch)
+        }
+    }
+
+    /// Gives up the name a copy had taken (the copy is finished, or failed). Call with the lock held.
+    private func release(_ i: Int, _ item: Item) {
+        if let r = reserved.removeValue(forKey: i) { namesInHand.remove(joinPath(r.folder, r.name).lowercased()) }
+        keysInHand.remove(item.key)
+    }
+
+    private func importRAW(_ i: Int) {
         let item = items[i]
-        guard case .library(let folder) = item.route else { return failed("not a library file") }
+        guard case .library(let folder) = item.route else {
+            settle(i, failed("not a library file"))
+            return
+        }
+        locked { begin(i) }
         var verifyRetried = false
-        var connectionRetried = false
+        var dropped = 0
         while true {
-            if cancelled { return skipped }
-            if holding { return hold(item, kind: LedgerRecord.library, folder: folder) }
-            guard let index = index, let root = root else { return failed("The library isn't available.") }
-            switch index.standing(of: item, folder: folder, ledger: ledger, includeGone: options.includeGone) {
-            case .present(let path, let known):
-                if item.held != nil { return settleDeliveredDuplicate(item, at: path) }
-                return ItemResult(outcome: .present, detail: path, verified: known)
-            case .rejected(let path, let known):
-                return ItemResult(outcome: .rejected, detail: path, verified: known)
-            case .gone(let path):
-                return ItemResult(outcome: .gone, detail: path, verified: false)
-            case .held(let path):
-                return ItemResult(outcome: .held, detail: path, verified: false)
-            case .new(let name):
+            switch locked({ nextStep(i, item, folder) }) {
+            case .done(let result):
+                settle(i, result)
+                return
+            case .wait:
+                Thread.sleep(forTimeInterval: 0.02)
+            case .hold:
+                settle(i, hold(i, item, kind: LedgerRecord.library, folder: folder))
+                return
+            case .compare(let path, let root):
+                settle(i, settleDeliveredDuplicate(item, root: root, at: path))
+                return
+            case .copy(let root, let device, let name, let epoch, let wake):
                 do {
-                    currentWork = 0
-                    try checkLibrary()
+                    try checkLibrary(root, device)
                     let dir = joinPath(root, folder)
                     try makeDirectories(dir, inside: root)
-                    emit("Copying", item, force: true)
-                    let copy = try copyVerified(source: item.file.path, sourceStat: sourceStat(item.file), toDirectory: dir, name: name, tick: serverTick(item))
-                    index.noteAdded(folder: folder, name: name)
-                    let dest = joinPath(folder, name)
-                    var r = record(item, kind: LedgerRecord.library, state: LedgerRecord.imported)
-                    r.dest = dest
-                    r.sha256 = copy.sha256
-                    try ledger.put(r)
-                    if item.held != nil { removeHeldCopy(item) }
-                    newFolders[folder, default: 0] += 1
-                    return ItemResult(outcome: .imported, detail: dest, verified: true)
+                    let copy = try copyVerified(
+                        source: item.file.path, sourceStat: sourceStat(item.file), toDirectory: dir, name: name,
+                        clocks: CopyClocks(card: cardClock, server: serverClock, write: writeClock, store: storeClock, readBack: readBackClock),
+                        tick: serverTick(i, item))
+                    let result: ItemResult = locked {
+                        release(i, item)
+                        index?.noteAdded(folder: folder, name: name)
+                        reached.insert(theLibrary)
+                        let dest = joinPath(folder, name)
+                        var r = record(item, kind: LedgerRecord.library, state: LedgerRecord.imported)
+                        r.dest = dest
+                        r.sha256 = copy.sha256
+                        do { try ledger.put(r) } catch { return failed("\(error)") }
+                        if item.held != nil { removeHeldCopy(item) }
+                        newFolders[folder, default: 0] += 1
+                        libraryBytes += copy.size
+                        libraryFiles += 1
+                        return ItemResult(outcome: .imported, detail: dest, verified: true)
+                    }
+                    settle(i, result)
+                    return
                 } catch let e as ImportError {
+                    locked {
+                        release(i, item)
+                        // The name is free again, unless what stopped the copy is a file that now has it.
+                        if e.kind == .destination && e.code == EEXIST {
+                            index?.noteAdded(folder: folder, name: name)
+                        } else {
+                            index?.noteRemoved(folder: folder, name: name)
+                        }
+                        moved[i] = 0
+                    }
                     switch e.kind {
                     case .cancelled:
-                        return skipped
+                        settle(i, skipped)
+                        return
                     case .switchToHold:
-                        holding = true
                         continue
                     case .verify where !verifyRetried:
                         verifyRetried = true
-                        hooks.log("\(e.message) Copying it again.")
-                        continue
-                    case .destination where e.looksLikeLostConnection:
-                        hooks.log("Trouble writing \(name): \(e.message)")
-                        do {
-                            try connectLibrary()
-                            if connectionRetried { return failed(e.message) }
-                            connectionRetried = true
-                            continue
-                        } catch {
-                            let carryOn = ask("The library", "\(error)", canHold: options.offerHold && item.held == nil) { try self.connectLibrary() }
-                            if carryOn { continue }
-                            return skipped
+                        locked { hooks.log("\(e.message) Copying it again.") }
+                    // (Whatever the share says went wrong with a copy that this Mac slept through, the sleep is why.)
+                    case .destination where e.looksLikeLostConnection || (e.code != EEXIST && locked({ noticeSleep(); return wakeEpoch != wake })):
+                        if let result = recoverLibrary(item, name: name, error: e, epoch: epoch, wake: wake, dropped: &dropped) {
+                            settle(i, result)
+                            return
                         }
                     default:
-                        return failed(e.message)
+                        settle(i, failed(e.message))
+                        return
                     }
                 } catch {
-                    return failed("\(error)")
+                    locked {
+                        release(i, item)
+                        index?.noteRemoved(folder: folder, name: name)
+                        moved[i] = 0
+                    }
+                    settle(i, failed("\(error)"))
+                    return
                 }
             }
         }
     }
 
+    /// The share dropped under a copy. Connects it again: without a word when it comes
+    /// back at once or within a little while, asking when it doesn't. One thread does
+    /// this for all of them; the others wait here and then try their own file again.
+    /// Returns nil to try the file again, or what became of it.
+    private func recoverLibrary(_ item: Item, name: String, error e: ImportError, epoch: Int, wake: Int, dropped: inout Int) -> ItemResult? {
+        lock.lock()
+        defer { lock.unlock() }
+        hooks.log("Trouble writing \(name): \(e.message)")
+        noticeSleep()
+        if cancelled { return skipped }
+        // A copy cut off by this Mac going to sleep says nothing against the share.
+        if wakeEpoch != wake { dropped = 0 }
+        if libraryEpoch == epoch {
+            // Nobody has connected it again since this copy began.
+            do {
+                try connectLibrary()
+            } catch {
+                var reason = "\(error)"
+                if !awaitServer(theLibrary, why: &reason, { try self.connectLibrary(quietly: true) }) {
+                    let carryOn = ask(
+                        theLibrary, reason, canHold: options.offerHold && item.held == nil, reconnect: { try self.connectLibrary() }, quietly: quietLibrary)
+                    if !carryOn { return skipped }
+                    libraryEpoch += 1
+                    return nil
+                }
+            }
+            libraryEpoch += 1
+        }
+        // Connected, and writing failed all the same: once more, and then it is this file's failure.
+        if dropped >= 1 { return failed(e.message) }
+        dropped += 1
+        return nil
+    }
+
     /// A held photo whose file is already in the library: it is settled only when the
     /// library's file is proven to be the same, bit for bit.
-    private func settleDeliveredDuplicate(_ item: Item, at path: String) -> ItemResult {
-        guard let root = root, let want = item.held?.sha256 else { return failed("The held copy has no checksum to compare.") }
+    private func settleDeliveredDuplicate(_ item: Item, root: String, at path: String) -> ItemResult {
+        guard let want = item.held?.sha256 else { return failed("The held copy has no checksum to compare.") }
         do {
-            let there = try hashFile(joinPath(root, path), kind: .destination)
+            let there = try hashFile(joinPath(root, path), kind: .destination, clocks: [serverClock])
             guard there.sha256 == want else {
                 return failed("A different file named \((path as NSString).lastPathComponent) is in the library; the held copy stays on this Mac.")
             }
@@ -569,8 +1031,12 @@ final class ImportEngine {
 
     // MARK: Holding on this Mac
 
-    /// Copies a photo to the holding folder (verified like any copy) and notes that it is waiting.
-    private func hold(_ item: Item, kind: String, folder: String) -> ItemResult {
+    /// Copies a photo to the holding folder (verified like any copy) and notes that it is
+    /// waiting. One at a time, whichever thread gets here.
+    private func hold(_ i: Int, _ item: Item, kind: String, folder: String) -> ItemResult {
+        holdLock.lock()
+        defer { holdLock.unlock() }
+        if locked({ cancelled }) { return skipped }
         if let r = ledger.record(kind: kind, key: item.key) {
             if r.state == LedgerRecord.held, let path = r.hold, fileExists(path) {
                 return ItemResult(outcome: .held, detail: path, verified: false)
@@ -596,9 +1062,10 @@ final class ImportEngine {
                     try ledger.put(r)
                     return ItemResult(outcome: .held, detail: path, verified: false)
                 }
-                currentWork = 0
-                emit("Holding", item, force: true)
-                let copy = try copyVerified(source: item.file.path, sourceStat: sourceStat(item.file), toDirectory: dir, name: name, tick: localTick(item))
+                locked { start(i, "Holding") }
+                let copy = try copyVerified(
+                    source: item.file.path, sourceStat: sourceStat(item.file), toDirectory: dir, name: name, clocks: CopyClocks(card: cardClock),
+                    tick: localTick(i))
                 r.hold = copy.path
                 r.sha256 = copy.sha256
                 try ledger.put(r)
@@ -633,129 +1100,285 @@ final class ImportEngine {
                     finish(i, ItemResult(outcome: .ignored, detail: "left on the card: Immich isn't set up", verified: false))
                 } else if holding {
                     begin(i)
-                    finish(i, hold(items[i], kind: LedgerRecord.immich, folder: "Immich"))
+                    settle(i, hold(i, items[i], kind: LedgerRecord.immich, folder: "Immich"))
                 } else {
                     finish(i, failed("Immich isn't set up: add its address and an API key in Settings."))
                 }
             }
             return
         }
-        var unconfirmed: [(index: Int, sha1: String, asset: String)] = []
-        var refused: String? = nil
-
-        func confirm() {
-            guard !unconfirmed.isEmpty else { return }
-            let batch = unconfirmed
+        each(indices, atOnce: holding ? 1 : options.parallelUploads) { self.uploadPicture($0, immich) }
+        confirm(immich, locked {
+            let rest = unconfirmed
             unconfirmed = []
-            do {
-                let found = try immich.check(batch.map { (id: String($0.index), sha1: $0.sha1) })
-                for u in batch {
-                    let item = items[u.index]
-                    if found[String(u.index)]?.exists == true {
-                        var r = record(item, kind: LedgerRecord.immich, state: LedgerRecord.imported)
-                        r.sha1 = u.sha1
-                        r.asset = u.asset
-                        do {
-                            try ledger.put(r)
-                            if item.held != nil { removeHeldCopy(item) }
-                            finish(u.index, ItemResult(outcome: .uploaded, detail: "Immich", verified: true))
-                        } catch {
-                            finish(u.index, failed("\(error)"))
-                        }
-                    } else {
-                        finish(u.index, failed("Immich took the upload but doesn't list the file; it will be sent again next time."))
-                    }
-                }
-            } catch {
-                for u in batch {
-                    finish(u.index, ItemResult(outcome: .uploaded, detail: "Immich (not confirmed: \(error))", verified: false))
-                }
-            }
-        }
+            return rest
+        })
+    }
 
-        for i in indices {
-            if cancelled { break }
-            let item = items[i]
+    private func uploadPicture(_ i: Int, _ immich: ImmichClient) {
+        let item = items[i]
+        let known: ItemResult? = locked {
             begin(i)
             if item.held == nil, let r = ledger.record(kind: LedgerRecord.immich, key: item.key) {
                 if r.state == LedgerRecord.imported && !options.includeGone {
-                    finish(i, ItemResult(outcome: .present, detail: "Immich", verified: true))
-                    continue
+                    return ItemResult(outcome: .present, detail: "Immich", verified: true)
                 }
                 if r.state == LedgerRecord.held, let path = r.hold, fileExists(path) {
-                    finish(i, ItemResult(outcome: .held, detail: path, verified: false))
-                    continue
+                    return ItemResult(outcome: .held, detail: path, verified: false)
                 }
             }
-            if let refused = refused {
-                finish(i, failed(refused))
-                continue
-            }
-            var done = false
-            while !done && !cancelled {
-                if holding {
-                    finish(i, hold(item, kind: LedgerRecord.immich, folder: "Immich"))
-                    break
+            return nil
+        }
+        if let known = known {
+            settle(i, known)
+            return
+        }
+        let canHold = options.offerHold && item.held == nil
+        var failures = 0
+        while true {
+            // nil: stopped. Otherwise what to do, and (to send) the connection and wake numbers it sets out under.
+            let go: (result: ItemResult?, hold: Bool, epoch: Int, wake: Int)? = locked {
+                noticeSleep()
+                if cancelled { return nil }
+                if let refused = refused { return (failed(refused), false, 0, 0) }
+                if holding { return (nil, true, 0, 0) }
+                // After a sleep, before anything more is sent: new connections, once Immich answers.
+                if sessionWake != wakeEpoch {
+                    if !restoreImmich(immich, why: "This Mac was asleep.", canHold: canHold) { return nil }
+                    if holding { return (nil, true, 0, 0) }
                 }
-                do {
-                    emit("Uploading", item, force: true)
-                    let (data, sha1) = try readWhole(item.file.path)
-                    if let before = fileStat(item.file.path), before.size != item.file.size || before.mtimeNanos != item.file.mtimeNanos {
-                        throw ImportError(kind: .source, message: "\(item.file.name) changed on the card since it was read.")
-                    }
-                    let check = try immich.check([(id: "x", sha1: sha1)])["x"]
-                    if let c = check, c.exists {
-                        var r = record(item, kind: LedgerRecord.immich, state: LedgerRecord.imported)
-                        r.sha1 = sha1
-                        r.asset = c.asset
-                        try ledger.put(r)
-                        if item.held != nil { removeHeldCopy(item) }
-                        // (In Immich's trash it still counts: Immich would refuse it as a duplicate, and trashing it there was the user's call.)
-                        finish(i, ItemResult(outcome: .present, detail: c.trashed ? "Immich (in its trash)" : "Immich", verified: true))
-                    } else if let c = check, c.unsupported {
-                        finish(i, failed("Immich doesn't take this kind of file."))
-                    } else {
-                        let t0 = monotonicSeconds()
-                        let up = try immich.upload(
-                            name: item.file.name, data: data, sha1: sha1, created: date(item.filed.time, in: options.zone), modified: item.file.modified)
-                        noteServer(data.count, monotonicSeconds() - t0)
-                        transferred += Int64(data.count)
-                        currentWork = Int64(data.count)
-                        emit("Uploading", item, force: true)
+                start(i, "Uploading")
+                return (nil, false, immichEpoch, wakeEpoch)
+            }
+            guard let go = go else { return }
+            if let result = go.result {
+                settle(i, result)
+                return
+            }
+            if go.hold {
+                settle(i, hold(i, item, kind: LedgerRecord.immich, folder: "Immich"))
+                return
+            }
+            do {
+                switch try send(i, item, to: immich, wake: go.wake) {
+                case .present(let asset, let trashed, let sha1):
+                    settle(
+                        i,
+                        locked {
+                            var r = record(item, kind: LedgerRecord.immich, state: LedgerRecord.imported)
+                            r.sha1 = sha1
+                            r.asset = asset
+                            do { try ledger.put(r) } catch { return failed("\(error)") }
+                            if item.held != nil { removeHeldCopy(item) }
+                            // (In Immich's trash it still counts: Immich would refuse it as a duplicate, and trashing it there was the user's call.)
+                            return ItemResult(outcome: .present, detail: trashed ? "Immich (in its trash)" : "Immich", verified: true)
+                        })
+                case .unsupported:
+                    settle(i, failed("Immich doesn't take this kind of file."))
+                case .uploaded(let asset, let sha1, let bytes):
+                    var batch: [Unconfirmed] = []
+                    var offer: (rate: Double, left: Double)? = nil
+                    locked {
+                        let before = moved[i] ?? 0
+                        if bytes > before { transferred += bytes - before }
+                        moved[i] = bytes
+                        noteServer(Int(bytes))
+                        immichBytes += bytes
+                        immichFiles += 1
+                        emit(force: true)
                         // Counted now; reported once Immich confirms it holds the file.
                         workDone += work[i]
                         work[i] = 0
-                        currentWork = 0
-                        unconfirmed.append((i, sha1, up.asset))
-                        if unconfirmed.count >= 40 { confirm() }
-                        if item.held == nil, let offer = slowOffer() {
+                        drop(i)
+                        unconfirmed.append(Unconfirmed(index: i, sha1: sha1, asset: asset))
+                        if unconfirmed.count >= 40 {
+                            batch = unconfirmed
+                            unconfirmed = []
+                        }
+                        if item.held == nil, let found = slowOffer() {
                             askedSlow = true
-                            hooks.log(String(format: "Immich is slow: %.1f MB/s, %@ left.", offer.rate / 1e6, formatDuration(offer.left)))
-                            if hooks.slowServer(offer.rate, offer.left) { holding = true }
+                            hooks.log(String(format: "Immich is slow: %.1f MB/s, %@ left.", found.rate / 1e6, formatDuration(found.left)))
+                            offer = found
                         }
                     }
-                    done = true
-                } catch let e as ImportError {
-                    if e.kind == .cancelled { break }
-                    if e.kind == .immich && e.code == -1 {
-                        hooks.log(e.message)
-                        let carryOn = ask("Immich", e.message, canHold: options.offerHold && item.held == nil) { try immich.ping() }
-                        if !carryOn { break }
-                    } else if e.kind == .immich && (e.code == 401 || e.code == 403) {
-                        refused = e.message
-                        finish(i, failed(e.message))
-                        done = true
-                    } else {
-                        finish(i, failed(e.message))
-                        done = true
+                    confirm(immich, batch)
+                    if let offer = offer, hooks.slowServer(offer.rate, offer.left) {
+                        locked { holding = true }
                     }
-                } catch {
-                    finish(i, failed("\(error)"))
-                    done = true
+                }
+                return
+            } catch let e as ImportError {
+                locked { moved[i] = 0 }
+                if e.kind == .cancelled { return }
+                if e.kind == .immich && e.code < 0 {
+                    // Immich didn't answer, or the connection was cut: get it back and send this picture again.
+                    let carryOn: Bool = locked {
+                        noticeSleep()
+                        if cancelled { return false }
+                        hooks.log("\(item.file.name): \(e.message)")
+                        // A request cut off by this Mac going to sleep says nothing against Immich.
+                        if wakeEpoch != go.wake { failures = 0 } else { failures += 1 }
+                        if failures > 3 {
+                            // It answers, and yet this upload keeps failing: no more quiet tries.
+                            return ask(theImmich, e.message, canHold: canHold, reconnect: { try immich.ping() })
+                        }
+                        // Restored by another thread since this try set out: just send again.
+                        if immichEpoch != go.epoch { return true }
+                        return restoreImmich(immich, why: e.message, canHold: canHold)
+                    }
+                    if carryOn { continue }
+                    return
+                }
+                if e.kind == .immich && (e.code == 401 || e.code == 403) {
+                    locked { refused = e.message }
+                }
+                settle(i, failed(e.message))
+                return
+            } catch {
+                locked { moved[i] = 0 }
+                settle(i, failed("\(error)"))
+                return
+            }
+        }
+    }
+
+    /// Reads a picture off the card, asks Immich whether it has it, and uploads it when it doesn't.
+    private func send(_ i: Int, _ item: Item, to immich: ImmichClient, wake: Int) throws -> Sent {
+        try takeRoom(item.file.size)
+        defer { locked { bytesInMemory -= item.file.size } }
+        let (data, sha1) = try readWhole(item.file.path, card: cardClock)
+        if let now = fileStat(item.file.path), now.size != item.file.size || now.mtimeNanos != item.file.mtimeNanos {
+            throw ImportError(kind: .source, message: "\(item.file.name) changed on the card since it was read.")
+        }
+        let size = Int64(data.count)
+        let check = try immich.check([(id: "x", sha1: sha1)], watch: watching(wake, stoppable: true))["x"]
+        locked {
+            reached.insert(theImmich)
+            cardBytes += size
+        }
+        if let c = check, c.exists { return .present(asset: c.asset, trashed: c.trashed, sha1: sha1) }
+        if let c = check, c.unsupported { return .unsupported }
+        serverClock.enter()
+        defer { serverClock.leave() }
+        let up = try immich.upload(
+            name: item.file.name, data: data, sha1: sha1, created: date(item.filed.time, in: options.zone), modified: item.file.modified
+        ) { sent in
+            self.locked {
+                self.noticeSleep()
+                if self.cancelled { return .stop }
+                if self.wakeEpoch != wake { return .cut }
+                let now = min(max(sent, 0), size)
+                let before = self.moved[i] ?? 0
+                if now > before {
+                    self.transferred += now - before
+                    self.moved[i] = now
+                }
+                self.emit()
+                return .carryOn
+            }
+        }
+        return .uploaded(asset: up.asset, sha1: sha1, bytes: size)
+    }
+
+    /// Waits until a picture of this size fits in memory beside the ones being sent. (One
+    /// that is larger than the whole budget goes alone.)
+    private func takeRoom(_ size: Int64) throws {
+        while true {
+            let fits: Bool = try locked {
+                if cancelled { throw ImportError(kind: .cancelled, message: "Stopped.") }
+                guard bytesInMemory == 0 || bytesInMemory + size <= memoryBudget else { return false }
+                bytesInMemory += size
+                return true
+            }
+            if fits { return }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+    }
+
+    /// What a request is watched for while it waits: Stop (when it may be stopped), and
+    /// this Mac having slept since it set out, which leaves it on a dead connection.
+    private func watching(_ wake: Int, stoppable: Bool) -> (Int64) -> HTTPWatch {
+        return { _ in
+            self.locked {
+                self.noticeSleep()
+                if stoppable && self.cancelled { return .stop }
+                return self.wakeEpoch != wake ? .cut : .carryOn
+            }
+        }
+    }
+
+    /// Gets Immich back after a request failed or this Mac slept: new connections, then
+    /// quiet tries for a while, then (when `mayAsk`) the question. False: not back
+    /// (stopped, or not asked). Holding may have been chosen instead: check `holding`.
+    private func restoreImmich(_ immich: ImmichClient, why: String, canHold: Bool, mayAsk: Bool = true) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        sessionWake = wakeEpoch
+        // The connections kept open so far may be dead without anything having said so.
+        immich.http.renew()
+        let probe = { try immich.ping(timeout: 5) }
+        var reason = why
+        var back = false
+        do {
+            try probe()
+            back = true
+        } catch {
+            reason = "\(error)"
+        }
+        if !back { back = awaitServer(theImmich, why: &reason, probe) }
+        if !back {
+            guard mayAsk, ask(theImmich, reason, canHold: canHold, reconnect: { try immich.ping() }, quietly: probe) else { return false }
+        }
+        immichEpoch += 1
+        return true
+    }
+
+    /// Asks Immich whether it holds each of these uploads, by checksum: only then do they count.
+    private func confirm(_ immich: ImmichClient, _ batch: [Unconfirmed]) {
+        guard !batch.isEmpty else { return }
+        var found: [String: ImmichCheck]? = nil
+        var problem = ""
+        for attempt in 0..<2 {
+            let wake: Int = locked {
+                noticeSleep()
+                if sessionWake != wakeEpoch { _ = restoreImmich(immich, why: "This Mac was asleep.", canHold: false, mayAsk: false) }
+                return wakeEpoch
+            }
+            do {
+                // (Not stopped by Stop: what was uploaded is still worth confirming.)
+                found = try immich.check(batch.map { (id: String($0.index), sha1: $0.sha1) }, watch: watching(wake, stoppable: false))
+                break
+            } catch let e as ImportError where e.kind == .immich && e.code < 0 && attempt == 0 {
+                problem = e.message
+                if !restoreImmich(immich, why: e.message, canHold: false, mayAsk: false) { break }
+            } catch {
+                problem = "\(error)"
+                break
+            }
+        }
+        locked {
+            for u in batch {
+                let item = items[u.index]
+                guard let found = found else {
+                    finish(u.index, ItemResult(outcome: .uploaded, detail: "Immich (not confirmed: \(problem))", verified: false))
+                    continue
+                }
+                if found[String(u.index)]?.exists == true {
+                    var r = record(item, kind: LedgerRecord.immich, state: LedgerRecord.imported)
+                    r.sha1 = u.sha1
+                    r.asset = u.asset
+                    do {
+                        try ledger.put(r)
+                        if item.held != nil { removeHeldCopy(item) }
+                        finish(u.index, ItemResult(outcome: .uploaded, detail: "Immich", verified: true))
+                    } catch {
+                        finish(u.index, failed("\(error)"))
+                    }
+                } else {
+                    finish(u.index, failed("Immich took the upload but doesn't list the file; it will be sent again next time."))
                 }
             }
         }
-        confirm()
     }
 }
 

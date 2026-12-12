@@ -27,6 +27,7 @@ let toolHelp = """
       --plan SOURCE        Show where every file on SOURCE (a card or a folder) would go. Changes nothing.
       --import SOURCE      Import SOURCE.
       --deliver            Send the photos held on this Mac to the server.
+      --immich-check       Try Immich's address and API key, as the app's Test does.
       --version
 
     Options (the settings made in the app apply unless given here):
@@ -36,6 +37,8 @@ let toolHelp = """
       --hold               Import to this Mac and deliver later.
       --hold-if-unreachable, --hold-if-slow
       --hold-folder FOLDER Where held photos wait.
+      --copies N, --uploads N
+                           How many RAW files are copied, and pictures uploaded, at once (1 to 8).
       --include-gone       Import again what was imported before and is no longer where it was put.
       --delete             After importing, delete from SOURCE the photos that were verified. Videos and anything not imported stay.
       --state FOLDER       Keep settings and the import history here.
@@ -67,7 +70,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
     var flags: Set<String> = []
     let valued: Set<String> = [
         "--library", "--immich", "--immich-key", "--hyperfocal", "--hyperfocal-password", "--hold-folder", "--state", "--slow-rate", "--slow-after",
-        "--slow-left", "--now", "--zone",
+        "--slow-left", "--now", "--zone", "--copies", "--uploads", "--reconnect", "--asleep-file",
     ]
     let plain: Set<String> = ["--hold", "--hold-if-unreachable", "--hold-if-slow", "--include-gone", "--delete"]
     while !args.isEmpty {
@@ -86,7 +89,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
             }
             command = a
             source = args.removeFirst()
-        case "--deliver":
+        case "--deliver", "--immich-check":
             command = a
         default:
             if valued.contains(a) {
@@ -151,6 +154,18 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
         if let v = options["--slow-rate"].flatMap({ Double($0) }) { o.slowBytesPerSecond = v }
         if let v = options["--slow-after"].flatMap({ Double($0) }) { o.slowAfterSeconds = v }
         if let v = options["--slow-left"].flatMap({ Double($0) }) { o.slowMinSecondsLeft = v }
+        if let v = options["--copies"].flatMap({ Int($0) }) { o.parallelCopies = min(max(v, 1), 8) }
+        if let v = options["--uploads"].flatMap({ Int($0) }) { o.parallelUploads = min(max(v, 1), 8) }
+        // For the checks: how long a server that dropped is tried again before the answer
+        // (stop, or hold) is taken, and a file that says how long this computer has slept,
+        // so that a check can put it to sleep and wake it without doing so.
+        if let v = options["--reconnect"].flatMap({ Double($0) }) {
+            o.reconnectSeconds = v
+            o.reconnectAfterWakeSeconds = v
+        }
+        if let file = options["--asleep-file"] {
+            o.asleep = { (try? String(contentsOfFile: file, encoding: .utf8)).flatMap { Double($0.trimmed) } ?? 0 }
+        }
         return o
     }
 
@@ -176,6 +191,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
             "log": logLines,
         ]
         if let p = summary.problem { object["problem"] = p }
+        if let s = summary.speeds { object["speeds"] = s }
         if let p = summary.rescanProblem { object["rescanProblem"] = p }
         for (k, v) in extra { object[k] = v }
         return jsonString(object)
@@ -228,6 +244,27 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
         }
         out(report(scan.items, summary, extra: extra))
         return summary.stopped || summary.count(.failed) > 0 ? 1 : 0
+
+    case "--immich-check":
+        // What the app's Test button for Immich does.
+        guard !settings.immichURL.trimmed.isEmpty else {
+            out(jsonString(["ok": false, "error": "No Immich address is set. Use --immich URL, or set it up in the app."]))
+            return 1
+        }
+        guard let client = makeImmich() else {
+            let why = normalizeServerURL(settings.immichURL) == nil ? "That isn't an address." : "No API key is set. Use --immich-key KEY or HFIMPORT_IMMICH_KEY, or enter it in the app."
+            out(jsonString(["ok": false, "error": why]))
+            return 1
+        }
+        do {
+            var object: [String: Any] = ["ok": true, "address": client.base]
+            if let version = try client.verifyAccess() { object["version"] = version }
+            out(jsonString(object))
+            return 0
+        } catch {
+            out(jsonString(["ok": false, "error": "\(error)"]))
+            return 1
+        }
 
     default:  // --deliver
         let items = deliveryItems(ledger: ledger, zone: zone) { logLines.append($0) }

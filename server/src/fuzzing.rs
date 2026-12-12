@@ -408,12 +408,40 @@ mod tests {
         out.push(b"IMG_1.CR3\nIMG_1.JPG\nIMG_1.xmp\nIMG_1.CR3.pp3\nA.JPG\na.jpg\na.jpg.xmp\n>IMG_1.TIF\nPlaces|Portugal|Lisbon\nLisbon\n".to_vec());
         // Found by the `names` target: a sidecar named after two photos, in other cases.
         out.push(b"A.JPG\na.jpg\na.Jpg.xmp\nimg_1.cr3\nIMG_1.JPG\nImg_1.XMP\nIMG_1.JPG.tif\nIMG_1.JPG.tif.xmp\nIMG_1.edit.jpg\n".to_vec());
+        // Found by the `names` target on the v0.5.0 and v0.6.0 tags: a photo named after
+        // one of two photos that differ only in case took the sidecar name that photo writes.
+        out.push(b"A.JPG\na.JPG\na.JPG.TIF\nIMG_1.cr3\nIMg_1.cr3\nIMg_1.cr3.cr3\nIMg_1.cr3.xmp\n".to_vec());
         let mut frames = Vec::new();
         crate::native::frames::begin(&mut frames).unwrap();
         crate::native::frames::json(&mut frames, b"INFO", &serde_json::json!({"w": 2, "h": 1, "source": "decoded"})).unwrap();
         crate::native::frames::frame(&mut frames, b"RGB8", &[1, 2, 3, 4, 5, 6]).unwrap();
         out.push(frames);
         out
+    }
+
+    /// The `names` rules for every folder of up to four of these names, alone and with
+    /// one of them in the partner folder: photos whose names differ only in case, photos
+    /// named after photos, and the sidecars around them. The fuzzer met two such folders
+    /// by chance, a release apart; this walks all of them every time.
+    #[test]
+    fn names_rules_hold_in_every_small_folder_of_awkward_names() {
+        const POOL: [&str; 18] = [
+            "A.JPG", "a.JPG", "a.jpg", "a.CR3", "a.cr3", "a.TIF", "a.JPG.TIF", "a.Jpg.TIF", "a.jpg.jpg", "a.cr3.cr3", "a.xmp", "A.xmp", "a.JPG.xmp",
+            "A.JPG.xmp", "a.Jpg.xmp", "a.CR3.xmp", "a.JPG.TIF.xmp", "a.JPG.pp3",
+        ];
+        let mut folders = 0u32;
+        for mask in 1u32..(1 << POOL.len()) {
+            if mask.count_ones() > 4 {
+                continue;
+            }
+            let local: Vec<&str> = (0..POOL.len()).filter(|i| mask & (1 << i) != 0).map(|i| POOL[i]).collect();
+            super::names(local.join("\n").as_bytes());
+            for partner in POOL {
+                super::names(format!("{}\n>{partner}", local.join("\n")).as_bytes());
+            }
+            folders += 1;
+        }
+        assert_eq!(folders, 18 + 153 + 816 + 3060);
     }
 
     #[test]

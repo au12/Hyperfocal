@@ -63,13 +63,24 @@ final class LibraryIndex {
         return nil
     }
 
-    /// Records a copy that now exists, or (with `source`) one that is only planned.
+    /// Records a copy that now exists, or (with `source`) one that is only planned or
+    /// still being made: its name is taken, and until it exists the card file stands in
+    /// for it when another photo of that name is compared with it.
     func noteAdded(folder: String, name: String, plannedFrom source: String? = nil) {
         let dir = joinPath(root, folder)
         var map = names(in: dir)
         map[name.lowercased()] = name
         listings[dir] = map
-        if let source = source { planned[joinPath(dir, name).lowercased()] = source }
+        planned[joinPath(dir, name).lowercased()] = source
+    }
+
+    /// Takes back a name that was noted for a copy that didn't come about.
+    func noteRemoved(folder: String, name: String) {
+        let dir = joinPath(root, folder)
+        planned[joinPath(dir, name).lowercased()] = nil
+        guard var map = listings[dir], map[name.lowercased()] == name else { return }
+        map[name.lowercased()] = nil
+        listings[dir] = map
     }
 
     /// Whether the file at `path` in the library is this very photo.

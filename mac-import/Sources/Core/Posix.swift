@@ -151,6 +151,70 @@ func monotonicSeconds() -> Double {
     Double(DispatchTime.now().uptimeNanoseconds) / 1e9
 }
 
+/// How long this computer has been asleep since it started, in seconds. The clock behind
+/// monotonicSeconds() stands still while it sleeps and the system's other one keeps
+/// going, so the gap between the two grows by the length of every sleep: a jump in this
+/// number means the computer slept, and whatever was on the network then is gone.
+func secondsAsleep() -> Double {
+    #if canImport(Darwin)
+    let running = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
+    let awake = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+    return running >= awake ? Double(running - awake) / 1e9 : 0
+    #else
+    var running = timespec()
+    var awake = timespec()
+    guard clock_gettime(CLOCK_BOOTTIME, &running) == 0, clock_gettime(CLOCK_MONOTONIC, &awake) == 0 else { return 0 }
+    return max(0, Double(running.tv_sec - awake.tv_sec) + Double(running.tv_nsec - awake.tv_nsec) / 1e9)
+    #endif
+}
+
+/// Runs `body` and lets go of what Apple's frameworks set aside while it ran. Without
+/// it, a thread that works through a whole card in one go would keep hold of something
+/// from every file until the end.
+func pooled<T>(_ body: () throws -> T) rethrows -> T {
+    #if canImport(ObjectiveC)
+    return try autoreleasepool(invoking: body)
+    #else
+    return try body()
+    #endif
+}
+
+/// Time during which at least one of several workers was busy with something (reading
+/// the card, or talking to the server). Counted once however many are at it, so bytes
+/// over these seconds is that thing's own speed, whatever else the import waited for.
+final class BusyClock {
+    private let lock = NSLock()
+    private var active = 0
+    private var since = 0.0
+    private var total = 0.0
+
+    func enter() {
+        lock.lock()
+        if active == 0 { since = monotonicSeconds() }
+        active += 1
+        lock.unlock()
+    }
+
+    func leave() {
+        lock.lock()
+        active -= 1
+        if active == 0 { total += monotonicSeconds() - since }
+        lock.unlock()
+    }
+
+    var seconds: Double {
+        lock.lock()
+        defer { lock.unlock() }
+        return active > 0 ? total + (monotonicSeconds() - since) : total
+    }
+}
+
+/// "48 MB/s", "7.5 MB/s".
+func formatRate(_ bytes: Int64, _ seconds: Double) -> String {
+    let rate = seconds > 0 ? Double(bytes) / seconds / 1e6 : 0
+    return String(format: rate >= 10 ? "%.0f MB/s" : "%.1f MB/s", rate)
+}
+
 /// "1.4 GB", "312 MB", "48 KB".
 func formatBytes(_ n: Int64) -> String {
     let v = Double(max(n, 0))

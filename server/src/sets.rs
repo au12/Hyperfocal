@@ -187,8 +187,6 @@ pub struct Plan<'a> {
     /// Lowercase name -> photo, for photo files (None when several photos have that name
     /// in different cases: a case-sensitive disk).
     photos: HashMap<String, Option<usize>>,
-    /// Name -> photo, for photo files.
-    exact: HashMap<&'a str, usize>,
     /// Lowercase name -> every `.xmp` file named so (in any case).
     xmps: HashMap<String, Vec<usize>>,
     /// Lowercase stem -> group, for every name that has a photo here.
@@ -259,7 +257,7 @@ impl<'a> Plan<'a> {
                 (stem.clone(), Group { raw: best_raw.get(stem).map(|(_, j)| *j), owner, elsewhere })
             })
             .collect();
-        Plan { local, files, by_name, by_lower, photos, exact, xmps, groups, stem_photos }
+        Plan { local, files, by_name, by_lower, photos, xmps, groups, stem_photos }
     }
 
     fn group(&self, i: usize) -> Option<Group> {
@@ -312,12 +310,16 @@ impl<'a> Plan<'a> {
     }
 
     /// The shared sidecar name of a photo's name (`IMG_1.xmp`), unless that name is
-    /// another photo's own sidecar (`IMG_1.JPG.xmp` next to an `IMG_1.JPG.tif`).
+    /// another photo's own sidecar (`IMG_1.JPG.xmp` next to an `IMG_1.JPG.tif`): a name
+    /// that extends a photo's full name, in any case. That holds too when several photos
+    /// have that name in different cases, where [`named_after`] can't say whose the file
+    /// is: next to `A.JPG` and `a.JPG`, `a.JPG.xmp` is the one `a.JPG` writes, so it is
+    /// not `a.JPG.TIF`'s to share.
     /// Returns the existing file, or the name to create.
     fn shared_sidecar(&self, name: &str) -> Option<String> {
         let stem = split_name(name).0;
         let lower = format!("{}.xmp", stem.to_lowercase());
-        if named_after(&lower, &self.exact, &self.photos).is_some() {
+        if lower.match_indices('.').any(|(pos, _)| self.photos.contains_key(&lower[..pos])) {
             return None;
         }
         Some(self.by_lower.get(&lower).map_or_else(|| format!("{stem}.xmp"), |&i| self.local[i].clone()))
@@ -607,6 +609,24 @@ mod tests {
         assert_ne!(p.write_sidecar("A.JPG").unwrap(), p.write_sidecar("a.jpg").unwrap());
         assert_eq!(p.move_set("A.JPG").unwrap(), vec!["A.JPG"]);
         assert_eq!(p.move_set("a.jpg").unwrap(), vec!["a.jpg"]);
+        // A photo named after one of two photos that differ only in case (found by the
+        // `names` fuzz target on the v0.5.0 and v0.6.0 tags): its shared sidecar would
+        // have been the name the photo it is named after writes.
+        let l = listing(&["A.JPG", "a.JPG", "a.JPG.TIF"], &[]);
+        let p = Plan::new(&l);
+        assert_eq!(p.write_sidecar("a.JPG").unwrap(), "a.JPG.xmp");
+        assert_eq!(p.write_sidecar("a.JPG.TIF").unwrap(), "a.JPG.TIF.xmp");
+        let l = listing(&["IMG_1.cr3", "IMg_1.cr3", "IMg_1.cr3.cr3"], &[]);
+        let p = Plan::new(&l);
+        assert_eq!(p.write_sidecar("IMg_1.cr3").unwrap(), "IMg_1.cr3.xmp");
+        assert_eq!(p.write_sidecar("IMg_1.cr3.cr3").unwrap(), "IMg_1.cr3.cr3.xmp");
+        // …and it doesn't take that photo's existing sidecar either.
+        let l = listing(&["A.JPG", "a.JPG", "a.JPG.TIF", "a.JPG.xmp"], &[]);
+        let p = Plan::new(&l);
+        assert_eq!(p.read_sidecar("a.JPG").as_deref(), Some("a.JPG.xmp"));
+        assert_eq!(p.read_sidecar("a.JPG.TIF"), None);
+        assert_eq!(p.move_set("a.JPG").unwrap(), vec!["a.JPG", "a.JPG.xmp"]);
+        assert_eq!(p.move_set("a.JPG.TIF").unwrap(), vec!["a.JPG.TIF"]);
         // A sidecar named in another case than its only photo is still that photo's.
         let l = listing(&["IMG_1.CR3", "img_1.cr3.xmp"], &[]);
         let p = Plan::new(&l);
