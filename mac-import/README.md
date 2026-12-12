@@ -63,7 +63,10 @@ Settings opens the first time you open the app (later: **⌘,**).
    matter.
 3. **Immich & Hyperfocal.** Immich's address and an API key (Immich → Account Settings →
    API Keys; it only needs the permission `asset.upload`). Optionally Hyperfocal's
-   address and password, so it looks for the new photos as soon as an import is done.
+   address and password: it then checks each copy on the server, so RAW photos cross
+   the network once instead of twice (see [How fast it goes](#how-fast-it-goes)), and
+   looks for the new photos as soon as an import is done. **Test** says whether your
+   Hyperfocal can check copies.
 4. **General.** Whether the app opens when a card goes in, whether it starts importing
    without asking, and what happens afterwards.
 
@@ -98,14 +101,34 @@ file on its disk, and while Immich files a picture; with a few in hand it stays 
 What sets the pace then is the slowest of the card, the network and the server.
 
 - **Pictures** cross the network once.
-- **RAW photos** cross it twice: each copy is read back from the server and compared
-  before it counts, so the library fills at about half of what the link can carry. That
-  is the price of knowing a photo is on the server before it leaves the card.
+- **RAW photos** cross it once when Hyperfocal's address is set (Settings → Immich &
+  Hyperfocal), and twice when it isn't. A copy only counts once it is proven to be what
+  came off the card. Hyperfocal sits next to the library, so it can prove that where
+  the copy lies; without it the app has to read every copy back over the network, and
+  the library fills at about half of what the link can carry.
+
+**How Hyperfocal checks a copy.** The app works out each photo's SHA-256 while it reads
+the card. When the copy is written and the server has put it on its disk, the app asks
+Hyperfocal for the SHA-256 of that copy; Hyperfocal reads the file from its own disk and
+answers. If the two are the same, the copy gets its name. Hyperfocal can only ever say
+yes: when it can't be asked, doesn't find the copy, or answers anything else, the app
+reads that copy back and compares it itself, as it does without Hyperfocal. After three
+in a row it stops asking for the rest of that import.
+
+- It needs a Hyperfocal newer than v0.6.0 (the `latest` image has it). An older one is
+  noticed, and the copies are read back.
+- Hyperfocal has to look at the same folder the app files into, or at a folder above it.
+  The app finds out at the start of each import: it leaves a small hidden file in the
+  library, asks Hyperfocal whether it sees it, and takes it away again. The log says
+  which way the copies are being proven, and **Test** under Hyperfocal's address says so
+  beforehand.
+- To have every copy read back regardless: turn off **Let Hyperfocal check each copy on
+  the server**.
 
 When an import is done, the summary says how fast each part went, and the log (**Show
-Log**) says more: how fast the card was read, and how fast the server took the copies,
-stored them and gave them back. The two numbers are in **Settings → General** (1 to 8
-each).
+Log**) says more: how fast the card was read, how fast the server took the copies and
+stored them, and how they were checked. How many files move at once is in **Settings →
+General** (1 to 8 each).
 
 ### When this Mac sleeps or the network drops
 
@@ -138,9 +161,10 @@ The preview marks every photo that isn't filed by its EXIF date.
 - **Replace a file.** A photo whose name is taken by a *different* photo in that folder is
   imported as `IMG_0001-2.CR3` beside it.
 - **Count a copy before checking it.** Each photo is copied under a hidden temporary name,
-  read back from the server and compared with what came off the card (SHA-256), and only
-  then given its name. A copy that doesn't match is thrown away and made again. A picture
-  counts once Immich lists the checksum of what came off the card (SHA-1).
+  compared with what came off the card by SHA-256 (by Hyperfocal on the server when it
+  can, otherwise by reading the copy back), and only then given its name. A copy that
+  doesn't match is thrown away and made again. A picture counts once Immich lists the
+  checksum of what came off the card (SHA-1).
 - **Import a photo twice.** The app remembers every photo it imported, so a card read
   again adds nothing. Photos imported some other way (your server's own script) are
   recognised by content.
@@ -259,9 +283,11 @@ APP=~/Applications/Hyperfocal\ Import.app/Contents/MacOS/HyperfocalImport
 "$APP" --plan /Volumes/EOS_DIGITAL        # where everything would go; changes nothing
 "$APP" --import /Volumes/EOS_DIGITAL      # import with the app's settings
 "$APP" --import /Volumes/EOS_DIGITAL --copies 1 --uploads 1   # one file at a time, to compare speeds
+"$APP" --import /Volumes/EOS_DIGITAL --read-back              # read every copy back, even if Hyperfocal could check it
 "$APP" --deliver                          # send what is held on this Mac
 "$APP" --library-check                    # mount the library as set up and try writing to it
 "$APP" --immich-check                     # try Immich's address and API key, as the Test button does
+"$APP" --hyperfocal-check                 # try Hyperfocal, and whether it can check copies in the library
 "$APP" --open-on-insert on                # the background item (on, off or status)
 "$APP" --check 'hyperfocal://open?v=1&root=…&app=DxO%20PhotoLab&p=…'   # what a link would do; opens nothing
 "$APP" --apps /Volumes/Photo/Library/2025/IMG_1.CR3   # every app Open in finds, and the names each answers to
@@ -297,10 +323,10 @@ record of them stay.
 | `Sources/App` | the Mac parts: the window and its look (`Theme.swift`, after the web app's), mounting the share (NetFS), cards, the keychain, the background item, and taking links (`Links.swift`) |
 | `test.sh` | unit tests of the core (`Tests/main.swift`, `Tests/OpenInTests.swift`); runs on a Mac and on Linux |
 | `build.sh` | builds `build/Hyperfocal Import.app`, universal, ad-hoc signed |
-| `check.sh` | imports end to end from the command line into a scratch library and stand-in Immich and Hyperfocal (`Tests/mock_servers.py`): several uploads at once, uploads that are cut off, an Immich that goes away and comes back, a sleep in the middle |
+| `check.sh` | imports end to end from the command line into a scratch library and stand-in Immich and Hyperfocal (`Tests/mock_servers.py`): several uploads at once, uploads that are cut off, an Immich that goes away and comes back, a sleep in the middle, and a Hyperfocal that checks the copies, looks elsewhere, answers wrongly or can't answer |
 | `Tests/speed.sh` | measures one upload at a time against several, with the stand-in Immich behind a link of a given speed; a measurement, not a check |
 | `check-open.sh` | what links would do (`--check`) against a scratch library: a symlink out, a script, a missing file, an unmounted share, too-broad folders, apps by name, bundle identifier and path |
-| `check-mac.sh` | a card as macOS mounts it (a disk image), a full card several files at a time, a HEIF picture, and with `SHARE=1` a share that takes three copies at once and is dropped and mounted again, by an import and by a link |
+| `check-mac.sh` | a card as macOS mounts it (a disk image), a full card several files at a time, a HEIF picture, and with `SHARE=1` a share that takes three copies at once (read back, and checked by a stand-in Hyperfocal that looks at the served folder), is dropped and mounted again, by an import and by a link, and goes away with copies under way |
 | `Tests/window.sh` | opens the app, imports through its window, sends it links and takes pictures (the two above are from it, with the tests' card) |
 
 `.github/workflows/mac-import.yml` runs all of them on every change to `mac-import/` and

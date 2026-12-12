@@ -397,6 +397,30 @@ do {
     scratch.write("bad.json", Array("not json".utf8))
     expect(Settings.load(from: joinPath(scratch.path, "bad.json")) == Settings(), "an unreadable file gives the defaults")
 
+    // Where the library may be inside Hyperfocal's photo folder, for the copies it checks.
+    var inside = Settings()
+    expect(inside.placesInHyperfocal == [""] && inside.checkOnServer, "no library set: the same folder, and Hyperfocal may check copies")
+    inside.libraryPath = "/Users/adam/Photos"
+    expect(inside.placesInHyperfocal == [""], "a plain folder: only the same folder")
+    inside.libraryPath = "/Volumes/Photo/Library/"
+    expect(inside.placesInHyperfocal == ["", "Library", "Photo/Library"], "a folder on a volume: \(inside.placesInHyperfocal)")
+    inside = Settings()
+    inside.server = "tower"
+    inside.share = " Photo "
+    expect(inside.placesInHyperfocal == ["", "Photo"], "a share that is the library: \(inside.placesInHyperfocal)")
+    inside.folder = "Library"
+    expect(inside.placesInHyperfocal == ["", "Library", "Photo/Library"], "a folder inside the share: \(inside.placesInHyperfocal)")
+    inside.folder = "/a/b/Library/"
+    expect(inside.placesInHyperfocal == ["", "a/b/Library", "b/Library", "Library", "Photo/a/b/Library"], "a folder deep inside the share: \(inside.placesInHyperfocal)")
+    inside.libraryPath = "/Volumes/Photo-1/a/b/Library"
+    expect(inside.placesInHyperfocal.count == 5 && inside.placesInHyperfocal[1] == "a/b/Library", "the share and its folder decide, wherever this Mac mounted it")
+    let asSet = inside.engineOptions(home: "/Users/adam")
+    expect(asSet.checkOnServer && asSet.placesInHyperfocal == inside.placesInHyperfocal, "the engine gets them")
+    inside.checkOnServer = false
+    expect(!inside.engineOptions(home: "/Users/adam").checkOnServer, "checking on the server can be turned off")
+    scratch.write("readback.json", Array(#"{"server":"nas","share":"p","checkOnServer":false}"#.utf8))
+    expect(!Settings.load(from: joinPath(scratch.path, "readback.json")).checkOnServer && old.checkOnServer, "and is kept; a settings file from before has it on")
+
     expect(normalizeServerURL("10.0.10.5:2283/") == "http://10.0.10.5:2283", "address without a scheme")
     expect(normalizeServerURL(" https://photos.example.com/api/ ") == "https://photos.example.com", "address with /api and spaces")
     expect(normalizeServerURL("http://tower:2283") == "http://tower:2283", "plain address")
@@ -632,6 +656,108 @@ do {
     let empty = s.write("card/empty.CR3", [])
     let er = try! copyVerified(source: empty, sourceStat: fileStat(empty)!, toDirectory: dst, name: "empty.CR3") { _, _, _ in }
     expect(er.size == 0 && er.sha256 == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "an empty file")
+
+    // A destination that vouches for the copy itself (a server that hashed it where it
+    // lies): the copy isn't read back.
+    do {
+        let d = s.dir("lib/vouched")
+        var phases: [CopyPhase: Int] = [:]
+        var verifyTicks = 0
+        var asked: [(copy: String, sha256: String, size: Int64, there: Int64?, named: Bool)] = []
+        let r = try! copyVerified(
+            source: src, sourceStat: fileStat(src)!, toDirectory: d, name: "IMG_1.CR3",
+            confirm: { copy, sha, size in
+                asked.append((copy, sha, size, fileStat(copy)?.size, fileExists(joinPath(d, "IMG_1.CR3"))))
+                return true
+            }
+        ) { n, phase, _ in
+            phases[phase, default: 0] += n
+            if phase == .verify { verifyTicks += 1 }
+        }
+        expect(r.checkedOnServer && r.sha256 == sha256Hex(Data(bytes)) && s.read("lib/vouched/IMG_1.CR3") == bytes, "vouched for: the copy is the original and says how it was proven")
+        expect(phases[.write] == 9_000_000 && (phases[.verify] ?? 0) == 0 && verifyTicks == 1, "written once, not read back; the check is announced: \(phases) \(verifyTicks)")
+        expect(asked.count == 1 && asked[0].sha256 == r.sha256 && asked[0].size == 9_000_000, "asked once, with the checksum and size that came off the card")
+        expect(
+            asked.count == 1 && (asked[0].copy as NSString).deletingLastPathComponent == d && isPartialName((asked[0].copy as NSString).lastPathComponent)
+                && asked[0].there == 9_000_000 && !asked[0].named,
+            "asked about the whole copy under its temporary name, before it has its real one")
+        expect(listDirectory(d) == ["IMG_1.CR3"] && abs(fileStat(r.path)!.modified.timeIntervalSince1970 - 1_600_000_000) < 2, "then named and dated as ever")
+
+        // It can't say: read back as ever.
+        var back = 0
+        let r2 = try! copyVerified(source: src, sourceStat: fileStat(src)!, toDirectory: d, name: "IMG_2.CR3", confirm: { _, _, _ in false }) { n, phase, _ in
+            if phase == .verify { back += n }
+        }
+        expect(!r2.checkedOnServer && back == 9_000_000 && s.read("lib/vouched/IMG_2.CR3") == bytes, "not vouched for: read back and compared")
+
+        // It can't say, and the copy is damaged: caught by the read-back.
+        var hurt = false
+        do {
+            _ = try copyVerified(
+                source: other, sourceStat: fileStat(other)!, toDirectory: d, name: "bad.CR3",
+                confirm: { copy, _, _ in
+                    let fd = open(copy, O_WRONLY)
+                    var b: UInt8 = 0x5A
+                    pwrite(fd, &b, 1, 10)
+                    var c: UInt8 = 0xA5
+                    pwrite(fd, &c, 1, 11)
+                    close(fd)
+                    hurt = true
+                    return false
+                }
+            ) { _, _, _ in }
+            expect(false, "a damaged copy that isn't vouched for must fail")
+        } catch let e as ImportError {
+            expect(e.kind == .verify, "caught at read-back: \(e)")
+        } catch { expect(false, "\(error)") }
+        expect(hurt && listDirectory(d)?.sorted() == ["IMG_1.CR3", "IMG_2.CR3"], "nothing of it remains")
+
+        // A source that changed is refused before anyone is asked to vouch for its copy.
+        let moving = s.write("card/moving2.CR3", filler(5000))
+        let before = fileStat(moving)!
+        var touched = false
+        var vouchAsked = false
+        do {
+            _ = try copyVerified(source: moving, sourceStat: before, toDirectory: d, name: "moving.CR3", confirm: { _, _, _ in vouchAsked = true; return true }) { _, phase, _ in
+                guard phase == .write, !touched else { return }
+                touched = true
+                let fd = open(moving, O_WRONLY | O_APPEND)
+                var b: UInt8 = 1
+                write(fd, &b, 1)
+                close(fd)
+            }
+            expect(false, "a source that changed must fail")
+        } catch let e as ImportError {
+            expect(e.kind == .source && !vouchAsked, "a changed source is refused before its copy is checked: \(e)")
+        } catch { expect(false, "\(error)") }
+
+        // Stop, just as the check would begin.
+        do {
+            _ = try copyVerified(source: src, sourceStat: fileStat(src)!, toDirectory: d, name: "stopped.CR3", confirm: { _, _, _ in vouchAsked = true; return true }) { _, phase, _ in
+                if phase == .verify { throw ImportError(kind: .cancelled, message: "Stopped.") }
+            }
+            expect(false, "a stopped copy must throw")
+        } catch let e as ImportError {
+            expect(e.kind == .cancelled && !vouchAsked, "stopped before the check")
+        } catch { expect(false, "\(error)") }
+        expect(listDirectory(d)?.sorted() == ["IMG_1.CR3", "IMG_2.CR3"], "and nothing is left")
+    }
+
+    // A photo whose name begins with an underscore (a Canon set to Adobe RGB): its
+    // temporary name never begins "._", which file servers take for a Mac's companion
+    // file and hide or refuse.
+    do {
+        let part = partialName(for: "_MG_0001.CR2")
+        expect(part.hasPrefix(".hf_MG_0001.CR2.") && !part.hasPrefix("._") && isPartialName(part), "a temporary name for _MG_0001.CR2: \(part)")
+        expect(partialName(for: "__A.CR2").hasPrefix(".hf__A.CR2.") && partialName(for: "IMG_1.CR3").hasPrefix(".IMG_1.CR3."), "other names are as they were")
+        let hex = partialName(for: "IMG_1.CR3").dropLast(".hfpart".count).suffix(8)
+        expect(hex.count == 8 && hex.allSatisfy { "0123456789abcdef".contains($0) } && partialName(for: "IMG_1.CR3").count == ".IMG_1.CR3.".count + 8 + ".hfpart".count, "eight hex digits, as the server expects: \(hex)")
+        let d = s.dir("lib/underscore")
+        let u = s.write("card/_MG_0001.CR2", filler(3000, seed: 3))
+        var seen: [String] = []
+        let r = try! copyVerified(source: u, sourceStat: fileStat(u)!, toDirectory: d, name: "_MG_0001.CR2", confirm: { copy, _, _ in seen.append((copy as NSString).lastPathComponent); return true }) { _, _, _ in }
+        expect(r.path == joinPath(d, "_MG_0001.CR2") && listDirectory(d) == ["_MG_0001.CR2"] && seen.count == 1 && seen[0].hasPrefix(".hf_MG_0001.CR2."), "the photo keeps its own name: \(seen)")
+    }
 
     // Same head and tail.
     let a = s.write("cmp/a", bytes)
@@ -1480,6 +1606,254 @@ do {
             hooks.withdraw = { withdrawn += 1 }
         }
         expect(held.summary.count(.held) == 4 && withdrawn == 0 && !fileExists(target2), "an answer given while it keeps trying is the answer: \(held.summary.counts)")
+    }
+}
+
+// MARK: Copies checked on the server
+
+/// A stand-in for Hyperfocal beside the library: it hashes a copy where it lies, as the
+/// real one does, unless a test has it do something else.
+final class ServerBeside {
+    let root: String
+    private let lock = NSLock()
+    private var askedPaths: [String] = []
+    private var preparedFor: [String] = []
+    private var renewals = 0
+    /// Why it can't check copies; nil: it can.
+    var why: String? = nil
+    /// What to answer in place of the truth, given the path, the size and how many it
+    /// has been asked about so far (from 1). `.some(nil)`: it can't say. `nil`: the truth.
+    var instead: ((String, Int64, Int) -> String??)? = nil
+
+    init(_ root: String) { self.root = root }
+
+    var asked: [String] { lock.lock(); defer { lock.unlock() }; return askedPaths }
+    var prepared: [String] { lock.lock(); defer { lock.unlock() }; return preparedFor }
+    var renewed: Int { lock.lock(); defer { lock.unlock() }; return renewals }
+
+    var checker: CopyChecker {
+        CopyChecker(
+            prepare: { library in
+                self.lock.lock()
+                self.preparedFor.append(library)
+                self.lock.unlock()
+                return self.why
+            },
+            sha256: { path, size, _ in
+                self.lock.lock()
+                self.askedPaths.append(path)
+                let n = self.askedPaths.count
+                self.lock.unlock()
+                if let other = self.instead?(path, size, n) { return other }
+                let file = joinPath(self.root, path)
+                guard let st = fileStat(file), st.isFile, st.size == size else { return nil }
+                return (try? hashFile(file, kind: .destination))?.sha256
+            },
+            renew: {
+                self.lock.lock()
+                self.renewals += 1
+                self.lock.unlock()
+            })
+    }
+}
+
+section("copies checked on the server")
+do {
+    // Every copy is checked where it lies: none is read back, and each is the original.
+    for atOnce in [1, 3] {
+        let card = plainCard(8, bytes: 2_000_000)
+        let lib = Scratch("lib")
+        let state = Scratch("state")
+        let ledger = Ledger(path: joinPath(state.path, "imported.jsonl"))
+        let server = ServerBeside(lib.path)
+        var progress: [ImportProgress] = []
+        let run = importCard(card.path, library: lib.path, ledger: ledger, hold: joinPath(state.path, "hold"), atOnce: atOnce) { _, hooks in
+            hooks.checker = server.checker
+            hooks.progress = { progress.append($0) }
+        }
+        expect(run.summary.count(.imported) == 8 && run.summary.deletable.count == 8 && ledger.count == 8, "\(atOnce) at a time: all eight imported and verified: \(run.summary.counts)")
+        expect(run.summary.checkedOnServer == 8 && run.summary.readBack == 0, "\(atOnce) at a time: all checked on the server, none read back: \(run.summary.checkedOnServer) \(run.summary.readBack)")
+        expect(zip(run.items, run.summary.results).allSatisfy { lib.read($1.detail) == card.read($0.file.rel) }, "\(atOnce) at a time: each is the original, where its result says")
+        expect(server.prepared == [lib.path] && server.asked.count == 8 && Set(server.asked).count == 8, "\(atOnce) at a time: the server is asked once whether it can, and once about each copy: \(server.asked)")
+        expect(
+            server.asked.allSatisfy { isPartialName(($0 as NSString).lastPathComponent) && $0.hasPrefix("2026/120") && !$0.hasPrefix("/") },
+            "\(atOnce) at a time: asked about copies in progress, by their path inside the library: \(server.asked.first ?? "")")
+        expect(!lib.tree().contains { $0.contains(".hfpart") } && lib.tree().count == 8, "\(atOnce) at a time: nothing half-done is left")
+        expect(run.log.contains { $0.hasPrefix("Hyperfocal checks each copy where it lies") }, "\(atOnce) at a time: the log says how copies are proven")
+        expect(
+            run.log.contains { $0.hasPrefix("Speeds: ") && $0.contains("Hyperfocal checked 8 where they lie") && !$0.contains("read back") }
+                && run.summary.speeds?.hasSuffix(", checked by Hyperfocal") == true,
+            "\(atOnce) at a time: and so do the speeds: \(run.summary.speeds ?? "nil") \(run.log.filter { $0.hasPrefix("Speeds") })")
+        expect(zip(progress, progress.dropFirst()).allSatisfy { $0.fraction <= $1.fraction + 1e-9 } && progress.last?.fraction == 1, "\(atOnce) at a time: progress never goes back")
+        let checking = progress.first { $0.activity == "Checking the copy of" }
+        expect(checking != nil, "\(atOnce) at a time: the bar says when a copy is being checked")
+        if atOnce == 1, let checking = checking {
+            // Planned as written once: the first of eight is an eighth of the way when it is written.
+            expect(abs(checking.fraction - 0.125) < 0.01, "a copy that is written is done, but for the check: \(checking.fraction)")
+        }
+        let again = importCard(card.path, library: lib.path, ledger: Ledger(path: ledger.path), hold: joinPath(state.path, "hold"), atOnce: atOnce) { _, hooks in
+            hooks.checker = server.checker
+        }
+        expect(again.summary.count(.present) == 8 && again.summary.deletable.count == 8 && server.asked.count == 8, "\(atOnce) at a time: the card again adds nothing and asks about nothing")
+    }
+
+    // A server that can't check copies: every copy is read back, as without one.
+    do {
+        let card = plainCard(4, bytes: 1_000_000)
+        let lib = Scratch("lib")
+        let state = Scratch("state")
+        let server = ServerBeside(lib.path)
+        server.why = "This Hyperfocal doesn't check copies yet (a newer version does)."
+        let run = importCard(card.path, library: lib.path, ledger: Ledger(), hold: joinPath(state.path, "hold")) { _, hooks in hooks.checker = server.checker }
+        expect(run.summary.count(.imported) == 4 && run.summary.deletable.count == 4 && run.summary.readBack == 4 && run.summary.checkedOnServer == 0, "all four read back: \(run.summary.counts)")
+        expect(server.prepared.count == 1 && server.asked.isEmpty, "asked whether it can, and then about nothing")
+        expect(run.log.contains("This Hyperfocal doesn't check copies yet (a newer version does). Each copy is read back over the network instead."), "the log says why: \(run.log.prefix(3))")
+        expect(run.summary.speeds?.contains("checked by Hyperfocal") != true && !run.log.contains { $0.contains("where they lie in") }, "and neither the summary nor the speeds claim otherwise")
+    }
+
+    // Turned off, or holding on this Mac: the server isn't even asked whether it can.
+    do {
+        let card = plainCard(3, bytes: 200_000)
+        let lib = Scratch("lib")
+        let state = Scratch("state")
+        let server = ServerBeside(lib.path)
+        let off = importCard(card.path, library: lib.path, ledger: Ledger(), hold: joinPath(state.path, "hold")) { options, hooks in
+            options.checkOnServer = false
+            hooks.checker = server.checker
+        }
+        expect(off.summary.count(.imported) == 3 && off.summary.readBack == 3 && server.prepared.isEmpty && server.asked.isEmpty, "turned off: read back, and nothing asked of the server")
+        let lib2 = Scratch("lib")
+        let held = importCard(card.path, library: lib2.path, ledger: Ledger(), hold: joinPath(state.path, "hold")) { options, hooks in
+            options.holdAlways = true
+            hooks.checker = server.checker
+        }
+        expect(held.summary.count(.held) == 3 && held.summary.checkedOnServer == 0 && server.prepared.isEmpty && server.asked.isEmpty, "holding: copies on this Mac are no business of the server's")
+    }
+
+    // A server that stops being able to say: after three in a row it is no longer
+    // asked, and everything is read back. Nothing is lost on the way.
+    for atOnce in [1, 3] {
+        let card = plainCard(9, bytes: 600_000)
+        let lib = Scratch("lib")
+        let state = Scratch("state")
+        let server = ServerBeside(lib.path)
+        server.instead = { _, _, n in n > 2 ? .some(nil) : nil }
+        var progress: [ImportProgress] = []
+        let run = importCard(card.path, library: lib.path, ledger: Ledger(), hold: joinPath(state.path, "hold"), atOnce: atOnce) { _, hooks in
+            hooks.checker = server.checker
+            hooks.progress = { progress.append($0) }
+        }
+        expect(run.summary.count(.imported) == 9 && run.summary.deletable.count == 9, "\(atOnce) at a time: all nine imported and verified all the same: \(run.summary.counts)")
+        expect(run.summary.checkedOnServer == 2 && run.summary.readBack == 7, "\(atOnce) at a time: two checked on the server, seven read back: \(run.summary.checkedOnServer) \(run.summary.readBack)")
+        expect(atOnce == 1 ? server.asked.count == 5 : (5...7).contains(server.asked.count), "\(atOnce) at a time: asked about three more, and then no longer: \(server.asked.count)")
+        expect(run.log.filter { $0.contains("couldn't vouch for 3 copies in a row") }.count == 1, "\(atOnce) at a time: the log says so, once: \(run.log.filter { $0.contains("vouch") })")
+        expect(zip(run.items, run.summary.results).allSatisfy { lib.read($1.detail) == card.read($0.file.rel) } && !lib.tree().contains { $0.contains(".hfpart") }, "\(atOnce) at a time: each is the original")
+        expect(zip(progress, progress.dropFirst()).allSatisfy { $0.fraction <= $1.fraction + 1e-9 } && progress.last?.fraction == 1, "\(atOnce) at a time: the bar waits, it doesn't go back")
+        expect(run.log.contains { $0.hasPrefix("Speeds: ") && $0.contains("Hyperfocal checked 2 where they lie") && $0.contains("7 read back") }, "\(atOnce) at a time: the speeds say both: \(run.log.filter { $0.hasPrefix("Speeds") })")
+    }
+
+    // A checksum that isn't the original's, now and then: those copies are read back to
+    // see, and pass. One miss between hits doesn't turn the checking off.
+    do {
+        let card = plainCard(6, bytes: 300_000)
+        let lib = Scratch("lib")
+        let state = Scratch("state")
+        let server = ServerBeside(lib.path)
+        server.instead = { _, _, n in n % 2 == 1 ? .some(String(repeating: "0", count: 64)) : nil }
+        let run = importCard(card.path, library: lib.path, ledger: Ledger(), hold: joinPath(state.path, "hold")) { _, hooks in hooks.checker = server.checker }
+        expect(run.summary.count(.imported) == 6 && run.summary.deletable.count == 6 && run.summary.checkedOnServer == 3 && run.summary.readBack == 3, "three read back to see, three checked on the server: \(run.summary.counts) \(run.summary.checkedOnServer)")
+        expect(run.log.filter { $0.contains("isn't the original's") && $0.contains("Reading the copy back to see.") }.count == 3 && !run.log.contains { $0.contains("in a row") }, "the log says which, and the server is still asked: \(run.log.filter { $0.contains("Hyperfocal") })")
+        expect(server.asked.count == 6 && zip(run.items, run.summary.results).allSatisfy { lib.read($1.detail) == card.read($0.file.rel) }, "each is the original")
+    }
+
+    // A copy that went bad on the server's disk: the server's checksum gives it away,
+    // reading it back confirms it, and the copy is made again.
+    do {
+        let card = plainCard(3, bytes: 300_000)
+        let lib = Scratch("lib")
+        let state = Scratch("state")
+        let server = ServerBeside(lib.path)
+        var hurt: [String] = []
+        server.instead = { path, _, n in
+            if n == 2 {
+                let fd = open(joinPath(lib.path, path), O_WRONLY)
+                var b: UInt8 = 0x5A
+                pwrite(fd, &b, 1, 1000)
+                var c: UInt8 = 0xA5
+                pwrite(fd, &c, 1, 1001)
+                close(fd)
+                hurt.append(path)
+            }
+            return nil
+        }
+        let run = importCard(card.path, library: lib.path, ledger: Ledger(), hold: joinPath(state.path, "hold")) { _, hooks in hooks.checker = server.checker }
+        expect(hurt.count == 1 && run.summary.count(.imported) == 3 && run.summary.deletable.count == 3, "all three imported in the end: \(run.summary.counts)")
+        expect(run.log.contains { $0.contains("isn't the original's") } && run.log.contains { $0.contains("didn't match the original when it was read back. Copying it again.") }, "caught by the server, confirmed by reading back, copied again: \(run.log.filter { !$0.hasPrefix("imported") })")
+        expect(server.asked.count == 4 && run.summary.checkedOnServer == 3 && run.summary.readBack == 0, "the second copy is checked on the server like the rest: \(server.asked.count) \(run.summary.checkedOnServer)")
+        expect(zip(run.items, run.summary.results).allSatisfy { lib.read($1.detail) == card.read($0.file.rel) } && lib.tree().count == 3, "each is the original, and nothing else is there: \(lib.tree())")
+    }
+
+    // This Mac sleeps while copies are being checked: those are read back, the server's
+    // connections are renewed, and it isn't held against the server.
+    do {
+        let card = plainCard(8, bytes: 300_000)
+        let lib = Scratch("lib")
+        let state = Scratch("state")
+        let server = ServerBeside(lib.path)
+        var asleep = 0.0
+        server.instead = { _, _, n in
+            guard n <= 4 else { return nil }
+            asleep += 300
+            return .some(nil)
+        }
+        let run = importCard(card.path, library: lib.path, ledger: Ledger(), hold: joinPath(state.path, "hold")) { options, hooks in
+            options.asleep = { asleep }
+            hooks.checker = server.checker
+        }
+        expect(run.summary.count(.imported) == 8 && run.summary.deletable.count == 8, "all eight imported: \(run.summary.counts)")
+        expect(run.summary.readBack == 4 && run.summary.checkedOnServer == 4, "the four that slept are read back, the rest checked on the server: \(run.summary.readBack) \(run.summary.checkedOnServer)")
+        expect(!run.log.contains { $0.contains("in a row") } && !run.log.contains { $0.contains("couldn't check the copy") } && server.renewed == 4, "a sleep says nothing against the server, and its connections are renewed: \(server.renewed)")
+    }
+
+    // Stop while a copy is being checked: it is dropped, what was done stays.
+    do {
+        let card = plainCard(5, bytes: 300_000)
+        let lib = Scratch("lib")
+        let state = Scratch("state")
+        let server = ServerBeside(lib.path)
+        var stop = false
+        server.instead = { _, _, n in
+            guard n == 2 else { return nil }
+            stop = true
+            return .some(nil)
+        }
+        let run = importCard(card.path, library: lib.path, ledger: Ledger(), hold: joinPath(state.path, "hold")) { _, hooks in
+            hooks.checker = server.checker
+            hooks.isCancelled = { stop }
+        }
+        expect(run.summary.stopped && run.summary.count(.imported) == 1 && run.summary.count(.skipped) == 4 && run.summary.deletable.count == 1, "stopped at the second: \(run.summary.counts)")
+        expect(lib.tree().count == 1 && !lib.tree().contains { $0.contains(".hfpart") }, "what was done stays, nothing half-done remains: \(lib.tree())")
+    }
+
+    // Photos held on this Mac are checked on the server when they are delivered.
+    do {
+        let card = Scratch("card")
+        let lib = Scratch("lib")
+        let state = Scratch("state")
+        makeCard(card)
+        let hold = joinPath(state.path, "hold")
+        let ledger = Ledger(path: joinPath(state.path, "imported.jsonl"))
+        _ = importCard(card.path, library: lib.path, ledger: ledger, hold: hold) { options, _ in options.holdAlways = true }
+        let fresh = Ledger(path: ledger.path)
+        let items = deliveryItems(ledger: fresh, zone: utc)
+        var options = EngineOptions(holdFolder: hold)
+        options.offerHold = false
+        let server = ServerBeside(lib.path)
+        var hooks = EngineHooks(library: { lib.path })
+        hooks.checker = server.checker
+        let summary = ImportEngine(items: items, options: options, ledger: fresh, immich: nil, hyperfocal: nil, hooks: hooks).run()
+        expect(summary.count(.imported) == 4 && summary.checkedOnServer == 4 && summary.readBack == 0, "four delivered, checked on the server: \(summary.counts) \(summary.checkedOnServer)")
+        expect(lib.read("2026/1206/IMG_0003.CR3") == card.read(raw3) && Scratch.treeOf(hold) == ["Immich/IMG_0001.JPG", "Immich/R0000001.JPG"], "they are the originals, and left the holding folder")
     }
 }
 

@@ -280,6 +280,8 @@ struct ServerSettings: View {
                 TextField("Address", text: $model.settings.hyperfocalURL, prompt: Text("http://10.0.10.5:8080"))
                 SecureField("Password", text: $model.hyperfocalPassword, prompt: Text("only if Hyperfocal has one"))
                 Hint("Optional. After an import Hyperfocal is asked to look for the new photos right away, so they are there when you open it.")
+                Toggle("Let Hyperfocal check each copy on the server", isOn: $model.settings.checkOnServer)
+                Hint("Hyperfocal sits next to the library, so it can check a copy against the original without the copy coming back over the network: a photo then crosses it once instead of twice. Any copy Hyperfocal can't vouch for is read back and compared here, as it is without Hyperfocal. Test says whether your Hyperfocal can.")
                 TestRow(model: model, name: "hyperfocal", enabled: !model.settings.hyperfocalURL.trimmed.isEmpty) { model.testHyperfocal() }
             }
         }
@@ -370,7 +372,7 @@ struct GeneralSettings: View {
                 Stepper(value: $model.settings.parallelUploads, in: 1...8) {
                     Text("Upload \(model.settings.parallelUploads) \(model.settings.parallelUploads == 1 ? "picture" : "pictures") to Immich at a time")
                 }
-                Hint("A few at a time keeps the network busy while the card is read and the server stores each file; many more rarely helps. Every copy is still read back and checked.")
+                Hint("A few at a time keeps the network busy while the card is read and the server stores each file; many more rarely helps. Every copy is still checked against the original.")
             }
             Section("When the server is slow or away") {
                 Toggle("Offer to hold the photos on this Mac", isOn: $model.settings.offerHold)

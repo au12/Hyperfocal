@@ -38,6 +38,9 @@ struct Settings: Codable, Equatable {
     /// sent to Immich at once (1 to 8 each).
     var parallelCopies = 3
     var parallelUploads = 4
+    /// Let Hyperfocal (when its address is set and it is new enough) check each copy
+    /// where it lies, instead of reading every copy back over the network.
+    var checkOnServer = true
 
     /// After an import, ask whether to delete the imported photos from the card (the answer defaults to No).
     var askDelete = true
@@ -69,6 +72,7 @@ struct Settings: Codable, Equatable {
         slowAfterSeconds = get(.slowAfterSeconds, slowAfterSeconds)
         parallelCopies = get(.parallelCopies, parallelCopies)
         parallelUploads = get(.parallelUploads, parallelUploads)
+        checkOnServer = get(.checkOnServer, checkOnServer)
         askDelete = get(.askDelete, askDelete)
         ejectWhenDone = get(.ejectWhenDone, ejectWhenDone)
         autoImport = get(.autoImport, autoImport)
@@ -112,6 +116,33 @@ struct Settings: Codable, Equatable {
         return path == point || path.hasPrefix(point + "/")
     }
 
+    /// Where this Mac's library may be inside Hyperfocal's photo folder, most likely
+    /// first: the same folder (""); or, when Hyperfocal looks at a folder above the
+    /// library, the rest of the way down to it: the folder inside the share, whole and
+    /// from each of its steps, and with the share's name in front. (A library given as a
+    /// folder under /Volumes counts the same way.)
+    var placesInHyperfocal: [String] {
+        var volume = ""
+        var steps: [String] = []
+        if usesShare {
+            volume = share.trimmed
+            steps = cleanSubfolder(folder).split(separator: "/").map(String.init)
+        } else {
+            let parts = libraryPath.trimmed.split(separator: "/").map(String.init)
+            if parts.count >= 2, parts[0] == "Volumes" {
+                volume = parts[1]
+                steps = Array(parts.dropFirst(2))
+            }
+        }
+        var places = [""]
+        for i in steps.indices {
+            places.append(steps[i...].joined(separator: "/"))
+        }
+        if !volume.isEmpty { places.append(([volume] + steps).joined(separator: "/")) }
+        var seen: Set<String> = []
+        return Array(places.filter { seen.insert($0).inserted }.prefix(8))
+    }
+
     /// The engine's options as these settings have them.
     func engineOptions(home: String) -> EngineOptions {
         var o = EngineOptions(holdFolder: resolvedHoldFolder(home: home))
@@ -124,6 +155,8 @@ struct Settings: Codable, Equatable {
         o.slowAfterSeconds = max(slowAfterSeconds, 0)
         o.parallelCopies = min(max(parallelCopies, 1), 8)
         o.parallelUploads = min(max(parallelUploads, 1), 8)
+        o.checkOnServer = checkOnServer
+        o.placesInHyperfocal = placesInHyperfocal
         return o
     }
 

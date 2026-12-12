@@ -144,6 +144,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::dupes::api::routes())
         .merge(crate::albums::routes())
         .merge(crate::immich::routes())
+        .merge(crate::import::routes())
         .merge(crate::cull::api::routes())
         .merge(crate::tuning::routes())
         .merge(crate::telemetry::api::routes())
@@ -248,6 +249,9 @@ async fn status(State(state): St, headers: HeaderMap) -> ApiResult<Json<Value>> 
         "cull": crate::cull::status_json(&state),
         "ml": state.ml.status(),
         "debug": crate::telemetry::status_json(),
+        // What other programs may ask of this server (Hyperfocal Import looks here before
+        // it asks for the checksum of a copy).
+        "features": [crate::import::FEATURE],
         "auth": state.cfg.password.is_some(),
         "logged_in": true,
     })))

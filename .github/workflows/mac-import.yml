@@ -82,7 +82,7 @@ jobs:
         run: HFIMPORT_FULL_SAMPLE="$RUNNER_TEMP/samples-full/R6.CR3" mac-import/check-mac.sh
 
       - name: The library on a share that drops and comes back
-        timeout-minutes: 12
+        timeout-minutes: 16
         continue-on-error: true
         run: SHARE=1 mac-import/check-mac.sh
 

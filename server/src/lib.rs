@@ -15,6 +15,7 @@ pub mod fuzzing;
 pub mod geotag;
 pub mod immich;
 pub mod images;
+pub mod import;
 pub mod inspect;
 pub mod integrity;
 pub mod keywords;

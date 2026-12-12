@@ -337,11 +337,19 @@ final class AppModel: ObservableObject {
     }
 
     func testHyperfocal() {
-        let url = settings.hyperfocalURL
+        let settings = self.settings
         let password = hyperfocalPassword
         runTest("hyperfocal") {
-            guard let client = HyperfocalClient(url: url, password: password) else { throw ImportError(kind: .hyperfocal, message: "That isn't an address.") }
-            return "Hyperfocal \(try client.version()) answers."
+            guard let client = HyperfocalClient(url: settings.hyperfocalURL, password: password) else {
+                throw ImportError(kind: .hyperfocal, message: "That isn't an address.")
+            }
+            // Whether it can check copies where they lie is only known with the library
+            // connected (as it is, or connected without asking for anything).
+            let looks = settings.checkOnServer && settings.hasLibrary
+            let library = looks ? try? LibraryMount.ensure(settings, allowUI: false, quick: true) : nil
+            let said = try client.report(checkCopies: looks, library: library, places: settings.placesInHyperfocal).sentence
+            Log.shared.write(said)
+            return said
         }
     }
 
