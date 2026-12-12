@@ -236,8 +236,10 @@ assert open(os.path.join(T, 'src/DCIM/100CANON/IMG_0001.CR3'), 'rb').read() == o
   build/core-tests --make-mixed-card "$T/cars" 2 300000 1 1000
   echo -n "dxo" > "$T/cars/DCIM/100CANON/R6_0001.CR3.dop"
   echo -n "xmp" > "$T/cars/DCIM/100CANON/R6_0001.xmp"
-  mkdir -p "$SHARE_DIR/Library/2026/1205"
-  echo -n "another photo" > "$SHARE_DIR/Library/2026/1205/R6_0001.CR3"
+  # (sudo: the folder was made through the share, by its guest user.)
+  sudo mkdir -p "$SHARE_DIR/Library/2026/1205"
+  echo -n "another photo" | sudo tee "$SHARE_DIR/Library/2026/1205/R6_0001.CR3" > /dev/null
+  sudo chmod 666 "$SHARE_DIR/Library/2026/1205/R6_0001.CR3"
   tool --import "$T/cars"
   check "
 assert rc == 0 and o['counts'].get('imported') == 2 and o['sidecars'] == 2, (o['counts'], o['sidecars'], o['log'][-6:])
