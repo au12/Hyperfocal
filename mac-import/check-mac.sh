@@ -247,8 +247,10 @@ served = tree('$SHARE_DIR/Library/2026/1205')
 assert 'R6_0001-2.CR3' in served and 'R6_0001-2.CR3.dop' in served and 'R6_0001-2.xmp' in served, served
 assert open('$SHARE_DIR/Library/2026/1205/R6_0001-2.CR3.dop').read() == 'dxo' and not any('.hfpart' in p for p in served), served
 "
-  # (Only these: the first import's photos stay, as the checks after this expect.)
-  sudo find "${SHARE_DIR:?}/Library/2026/1205" -name 'R6_*' -delete
+  # Only these: the first import's photos stay, as the checks after this expect. Through
+  # the share, not on the server's disk: macOS keeps what it knows of a share's folders
+  # for a while, and would still see files removed behind its back.
+  rm -f "/Volumes/$SHARE_NAME/Library/2026/1205/"R6_*
 
   echo "— a full card through the share, three copies at a time"
   tool --import "$T/full" --copies 3
