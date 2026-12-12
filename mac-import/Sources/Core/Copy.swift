@@ -25,6 +25,34 @@ struct CopyResult {
     var path: String
     var sha256: String
     var size: Int64
+    /// Proven by the server's own checksum of the copy, not by reading it back.
+    var checkedOnServer = false
+}
+
+/// A server beside the library that can hash a copy where it lies (Hyperfocal, when it
+/// is new enough), so that the copy needn't be read back over the network to be proven.
+/// It can only ever say yes: when it can't say, or says something else, the copy is
+/// read back as it would be without it.
+struct CopyChecker {
+    /// Asked once, before the first copy, with the library folder as this Mac has it:
+    /// finds out whether the server sees that folder and can hash copies in it. Nil when
+    /// it can; otherwise why it can't, as a sentence for the log.
+    var prepare: (_ library: String) -> String?
+    /// The server's SHA-256 of the file at this path inside the library, when it has a
+    /// file of exactly this size there; nil when it can't say. Called for several copies
+    /// at once, and watched while it waits like any request (see HTTPWatch).
+    var sha256: (_ path: String, _ size: Int64, _ watch: @escaping (Int64) -> HTTPWatch) -> String?
+    /// New connections for what comes next: this Mac slept.
+    var renew: () -> Void = {}
+
+    init(
+        prepare: @escaping (String) -> String?, sha256: @escaping (String, Int64, @escaping (Int64) -> HTTPWatch) -> String?,
+        renew: @escaping () -> Void = {}
+    ) {
+        self.prepare = prepare
+        self.sha256 = sha256
+        self.renew = renew
+    }
 }
 
 private let copyChunk = 4 * 1024 * 1024
@@ -38,13 +66,19 @@ struct CopyClocks {
     var write: BusyClock? = nil
     var store: BusyClock? = nil
     var readBack: BusyClock? = nil
+    /// Waiting for the server's own checksum of a copy.
+    var check: BusyClock? = nil
 
-    init(card: BusyClock? = nil, server: BusyClock? = nil, write: BusyClock? = nil, store: BusyClock? = nil, readBack: BusyClock? = nil) {
+    init(
+        card: BusyClock? = nil, server: BusyClock? = nil, write: BusyClock? = nil, store: BusyClock? = nil, readBack: BusyClock? = nil,
+        check: BusyClock? = nil
+    ) {
         self.card = card
         self.server = server
         self.write = write
         self.store = store
         self.readBack = readBack
+        self.check = check
     }
 }
 
@@ -64,9 +98,13 @@ func randomHex(_ count: Int) -> String {
     return String((0..<count).map { _ in digits[Int.random(in: 0..<16)] })
 }
 
-/// The hidden name a copy has until it is verified. Hyperfocal's scanner skips dot files.
+/// The hidden name a copy has until it is verified: a dot, the photo's name, eight hex
+/// digits, `.hfpart`. Hyperfocal's scanner skips dot files, and its server hashes only
+/// files named like this for the app (`server/src/import.rs`). Never `._…`: a file that
+/// starts that way is a Mac's companion file to another, which file servers hide or
+/// refuse (Samba's `fruit`), and a Canon set to Adobe RGB names its photos `_MG_0001`.
 func partialName(for name: String) -> String {
-    ".\(name).\(randomHex(8)).hfpart"
+    ".\(name.hasPrefix("_") ? "hf" : "")\(name).\(randomHex(8)).hfpart"
 }
 
 func isPartialName(_ name: String) -> Bool {
@@ -123,8 +161,13 @@ func hashFile(
 /// the source and the bytes read back from the destination must have the same SHA-256.
 /// Fails rather than replace a file that is already there. Safe to run for several files
 /// at once.
+///
+/// `confirm`: asked first, with where the copy is, its SHA-256 as it came off the card
+/// and its size, whether the destination itself vouches for the copy (a server that
+/// hashed it where it lies and got the same). Only when it says no is the copy read back.
 func copyVerified(
-    source: String, sourceStat: FileStat, toDirectory directory: String, name: String, clocks: CopyClocks = CopyClocks(), tick: CopyTick
+    source: String, sourceStat: FileStat, toDirectory directory: String, name: String, clocks: CopyClocks = CopyClocks(),
+    confirm: ((_ copy: String, _ sha256: String, _ size: Int64) -> Bool)? = nil, tick: CopyTick
 ) throws -> CopyResult {
     let final = joinPath(directory, name)
     let partial = joinPath(directory, partialName(for: name))
@@ -204,9 +247,20 @@ func copyVerified(
         throw ImportError(kind: .source, message: "\(name) changed on the card while it was being copied.")
     }
 
-    let back = try hashFile(partial, kind: .destination, clocks: [clocks.server, clocks.readBack].compactMap { $0 }, tick: tick)
-    guard back.size == total, back.sha256 == sum else {
-        throw ImportError(kind: .verify, message: "The copy of \(name) didn't match the original when it was read back.")
+    var vouched = false
+    if let confirm = confirm {
+        try tick(0, .verify, 0)
+        // (Not the server's clock: no bytes move while it hashes, so the wait says
+        // nothing about how fast it takes them.)
+        clocks.check?.enter()
+        vouched = confirm(partial, sum, total)
+        clocks.check?.leave()
+    }
+    if !vouched {
+        let back = try hashFile(partial, kind: .destination, clocks: [clocks.server, clocks.readBack].compactMap { $0 }, tick: tick)
+        guard back.size == total, back.sha256 == sum else {
+            throw ImportError(kind: .verify, message: "The copy of \(name) didn't match the original when it was read back.")
+        }
     }
 
     if fileExists(final) {
@@ -222,7 +276,7 @@ func copyVerified(
     if let created = sourceStat.created {
         try? FileManager.default.setAttributes([.creationDate: created], ofItemAtPath: final)
     }
-    return CopyResult(path: final, sha256: sum, size: total)
+    return CopyResult(path: final, sha256: sum, size: total, checkedOnServer: vouched)
 }
 
 /// Whether two files of the same size begin and end with the same 64 KB. A RAW file's

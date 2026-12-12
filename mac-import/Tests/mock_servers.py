@@ -2,13 +2,15 @@
 """Stand-ins for Immich and Hyperfocal, for check.sh.
 
 Immich: /api/server/ping, /api/server/version, /api/assets/bulk-upload-check and /api/assets
-(multipart upload), with the key "secret". Hyperfocal: /api/status, /api/login and /api/rescan.
+(multipart upload), with the key "secret". Hyperfocal: /api/status, /api/login, /api/rescan
+and, with --library, /api/import/checksum.
 /__state reports what was received; uploaded files are saved under --store.
 
     mock_servers.py --port 0 --store DIR [--immich-version 3|4|4-strict] [--password PW]
                     [--lose-uploads] [--read-only-key]
                     [--upload-delay SECONDS] [--bytes-per-second N] [--drop-uploads N] [--break-answers N]
                     [--unavailable N] [--garble-answers N]
+                    [--library DIR [--wrong-checksums N] [--no-checksums N] [--checksum-delay SECONDS]]
 
 Prints the port it listens on as its first line. What was uploaded is remembered in
 --store, so a server started again on the same folder still has it (a server that went
@@ -22,6 +24,13 @@ middle (and keep nothing). --unavailable: answer the first N uploads with 503, a
 does while the Immich behind it restarts. --garble-answers: take and keep the first N
 uploads, but answer with half an answer (what a Mac makes of an answer that was cut off:
 "201", and a body that stops in the middle).
+
+--library: Hyperfocal's photo folder. With it this Hyperfocal says it can hash a copy
+where it lies ("features": ["import-checksum"]) and does, by the rules of the real one
+(server/src/import.rs): only a hidden `.….<8 hex>.hfpart` file inside that folder.
+--wrong-checksums: the first N copies asked about get a checksum that isn't theirs.
+--no-checksums: the first N get a 500. (Neither counts the small file the app leaves to
+see whether Hyperfocal looks at its library.) --checksum-delay: take this long over each.
 """
 import argparse
 import hashlib
@@ -47,6 +56,10 @@ parser.add_argument("--drop-uploads", type=int, default=0)
 parser.add_argument("--break-answers", type=int, default=0)
 parser.add_argument("--unavailable", type=int, default=0)
 parser.add_argument("--garble-answers", type=int, default=0)
+parser.add_argument("--library", default="")
+parser.add_argument("--wrong-checksums", type=int, default=0)
+parser.add_argument("--no-checksums", type=int, default=0)
+parser.add_argument("--checksum-delay", type=float, default=0.0)
 args = parser.parse_args()
 
 os.makedirs(args.store, exist_ok=True)
@@ -56,8 +69,13 @@ INDEX = os.path.join(args.store, "assets.json")
 if os.path.exists(INDEX):
     with open(INDEX) as f:
         assets = json.load(f)
-calls = {"ping": 0, "check": 0, "empty_check": 0, "upload": 0, "cut": 0, "rescan": 0, "login": 0, "status": 0}
+calls = {"ping": 0, "check": 0, "empty_check": 0, "upload": 0, "cut": 0, "rescan": 0, "login": 0, "status": 0, "checksum": 0}
 rescans = []
+# The copies Hyperfocal was asked to hash: [path, status answered].
+checksums = []
+wrong_left = args.wrong_checksums
+none_left = args.no_checksums
+PARTIAL = re.compile(r"^\..+\.[0-9a-f]{8}\.hfpart$")
 SESSION = "hf_session=tok123"
 # Uploads being received or filed right now, and the most there were at once.
 in_flight = 0
@@ -175,6 +193,61 @@ class Handler(BaseHTTPRequestHandler):
     def key_ok(self):
         return self.headers.get("x-api-key") == "secret"
 
+    def checksum(self, body):
+        """Hyperfocal hashes a copy in progress where it lies (as server/src/import.rs does)."""
+        global wrong_left, none_left
+        try:
+            asked = json.loads(body or b"{}")
+            path, size = asked["path"], asked.get("size")
+        except (ValueError, KeyError, TypeError):
+            return self.send_json(400, {"error": "bad json"})
+
+        def answer(status, obj):
+            with lock:
+                calls["checksum"] += 1
+                checksums.append([path, status])
+            return self.send_json(status, obj)
+
+        steps = path.split("/") if isinstance(path, str) else []
+        if not steps or path.startswith("/") or "\\" in path or "\0" in path or any(s in ("", ".", "..") for s in steps):
+            return answer(400, {"error": "the path must be inside the library"})
+        if not PARTIAL.match(steps[-1]):
+            return answer(400, {"error": "only a copy in progress (a hidden .hfpart file) can be asked about"})
+        full = os.path.join(args.library, *steps)
+        at = args.library
+        for step in steps:
+            at = os.path.join(at, step)
+            if os.path.islink(at):
+                return answer(404, {"error": "no such copy in the library"})
+        if not os.path.isfile(full):
+            return answer(404, {"error": "no such copy in the library"})
+        if size is not None and os.path.getsize(full) != size:
+            return answer(409, {"error": "the copy here is %d bytes" % os.path.getsize(full)})
+        probe = steps[-1].startswith(".hyperfocal-import.")
+        if args.checksum_delay and not probe:
+            time.sleep(args.checksum_delay)
+        with lock:
+            none = not probe and none_left > 0
+            if none:
+                none_left -= 1
+            wrong = not probe and not none and wrong_left > 0
+            if wrong:
+                wrong_left -= 1
+        if none:
+            return answer(500, {"error": "the copy couldn't be read: Input/output error"})
+        h = hashlib.sha256()
+        total = 0
+        with open(full, "rb") as f:
+            while True:
+                data = f.read(1 << 20)
+                if not data:
+                    break
+                h.update(data)
+                total += len(data)
+        if wrong:
+            h.update(b"not what was asked about")
+        return answer(200, {"sha256": h.hexdigest(), "size": total})
+
     def do_GET(self):
         if self.path == "/api/server/ping":
             calls["ping"] += 1
@@ -185,10 +258,16 @@ class Handler(BaseHTTPRequestHandler):
             calls["status"] += 1
             if args.password and SESSION not in (self.headers.get("Cookie") or ""):
                 return self.send_json(200, {"version": "0.5.0", "auth": True, "logged_in": False})
-            return self.send_json(200, {"version": "0.5.0", "logged_in": True, "photos": 3})
+            status = {"version": "0.5.0", "logged_in": True, "photos": 3}
+            if args.library:
+                status["features"] = ["import-checksum"]
+            return self.send_json(200, status)
         if self.path == "/__state":
             with lock:
-                return self.send_json(200, {"assets": list(assets.values()), "calls": calls, "rescans": rescans, "most_at_once": most_at_once})
+                return self.send_json(
+                    200,
+                    {"assets": list(assets.values()), "calls": calls, "rescans": rescans, "most_at_once": most_at_once, "checksums": checksums},
+                )
         self.send_json(404, {"message": "not found"})
 
     def do_POST(self):
@@ -251,6 +330,11 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 return self.send_json(400, {"error": "bad json"})
             return self.send_json(200, {"ok": True})
+
+        if self.path == "/api/import/checksum" and args.library:
+            if args.password and SESSION not in (self.headers.get("Cookie") or ""):
+                return self.send_json(401, {"error": "login required"})
+            return self.checksum(body)
 
         if not self.path.startswith("/api/assets"):
             return self.send_json(404, {"message": "not found"})

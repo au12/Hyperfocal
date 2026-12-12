@@ -1,9 +1,15 @@
 // The two servers besides the share: Immich (the pictures go there through its API)
-// and Hyperfocal (asked to look for the new photos when an import is done).
+// and Hyperfocal (asked to check each copy where it lies, and to look for the new
+// photos when an import is done).
 
 import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
+#endif
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
 #endif
 
 struct HTTPResponse {
@@ -348,10 +354,38 @@ final class ImmichClient {
 
 // MARK: Hyperfocal
 
+/// What a look at Hyperfocal found (the Test in Settings).
+struct HyperfocalReport {
+    var version: String
+    /// Whether it checks the copies made in the library where they lie. Nil: not looked
+    /// at (that is turned off, or the library isn't connected).
+    var checksCopies: Bool? = nil
+    /// Why it doesn't, or why that isn't known.
+    var why: String? = nil
+
+    var sentence: String {
+        let answers = "Hyperfocal \(version) answers."
+        switch checksCopies {
+        case true?: return answers + " It sees the library, so it checks each copy on the server and photos cross the network once."
+        case false?: return answers + " \(why ?? "") Copies are read back over the network instead."
+        case nil: return why.map { answers + " " + $0 } ?? answers
+        }
+    }
+}
+
 final class HyperfocalClient {
     let base: String
     private let password: String
-    private let http = HTTP(idle: 30)
+    private let http = HTTP(idle: 30, connections: 8)
+    private let lock = NSLock()
+    /// The session cookie, once signed in.
+    private var session: String?
+    /// Where this Mac's library is inside Hyperfocal's photo folder, once that is known
+    /// ("" when they are the same folder).
+    private var libraryPlace: String?
+
+    /// What `/api/status` lists under `features` when Hyperfocal can hash a copy where it lies.
+    static let checksCopiesFeature = "import-checksum"
 
     init?(url: String, password: String) {
         guard let base = normalizeServerURL(url) else { return nil }
@@ -359,57 +393,190 @@ final class HyperfocalClient {
         self.password = password
     }
 
-    private func send(_ method: String, _ path: String, json: [String: Any]? = nil, cookie: String? = nil) throws -> HTTPResponse {
+    private func send(
+        _ method: String, _ path: String, json: [String: Any]? = nil, cookie: String? = nil, timeout: TimeInterval? = nil,
+        watch: ((Int64) -> HTTPWatch)? = nil
+    ) throws -> HTTPResponse {
         var r = URLRequest(url: URL(string: base + "/api/" + path)!)
         r.httpMethod = method
         r.setValue("application/json", forHTTPHeaderField: "Accept")
         if let cookie = cookie { r.setValue(cookie, forHTTPHeaderField: "Cookie") }
+        if let timeout = timeout { r.timeoutInterval = timeout }
         var body: Data? = nil
         if let json = json {
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")
             body = try JSONSerialization.data(withJSONObject: json)
         }
-        switch http.send(r, upload: body) {
+        switch http.send(r, upload: body, watch: watch) {
         case .success(let response): return response
         case .failure(.network(let e)): throw ImportError(kind: .hyperfocal, message: describe(e, "Hyperfocal", base), code: -1)
         case .failure: throw ImportError(kind: .hyperfocal, message: "Stopped.", code: -1)
         }
     }
 
-    /// Signs in and returns the session cookie to send along.
-    private func login() throws -> String {
+    private var currentSession: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return session
+    }
+
+    /// Signs in and returns the session cookie to send along (kept for what follows).
+    private func login(timeout: TimeInterval? = nil) throws -> String {
         guard !password.isEmpty else {
             throw ImportError(kind: .hyperfocal, message: "Hyperfocal asks for its password. Enter it in Settings.", code: 401)
         }
-        let r = try send("POST", "login", json: ["password": password])
+        let r = try send("POST", "login", json: ["password": password], timeout: timeout)
         guard r.status == 200 else {
             throw ImportError(kind: .hyperfocal, message: r.status == 401 ? "Hyperfocal refused the password." : "Hyperfocal answered \(r.status) at sign-in.", code: Int32(r.status))
         }
         guard let cookie = r.setCookie?.split(separator: ";").first.map(String.init), cookie.hasPrefix("hf_session=") else {
             throw ImportError(kind: .hyperfocal, message: "Hyperfocal accepted the password but sent no session.", code: 0)
         }
+        lock.lock()
+        session = cookie
+        lock.unlock()
         return cookie
+    }
+
+    /// Sends with the session when there is one, and signs in first (once) when
+    /// Hyperfocal asks for that.
+    private func call(
+        _ method: String, _ path: String, json: [String: Any]? = nil, timeout: TimeInterval? = nil, watch: ((Int64) -> HTTPWatch)? = nil
+    ) throws -> HTTPResponse {
+        let r = try send(method, path, json: json, cookie: currentSession, timeout: timeout, watch: watch)
+        guard r.status == 401 else { return r }
+        return try send(method, path, json: json, cookie: try login(timeout: timeout), timeout: timeout, watch: watch)
+    }
+
+    /// What Hyperfocal says about itself, signed in when it has a password.
+    private func status(timeout: TimeInterval? = nil) throws -> [String: Any] {
+        func ask() throws -> [String: Any] {
+            let r = try send("GET", "status", cookie: currentSession, timeout: timeout)
+            guard r.status == 200, let j = r.json, j["version"] is String else {
+                throw ImportError(kind: .hyperfocal, message: "\(base) answered, but not like Hyperfocal (status \(r.status)).", code: Int32(r.status))
+            }
+            return j
+        }
+        let first = try ask()
+        guard (first["logged_in"] as? Bool) == false else { return first }
+        _ = try login(timeout: timeout)
+        return try ask()
     }
 
     /// Hyperfocal's version, after checking that the password (when it has one) works.
     func version() throws -> String {
-        let r = try send("GET", "status")
-        guard r.status == 200, let v = r.json?["version"] as? String else {
-            throw ImportError(kind: .hyperfocal, message: "\(base) answered, but not like Hyperfocal (status \(r.status)).", code: Int32(r.status))
-        }
-        if (r.json?["logged_in"] as? Bool) == false { _ = try login() }
-        return v
+        (try status()["version"] as? String) ?? ""
     }
 
     /// Asks Hyperfocal to look for new folders and photos now instead of at its next scheduled scan.
     func requestRescan() throws {
-        var r = try send("POST", "rescan", json: [:])
-        if r.status == 401 {
-            r = try send("POST", "rescan", json: [:], cookie: try login())
-        }
+        let r = try call("POST", "rescan", json: [:])
         guard r.status == 200 else {
             let said = r.message.map { ": \($0)" } ?? ""
             throw ImportError(kind: .hyperfocal, message: "Hyperfocal answered \(r.status) when asked to rescan\(said)", code: Int32(r.status))
         }
+    }
+
+    // MARK: Checking copies where they lie
+
+    /// Hyperfocal's SHA-256 of the copy in progress at this path inside its photo
+    /// folder, when it has a file of exactly this size there; nil when it hasn't. Throws
+    /// when it can't be asked.
+    func checksum(path: String, size: Int64, timeout: TimeInterval? = nil, watch: ((Int64) -> HTTPWatch)? = nil) throws -> String? {
+        // Long enough for a server that reads a large file off a slow disk.
+        let patience = timeout ?? min(600, 20 + Double(size) / 20e6)
+        let r = try call("POST", "import/checksum", json: ["path": path, "size": size], timeout: patience, watch: watch)
+        switch r.status {
+        case 200:
+            guard let j = r.json, let sha = j["sha256"] as? String, sha.count == 64, let there = j["size"] as? NSNumber, there.int64Value == size
+            else { return nil }
+            return sha.lowercased()
+        case 404, 409:
+            return nil
+        default:
+            let said = r.message.map { ": \($0)" } ?? ""
+            throw ImportError(kind: .hyperfocal, message: "Hyperfocal answered \(r.status) when asked for a copy's checksum\(said)", code: Int32(r.status))
+        }
+    }
+
+    /// Finds out whether Hyperfocal can check copies made in this library folder, and
+    /// where that folder is inside Hyperfocal's own photo folder: a small file is left
+    /// in the library, Hyperfocal is asked for its checksum at each of the places it
+    /// could be, and the file is taken away again. Nil when Hyperfocal sees it;
+    /// otherwise why copies can't be checked there, as a sentence.
+    func findLibrary(_ library: String, places: [String]) -> String? {
+        let features: [String]
+        do {
+            features = (try status(timeout: 6)["features"] as? [String]) ?? []
+        } catch {
+            return "Hyperfocal couldn't be asked to check copies: \(error)"
+        }
+        guard features.contains(HyperfocalClient.checksCopiesFeature) else {
+            return "This Hyperfocal doesn't check copies yet (a newer version does)."
+        }
+        // Left over from a look that was cut short, a day or more ago.
+        for name in listDirectory(library) ?? [] where name.hasPrefix(".hyperfocal-import.") && isPartialName(name) {
+            let path = joinPath(library, name)
+            if let st = fileStat(path), st.isFile, st.modified.timeIntervalSinceNow < -86_400 { unlink(path) }
+        }
+        let name = ".hyperfocal-import.\(randomHex(8)).hfpart"
+        let path = joinPath(library, name)
+        let content = Array("Hyperfocal Import left this for a moment to see whether Hyperfocal looks at this folder. \(randomHex(32))\n".utf8)
+        let fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0o666)
+        guard fd >= 0 else {
+            return "Hyperfocal couldn't be asked to check copies: nothing could be written in \(library) (\(String(cString: strerror(errno))))."
+        }
+        defer { unlink(path) }
+        let written = content.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+        _ = fsync(fd)
+        guard close(fd) == 0, written == content.count else {
+            return "Hyperfocal couldn't be asked to check copies: nothing could be written in \(library)."
+        }
+        let want = sha256Hex(Data(content))
+        for place in places {
+            do {
+                if try checksum(path: joinPath(place, name), size: Int64(content.count), timeout: 10) == want {
+                    lock.lock()
+                    libraryPlace = place
+                    lock.unlock()
+                    return nil
+                }
+            } catch {
+                return "Hyperfocal couldn't be asked to check copies: \(error)"
+            }
+        }
+        return "Hyperfocal doesn't see the library folder \(library) (its own photo folder is another one, or it holds this one somewhere this app didn't look)."
+    }
+
+    /// What the Test for Hyperfocal finds: that it answers (and takes the password), and
+    /// whether it can check the copies made in this library. `library`: the library
+    /// folder as this Mac has it, nil when it isn't connected. Throws when Hyperfocal
+    /// doesn't answer or refuses the password.
+    func report(checkCopies: Bool, library: String?, places: [String]) throws -> HyperfocalReport {
+        var report = HyperfocalReport(version: try version())
+        guard checkCopies else { return report }
+        guard let library = library else {
+            report.why = "Whether it can check copies in the library shows once the library is connected."
+            return report
+        }
+        report.why = findLibrary(library, places: places)
+        report.checksCopies = report.why == nil
+        return report
+    }
+
+    /// This Hyperfocal as the server that checks copies where they lie.
+    /// `places`: where this Mac's library may be inside Hyperfocal's photo folder, most
+    /// likely first ("" when they are the same folder).
+    func copyChecker(places: [String] = [""]) -> CopyChecker {
+        CopyChecker(
+            prepare: { library in self.findLibrary(library, places: places) },
+            sha256: { path, size, watch in
+                self.lock.lock()
+                let place = self.libraryPlace
+                self.lock.unlock()
+                guard let place = place else { return nil }
+                return (try? self.checksum(path: joinPath(place, path), size: size, watch: watch)) ?? nil
+            },
+            renew: { self.http.renew() })
     }
 }

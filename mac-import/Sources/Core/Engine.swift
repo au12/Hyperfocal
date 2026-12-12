@@ -4,7 +4,9 @@
 // Several files move at once (a few copies to the library, a few uploads to Immich),
 // because one file at a time leaves the network idle while the card is read, while the
 // server puts a file on its disk, and while Immich files a picture. What a file goes
-// through is unchanged: every copy is still read back and compared before it counts.
+// through is unchanged: every copy is proven to be the original, by its SHA-256, before
+// it counts: by Hyperfocal on the server, which hashes the copy where it lies, when it
+// is set up and can; and otherwise, as ever, by reading the copy back over the network.
 // The app calls run() off the main thread.
 
 import Foundation
@@ -85,6 +87,10 @@ struct EngineHooks {
     /// (Whatever `unreachable` then returns is ignored.)
     var withdraw: () -> Void = {}
     var isCancelled: () -> Bool = { false }
+    /// A server beside the library that hashes a copy where it lies, in place of
+    /// Hyperfocal itself (see CopyChecker; for tests). Unlike the hooks above it is used
+    /// by several threads at once.
+    var checker: CopyChecker? = nil
 
     init(library: @escaping () throws -> String) {
         self.library = library
@@ -127,6 +133,12 @@ struct EngineOptions {
     var recheckSeconds = 8.0
     /// How long this Mac has been asleep in all (see secondsAsleep): a jump is a sleep.
     var asleep: () -> Double = secondsAsleep
+    /// Let Hyperfocal (when the engine is given one that can) check each copy where it
+    /// lies, in place of reading every copy back over the network.
+    var checkOnServer = true
+    /// Where this Mac's library may be inside Hyperfocal's photo folder, most likely
+    /// first ("": they are the same folder).
+    var placesInHyperfocal = [""]
 
     init(holdFolder: String) {
         self.holdFolder = holdFolder
@@ -152,6 +164,10 @@ struct ImportSummary {
     /// How fast it went ("5.6 GB to the library at 29 MB/s · 2.1 GB to Immich at 45 MB/s"),
     /// when enough was moved to say.
     var speeds: String? = nil
+    /// How the copies in the library were proven: by the server's own checksum, or by
+    /// reading them back.
+    var checkedOnServer = 0
+    var readBack = 0
 
     func count(_ o: Outcome) -> Int { counts[o] ?? 0 }
 }
@@ -223,6 +239,8 @@ final class ImportEngine {
     private let immich: ImmichClient?
     private let hyperfocal: HyperfocalClient?
     private let hooks: EngineHooks
+    /// The server that can check copies where they lie, when there is one to ask.
+    private let checker: CopyChecker?
 
     /// Files move on several threads at once. Everything below is read and changed only
     /// with this lock held, and the hooks are called with it held (so never two at a
@@ -253,6 +271,9 @@ final class ImportEngine {
     private var position = 0
     private var workCount = 0
     private var lastEmit = 0.0
+    /// The furthest the bar has been: it waits rather than go back when there turns out
+    /// to be more to do (copies that have to be read back after all).
+    private var furthest = 0.0
     private var transferred: Int64 = 0
     private var displaySpeed = SpeedWindow(span: 20, minimum: 2)
     private var workSpeed = SpeedWindow(span: 45, minimum: 4)
@@ -296,6 +317,14 @@ final class ImportEngine {
     private var bytesInMemory: Int64 = 0
     private let memoryBudget: Int64 = 256_000_000
 
+    // Checking copies on the server (hooks.checker): whether this import does, how many
+    // copies it proved, how many in a row it couldn't, and the time spent asking.
+    private var serverChecks = false
+    private var checkedOnServer = 0
+    private var readBackFiles = 0
+    private var checkMisses = 0
+    private let checkClock = BusyClock()
+
     // What the log says about speed afterwards.
     private var cardBytes: Int64 = 0
     private var libraryBytes: Int64 = 0
@@ -316,6 +345,7 @@ final class ImportEngine {
         self.immich = immich
         self.hyperfocal = hyperfocal
         self.hooks = hooks
+        self.checker = options.checkOnServer ? hooks.checker ?? hyperfocal?.copyChecker(places: options.placesInHyperfocal) : nil
         self.results = Array(repeating: nil, count: items.count)
         self.work = Array(repeating: 0, count: items.count)
         self.holding = options.holdAlways
@@ -343,6 +373,16 @@ final class ImportEngine {
 
         if !raws.isEmpty && !holding {
             _ = acquireLibrary()
+        }
+        if !raws.isEmpty, !holding, !cancelled, let root = root, let checker = checker {
+            // Hyperfocal sits beside the library: when it can hash a copy where it lies,
+            // the copy needn't cross the network a second time to be proven.
+            if let why = checker.prepare(root) {
+                hooks.log("\(why) Each copy is read back over the network instead.")
+            } else {
+                serverChecks = true
+                hooks.log("Hyperfocal checks each copy where it lies, on the server: copies aren't read back over the network.")
+            }
         }
         estimateWork(raws: raws, pictures: pictures)
 
@@ -396,7 +436,7 @@ final class ImportEngine {
             results: final, counts: counts, deletable: deletable, failures: failures,
             folders: newFolders.sorted { $0.key < $1.key }.map { (folder: $0.key, count: $0.value) }, bytes: transferred,
             seconds: monotonicSeconds() - began, stopped: cancelled, rescanProblem: rescanProblem, rescanAsked: rescanAsked, problem: stopReason,
-            speeds: speeds)
+            speeds: speeds, checkedOnServer: checkedOnServer, readBack: readBackFiles)
     }
 
     /// Runs `body` for each of these files, up to `atOnce` at a time: on this thread and
@@ -467,6 +507,12 @@ final class ImportEngine {
         return done
     }
 
+    /// How far along the import is, from 0 to 1.
+    private func fraction(_ done: Int64) -> Double {
+        furthest = max(furthest, workTotal > 0 ? min(1, Double(done) / Double(workTotal)) : 1)
+        return furthest
+    }
+
     private func emit(force: Bool = false) {
         let now = monotonicSeconds()
         guard let shown = inHand.last, force || now - lastEmit >= 0.1 else { return }
@@ -479,17 +525,15 @@ final class ImportEngine {
         hooks.progress(
             ImportProgress(
                 activity: doing[shown] ?? "Copying", name: items[shown].file.name, index: max(position, 1), count: max(workCount, 1),
-                fraction: workTotal > 0 ? min(1, Double(done) / Double(workTotal)) : 1, bytesPerSecond: displaySpeed.rate, secondsLeft: left,
-                holding: holding, atOnce: inHand.count))
+                fraction: fraction(done), bytesPerSecond: displaySpeed.rate, secondsLeft: left, holding: holding, atOnce: inHand.count))
     }
 
     /// Says what the import is waiting for, in place of a file's name.
     private func note(_ activity: String) {
         hooks.progress(
             ImportProgress(
-                activity: activity, name: "", index: max(position, 1), count: max(workCount, 1),
-                fraction: workTotal > 0 ? min(1, Double(doneSoFar) / Double(workTotal)) : 1, bytesPerSecond: nil, secondsLeft: nil, holding: holding,
-                atOnce: 0))
+                activity: activity, name: "", index: max(position, 1), count: max(workCount, 1), fraction: fraction(doneSoFar), bytesPerSecond: nil,
+                secondsLeft: nil, holding: holding, atOnce: 0))
     }
 
     /// After a wait that had nothing to do with speed, the speeds start afresh.
@@ -500,15 +544,18 @@ final class ImportEngine {
 
     /// Works out how much there is to do, so the progress bar and the time left mean something.
     private func estimateWork(raws: [Int], pictures: [Int]) {
+        // A copy is written and read back: twice its size. Checked on the server, it is
+        // only written. (Held on this Mac, it is read back from this Mac's own disk.)
+        let passes: Int64 = serverChecks && !holding ? 1 : 2
         for i in raws {
             let item = items[i]
             guard case .library(let folder) = item.route else { continue }
             if holding || index == nil {
                 let known = item.held == nil ? ledger.record(kind: LedgerRecord.library, key: item.key) : nil
-                work[i] = known == nil ? item.file.size * 2 : 0
+                work[i] = known == nil ? item.file.size * passes : 0
             } else if let index = index {
                 if case .new = index.standing(of: item, folder: folder, ledger: ledger, includeGone: options.includeGone) {
-                    work[i] = item.file.size * 2
+                    work[i] = item.file.size * passes
                 }
             }
         }
@@ -527,7 +574,7 @@ final class ImportEngine {
     }
 
     private func spaceProblem(_ raws: [Int]) -> String? {
-        let needed = raws.reduce(Int64(0)) { $0 + work[$1] / 2 }
+        let needed = raws.reduce(Int64(0)) { $0 + (work[$1] > 0 ? items[$1].file.size : 0) }
         guard needed > 0 else { return nil }
         let target: String
         let what: String
@@ -562,11 +609,24 @@ final class ImportEngine {
             var parts: [String] = []
             if write > 0.01 { parts.append("written at \(formatRate(writtenBytes, write))") }
             parts.append("the server took \(String(format: "%.0f", storeClock.seconds)) s to put them on its disk")
-            if back > 0.01 { parts.append("read back at \(formatRate(readBackBytes, back))") }
+            if checkedOnServer > 0 {
+                let took = checkClock.seconds
+                parts.append("Hyperfocal checked \(checkedOnServer) where they lie in \(String(format: took < 10 ? "%.1f" : "%.0f", took)) s")
+            }
+            if readBackFiles > 0 {
+                let rate = back > 0.01 ? " at \(formatRate(readBackBytes, back))" : ""
+                if checkedOnServer > 0 {
+                    parts.append("\(readBackFiles) read back\(rate)")
+                } else if !rate.isEmpty {
+                    parts.append("read back\(rate)")
+                }
+            }
             log.append(
                 "\(plural(libraryFiles, "RAW file")), \(formatBytes(libraryBytes)), reached the library at \(formatRate(libraryBytes, librarySeconds)), up to \(options.parallelCopies) at a time (\(parts.joined(separator: ", ")))"
             )
-            short.append("\(formatBytes(libraryBytes)) to the library at \(formatRate(libraryBytes, librarySeconds))")
+            short.append(
+                "\(formatBytes(libraryBytes)) to the library at \(formatRate(libraryBytes, librarySeconds))\(checkedOnServer > 0 && readBackFiles == 0 ? ", checked by Hyperfocal" : "")"
+            )
         }
         if immichBytes >= 4_000_000, immichSeconds > 0.01 {
             log.append(
@@ -594,6 +654,7 @@ final class ImportEngine {
         lastWake = monotonicSeconds()
         hooks.log("This Mac slept (\(slept < 60 ? "\(Int(slept.rounded())) seconds" : formatDuration(slept))). Picking the import up where it was.")
         restartSpeeds()
+        checker?.renew()
         return true
     }
 
@@ -801,7 +862,8 @@ final class ImportEngine {
                     self.moved[i, default: 0] += Int64(bytes)
                 }
                 self.doing[i] = phase == .verify ? "Checking the copy of" : "Copying"
-                self.emit()
+                // (At once when the check begins: a copy the server checks has no bytes to report meanwhile.)
+                self.emit(force: phase == .verify && bytes == 0)
                 if item.held == nil, let found = self.slowOffer() {
                     self.askedSlow = true
                     self.hooks.log(String(format: "The server is slow: %.1f MB/s, %@ left.", found.rate / 1e6, formatDuration(found.left)))
@@ -911,14 +973,23 @@ final class ImportEngine {
                     try checkLibrary(root, device)
                     let dir = joinPath(root, folder)
                     try makeDirectories(dir, inside: root)
+                    // Checked on the server when it can be, read back when it can't.
+                    let asks: Bool = locked {
+                        if !serverChecks { planReadBack(i) }
+                        return serverChecks
+                    }
+                    let vouch: ((String, String, Int64) -> Bool)? =
+                        asks ? { copy, sha256, size in self.checkOnServer(i, item, root: root, copy: copy, sha256: sha256, size: size) } : nil
                     let copy = try copyVerified(
                         source: item.file.path, sourceStat: sourceStat(item.file), toDirectory: dir, name: name,
-                        clocks: CopyClocks(card: cardClock, server: serverClock, write: writeClock, store: storeClock, readBack: readBackClock),
-                        tick: serverTick(i, item))
+                        clocks: CopyClocks(
+                            card: cardClock, server: serverClock, write: writeClock, store: storeClock, readBack: readBackClock, check: checkClock),
+                        confirm: vouch, tick: serverTick(i, item))
                     let result: ItemResult = locked {
                         release(i, item)
                         index?.noteAdded(folder: folder, name: name)
                         reached.insert(theLibrary)
+                        if copy.checkedOnServer { checkedOnServer += 1 } else { readBackFiles += 1 }
                         let dest = joinPath(folder, name)
                         var r = record(item, kind: LedgerRecord.library, state: LedgerRecord.imported)
                         r.dest = dest
@@ -972,6 +1043,61 @@ final class ImportEngine {
                     return
                 }
             }
+        }
+    }
+
+    /// A copy that was planned as written only (checked on the server) is read back
+    /// after all: that much more to do. Call with the lock held.
+    private func planReadBack(_ i: Int) {
+        let size = items[i].file.size
+        guard work[i] == size else { return }
+        work[i] += size
+        workTotal += size
+    }
+
+    /// Asks the server beside the library for its own checksum of a copy that was just
+    /// written. True: it is the original's, and the copy needn't be read back. False:
+    /// read it back (the server can't say, or says something else, and reading back
+    /// settles which). After three in a row that it couldn't vouch for, it isn't asked
+    /// again in this import.
+    private func checkOnServer(_ i: Int, _ item: Item, root: String, copy: String, sha256: String, size: Int64) -> Bool {
+        let base = root.hasSuffix("/") ? root : root + "/"
+        // The wake this request sets out after: a sleep from here on cuts it off.
+        let wake: Int? = locked {
+            noticeSleep()
+            return serverChecks && !cancelled && copy.hasPrefix(base) ? wakeEpoch : nil
+        }
+        guard let wake = wake, let checker = checker else {
+            locked { planReadBack(i) }
+            return false
+        }
+        let said = checker.sha256(String(copy.dropFirst(base.count)), size, watching(wake, stoppable: true))
+        return locked {
+            if said == sha256 {
+                checkMisses = 0
+                return true
+            }
+            planReadBack(i)
+            noticeSleep()
+            // Stopped, or cut off by this Mac going to sleep: that says nothing about the server.
+            if cancelled || wakeEpoch != wake { return false }
+            if let said = said {
+                hooks.log(
+                    "Hyperfocal's checksum of the copy of \(item.file.name) isn't the original's (\(said.prefix(12))… where \(sha256.prefix(12))… was expected). Reading the copy back to see."
+                )
+            } else {
+                hooks.log("Hyperfocal couldn't check the copy of \(item.file.name). Reading it back instead.")
+            }
+            checkMisses += 1
+            if checkMisses >= 3 && serverChecks {
+                serverChecks = false
+                hooks.log("Hyperfocal couldn't vouch for \(checkMisses) copies in a row. The rest of this import is read back over the network instead.")
+                // The copies not begun yet are written and read back, as without it.
+                for j in items.indices where results[j] == nil && !inHand.contains(j) {
+                    if case .library = items[j].route { planReadBack(j) }
+                }
+            }
+            return false
         }
     }
 

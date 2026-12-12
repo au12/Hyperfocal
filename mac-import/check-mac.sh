@@ -2,8 +2,9 @@
 # Checks the parts of the built app that only exist on a Mac and that check.sh can't
 # reach: a card as macOS mounts one (a FAT disk image), a HEIF picture read through
 # ImageIO, and, with SHARE=1, the library on a share that is mounted, dropped, mounted
-# again (by an import, and by a link from Hyperfocal), and that stops answering (this
-# Mac's own file sharing with guest access; needs sudo). Run after test.sh and build.sh.
+# again (by an import, and by a link from Hyperfocal), whose copies a stand-in Hyperfocal
+# checks where they lie, and that stops answering (this Mac's own file sharing with
+# guest access; needs sudo). Run after test.sh and build.sh.
 #
 #   HFIMPORT_FULL_SAMPLE=whole-raw-file ./check-mac.sh      (see Tests/samples.sh)
 #   SHARE=1 ./check-mac.sh
@@ -16,6 +17,7 @@ BIN="$PWD/build/Hyperfocal Import.app/Contents/MacOS/HyperfocalImport"
 T="$(mktemp -d)"
 MOUNT=""
 SERVER_PID=""
+HF_PID=""
 SHARE_NAME="HFImportCheck$$"
 SHARED=""
 AGENT_ON=""
@@ -25,6 +27,7 @@ cleanup() {
     pkill -x HyperfocalImport 2>/dev/null || true
   fi
   [[ -n "$SERVER_PID" ]] && kill "$SERVER_PID" 2>/dev/null || true
+  [[ -n "$HF_PID" ]] && kill "$HF_PID" 2>/dev/null || true
   [[ -n "$MOUNT" ]] && hdiutil detach "$MOUNT" -force >/dev/null 2>&1 || true
   if [[ -n "$SHARED" ]]; then
     umount -f "/Volumes/$SHARE_NAME" 2>/dev/null || true
@@ -238,6 +241,39 @@ for n in range(1, 13):
     assert open(os.path.join(T, 'full/DCIM/100CANON', name), 'rb').read() == open('$SHARE_DIR/Library/2026/1205/' + name, 'rb').read(), name
 "
 
+  echo "— another card through the share, each copy checked by Hyperfocal where it lies instead of read back"
+  # A stand-in Hyperfocal on this machine that looks at the served folder itself, as
+  # the real one looks at the disk behind the share. Its photo folder is the whole
+  # share, so the library is the folder "Library" inside it: the app has to find that.
+  python3 Tests/mock_servers.py --port 0 --store "$T/hf" --library "$SHARE_DIR" > "$T/hfport" &
+  HF_PID=$!
+  for _ in $(seq 100); do [[ -s "$T/hfport" ]] && break; sleep 0.1; done
+  HF_URL="http://127.0.0.1:$(head -1 "$T/hfport")"
+  build/core-tests --make-mixed-card "$T/full2" 12 8000000 1 1000
+  for f in "$T"/full2/DCIM/100CANON/R6_*.CR3; do mv "$f" "${f/R6_/R7_}"; done
+  tool --import "$T/full2" --copies 3 --hyperfocal "$HF_URL"
+  check "
+print(o.get('speeds'))
+print([l for l in o['log'] if 'Hyperfocal' in l or l.startswith('Speeds')])
+assert rc == 0 and o['counts'].get('imported') == 12 and o['counts'].get('failed', 0) == 0, o['counts']
+assert all(r['verified'] for r in o['results'] if r['outcome'] == 'imported')
+assert o['checkedOnServer'] == 12 and o['readBack'] == 0, (o['checkedOnServer'], o['readBack'])
+served = tree('$SHARE_DIR/Library/2026/1205')
+assert not any('.hfpart' in p for p in served) and not any('.hfpart' in p for p in tree('$SHARE_DIR')), served
+for n in range(1, 13):
+    name = 'R7_%04d.CR3' % n
+    assert open(os.path.join(T, 'full2/DCIM/100CANON', name), 'rb').read() == open('$SHARE_DIR/Library/2026/1205/' + name, 'rb').read(), name
+"
+  python3 - "$(curl -fsS "$HF_URL/__state")" <<'PY'
+import json, sys
+asked = json.loads(sys.argv[1])["checksums"]
+print("Hyperfocal was asked about:", asked[:3], "…")
+# The look for the library: not in Hyperfocal's photo folder itself, but in "Library" inside it.
+assert asked[0][1] == 404 and asked[0][0].startswith(".hyperfocal-import."), asked[:3]
+assert asked[1][1] == 200 and asked[1][0].startswith("Library/.hyperfocal-import."), asked[:3]
+assert len(asked) == 14 and all(st == 200 and p.startswith("Library/2026/1205/.R7_") for p, st in asked[2:]), asked
+PY
+
   echo "— the share is disconnected: it is mounted again"
   umount "/Volumes/$SHARE_NAME"
   [[ ! -d "/Volumes/$SHARE_NAME/Library" ]]
@@ -302,6 +338,46 @@ held = [p for p in tree('hold') if not os.path.basename(p).startswith('.')]
 assert len(held) == c.get('held', 0), (held, c)
 for p in held:
     assert open(os.path.join(T, 'hold', p), 'rb').read() == open(os.path.join(T, 'huge/DCIM/100CANON', os.path.basename(p)), 'rb').read(), p
+assert not any(r['verified'] for r in o['results'] if r['outcome'] == 'held'), 'held photos may not be deleted from the card'
+"
+  rm -rf "${T:?}/hold" "${T:?}/huge"
+  : > "$T/state/imported.jsonl"
+
+  echo "— the same with Hyperfocal checking the copies: the server goes away under them"
+  sudo launchctl load -w /System/Library/LaunchDaemons/com.apple.smbd.plist 2>/dev/null || true
+  sudo launchctl kickstart system/com.apple.smbd 2>/dev/null || true
+  sleep 3
+  libcheck
+  check "assert rc == 0 and o['library'] == '/Volumes/$SHARE_NAME/Library', o"
+  mkdir -p "$T/huge/DCIM/100CANON"
+  for n in 01 02 03 04 05 06 07 08 09 10 11 12; do
+    dd if=/dev/urandom of="$T/huge/DCIM/100CANON/BIH_$n.CR2" bs=1m count=96 2>/dev/null
+    touch -t 202311151000 "$T/huge/DCIM/100CANON/BIH_$n.CR2"
+  done
+  began=$(date +%s)
+  tool_start --import "$T/huge" --copies 3 --reconnect 5 --hold-if-unreachable --hyperfocal "$HF_URL"
+  sleep 1.2
+  sudo launchctl unload -w /System/Library/LaunchDaemons/com.apple.smbd.plist 2>/dev/null || true
+  sudo pkill -x smbd 2>/dev/null || true
+  tool_wait
+  echo "the import ended $(( $(date +%s) - began )) s after it began; the server went away 1.2 s in"
+  check "
+print(o['counts'], '| checked on the server:', o['checkedOnServer'], '| read back:', o['readBack'], '|', o.get('speeds'))
+print([l for l in o['log'] if not l.startswith(('imported ', 'held '))][:14])
+c = o['counts']
+assert rc == 0 and not o['stopped'] and c.get('failed', 0) == 0, (rc, c, o['log'][-12:])
+assert c.get('imported', 0) + c.get('held', 0) == 12, c
+assert o['checkedOnServer'] + o['readBack'] == c.get('imported', 0), (o['checkedOnServer'], o['readBack'], c)
+if c.get('held', 0) == 0:
+    print('::warning::The import was done before the server went away: nothing was learnt about a server that drops under copies it is checking.')
+held = [p for p in tree('hold') if not os.path.basename(p).startswith('.')]
+assert len(held) == c.get('held', 0), (held, c)
+for p in held:
+    assert open(os.path.join(T, 'hold', p), 'rb').read() == open(os.path.join(T, 'huge/DCIM/100CANON', os.path.basename(p)), 'rb').read(), p
+# What did arrive is the original, whichever way it was proven.
+for r in o['results']:
+    if r['outcome'] == 'imported':
+        assert r['verified'] and open(os.path.join(T, 'huge/DCIM/100CANON', r['name']), 'rb').read() == open(os.path.join('$SHARE_DIR/Library', r['detail']), 'rb').read(), r
 assert not any(r['verified'] for r in o['results'] if r['outcome'] == 'held'), 'held photos may not be deleted from the card'
 "
   rm -rf "${T:?}/hold" "${T:?}/huge"

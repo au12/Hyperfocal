@@ -38,7 +38,8 @@ trap finish EXIT
 pkill -9 -x HyperfocalImport 2>/dev/null || true   # a copy left open would keep its own settings
 build/core-tests --make-card "$T/card"
 mkdir -p "$T/Photo/Library" "$STATE"
-python3 Tests/mock_servers.py --port 0 --store "$T/immich" > "$T/port" &
+# (The stand-in Hyperfocal looks at the library folder itself, so it checks the copies.)
+python3 Tests/mock_servers.py --port 0 --store "$T/immich" --library "$T/Photo/Library" > "$T/port" &
 SERVER_PID=$!
 for _ in $(seq 100); do [[ -s "$T/port" ]] && break; sleep 0.1; done
 URL="http://127.0.0.1:$(head -1 "$T/port")"
@@ -93,6 +94,10 @@ done
 uploaded=$(curl -fsS "$URL/__state" | python3 -c 'import json,sys; s=json.load(sys.stdin); print(len(s["assets"]), s["calls"]["rescan"])')
 echo "Immich assets and rescans: $uploaded"
 [[ "$uploaded" == "2 1" ]] || { echo "::error::The window's import should upload 2 pictures and ask Hyperfocal once, got: $uploaded"; FAILED=1; }
+checked=$(curl -fsS "$URL/__state" | python3 -c 'import json,sys; s=json.load(sys.stdin); print(len([c for c in s["checksums"] if c[1] == 200]))')
+echo "Copies Hyperfocal checked (and the look for the library): $checked"
+[[ "$checked" == "5" ]] || { echo "::error::The window's import should have Hyperfocal check its 4 copies, got: $checked"; FAILED=1; }
+grep -q "Hyperfocal checks each copy where it lies" "$HOME/Library/Logs/Hyperfocal Import/import.log" || { echo "::error::The log doesn't say that Hyperfocal checked the copies"; FAILED=1; }
 [[ $(find "$T/card" -type f | wc -l | tr -d ' ') == 12 ]] || { echo "::error::The card was changed without being asked"; FAILED=1; }
 
 echo "→ the same card again, nothing asked"

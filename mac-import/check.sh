@@ -467,7 +467,166 @@ tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --h
 check "assert rc == 0 and 'asks for its password' in o['rescanProblem'], o"
 new_world
 tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --hyperfocal "http://127.0.0.1:9"
-check "assert rc == 0 and \"Couldn't reach Hyperfocal\" in o['rescanProblem'], o"
+check "
+assert rc == 0 and \"Couldn't reach Hyperfocal\" in o['rescanProblem'], o
+# …and a Hyperfocal that can't be asked to check the copies doesn't either: they are read back.
+assert counts['imported'] == 4 and o['readBack'] == 4 and o['checkedOnServer'] == 0, (counts, o['readBack'], o['checkedOnServer'])
+assert any(\"Hyperfocal couldn't be asked to check copies\" in l and 'read back over the network instead' in l for l in o['log']), o['log'][:4]
+"
+stop_server
+echo "::endgroup::"
+
+echo "::group::Hyperfocal checks each copy where it lies: no copy is read back"
+new_world
+start_server --password hunter2 --library "$LIB"
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --hyperfocal "$URL" --hyperfocal-password hunter2
+check "
+print([l for l in o['log'] if 'Hyperfocal' in l or l.startswith('Speeds')])
+assert rc == 0 and counts == {'imported': 4, 'uploaded': 2, 'ignored': 2}, counts
+assert o['checkedOnServer'] == 4 and o['readBack'] == 0, (o['checkedOnServer'], o['readBack'])
+assert all(r['verified'] for r in o['results'] if r['outcome'] in ('imported', 'uploaded')), o['results']
+assert lib == $RAW_FILES, lib   # (and so the small file left to see whether Hyperfocal looks here is gone again)
+assert same('card/DCIM/100CANON/IMG_0001.CR3', 'Photo/Library/2026/1205/IMG_0001.CR3') and same('card/DCIM/100RICOH/R0000001.DNG', 'Photo/Library/2026/GRIII/12/R0000001.DNG')
+asked = immich['checksums']
+assert len(asked) == 5 and all(st == 200 for _, st in asked), asked   # the look for the library, then the four copies
+assert asked[0][0].startswith('.hyperfocal-import.'), asked
+assert sorted(os.path.dirname(p) for p, _ in asked[1:]) == ['2026/1205', '2026/1205', '2026/1206', '2026/GRIII/12'], asked
+assert all(os.path.basename(p).startswith('.') and p.endswith('.hfpart') for p, _ in asked), asked
+assert immich['calls']['login'] == 1 and o['rescanAsked'], immich['calls']   # one sign-in for the look, the checks and the rescan
+assert any(l.startswith('Hyperfocal checks each copy where it lies') for l in o['log']), o['log'][:4]
+"
+asked_before=$(curl -fsS "$URL/__state" | python3 -c 'import json, sys; print(len(json.load(sys.stdin)["checksums"]))')
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --hyperfocal "$URL" --hyperfocal-password hunter2
+check "
+assert rc == 0 and counts == {'present': 6, 'ignored': 2} and lib == $RAW_FILES, (counts, lib)
+assert len(immich['checksums']) == $asked_before + 1, 'the card again: the look for the library, and no copy to ask about'
+"
+
+echo "— a photo whose name begins with an underscore (a Canon set to Adobe RGB)"
+rm -rf "${T:?}/adobe"
+build/core-tests --make-mixed-card "$T/adobe" 2 300000 1 1000
+mv "$T/adobe/DCIM/100CANON/R6_0001.CR3" "$T/adobe/DCIM/100CANON/_MG_0001.CR3"
+tool --import "$T/adobe" --library "$LIB" --hyperfocal "$URL" --hyperfocal-password hunter2
+check "
+assert rc == 0 and counts.get('imported') == 2 and o['checkedOnServer'] == 2 and o['readBack'] == 0, (counts, o['checkedOnServer'], o['readBack'])
+assert '2026/1205/_MG_0001.CR3' in lib and not any('hfpart' in p for p in lib), lib
+names = [os.path.basename(p) for p, st in immich['checksums'] if st == 200]
+assert any(n.startswith('.hf_MG_0001.CR3.') for n in names) and not any(n.startswith('._') for n in names), names
+"
+
+echo "— held on this Mac, then delivered: checked on the server too"
+new_world
+tool --import "$T/card" --library "$LIB" --hold
+check "assert rc == 0 and counts == {'held': 4, 'ignored': 4} and lib == [], (counts, lib)"
+tool --deliver --library "$LIB" --hyperfocal "$URL" --hyperfocal-password hunter2
+check "
+assert rc == 0 and counts.get('imported') == 4 and o['checkedOnServer'] == 4 and o['readBack'] == 0, (counts, o['checkedOnServer'], o['readBack'])
+assert lib == $RAW_FILES, lib
+"
+
+echo "— --read-back: Hyperfocal isn't asked, and every copy is read back"
+new_world
+asked_before=$(curl -fsS "$URL/__state" | python3 -c 'import json, sys; print(len(json.load(sys.stdin)["checksums"]))')
+tool --import "$T/card" --library "$LIB" --hyperfocal "$URL" --hyperfocal-password hunter2 --read-back
+check "
+assert rc == 0 and counts.get('imported') == 4 and o['readBack'] == 4 and o['checkedOnServer'] == 0, (counts, o['readBack'])
+assert len(immich['checksums']) == $asked_before and o['rescanAsked'], 'not asked about any copy, and still told about the new photos'
+"
+stop_server
+
+echo "— Hyperfocal looks at the folder above the library: the copies are found there"
+new_world
+start_server --library "$T/Photo"
+tool --import "$T/card" --library "$LIB" --hyperfocal "$URL" --hyperfocal-folder Library
+check "
+assert rc == 0 and counts.get('imported') == 4 and o['checkedOnServer'] == 4 and o['readBack'] == 0, (counts, o['checkedOnServer'], o['readBack'])
+assert len(immich['checksums']) == 5 and all(p.startswith('Library/') and st == 200 for p, st in immich['checksums']), immich['checksums']
+assert lib == $RAW_FILES, lib
+"
+stop_server
+
+echo "— Hyperfocal looks at another folder altogether: it says so, and the copies are read back"
+new_world
+mkdir -p "$T/elsewhere"
+start_server --library "$T/elsewhere"
+tool --import "$T/card" --library "$LIB" --hyperfocal "$URL"
+check "
+assert rc == 0 and counts.get('imported') == 4 and o['checkedOnServer'] == 0 and o['readBack'] == 4, (counts, o['checkedOnServer'], o['readBack'])
+assert all(r['verified'] for r in o['results'] if r['outcome'] == 'imported')
+assert any(\"Hyperfocal doesn't see the library folder\" in l and 'read back over the network instead' in l for l in o['log']), o['log'][:4]
+assert [st for _, st in immich['checksums']] == [404], immich['checksums']   # only the look for the library
+assert lib == $RAW_FILES and tree('elsewhere') == [], (lib, tree('elsewhere'))
+"
+stop_server
+
+echo "— a Hyperfocal from before it could: the copies are read back"
+new_world
+start_server
+tool --import "$T/card" --library "$LIB" --hyperfocal "$URL"
+check "
+assert rc == 0 and counts.get('imported') == 4 and o['checkedOnServer'] == 0 and o['readBack'] == 4, (counts, o['readBack'])
+assert any(\"doesn't check copies yet\" in l for l in o['log']) and immich['checksums'] == [] and lib == $RAW_FILES, (o['log'][:4], immich['checksums'], lib)
+"
+stop_server
+
+echo "— checksums that aren't the original's: those copies are read back to see, and pass"
+new_world
+start_server --library "$LIB" --wrong-checksums 2
+tool --import "$T/card" --library "$LIB" --hyperfocal "$URL" --copies 1
+check "
+assert rc == 0 and counts.get('imported') == 4 and o['checkedOnServer'] == 2 and o['readBack'] == 2, (counts, o['checkedOnServer'], o['readBack'])
+assert all(r['verified'] for r in o['results'] if r['outcome'] == 'imported') and lib == $RAW_FILES
+assert len([l for l in o['log'] if \"isn't the original's\" in l]) == 2 and not any('in a row' in l for l in o['log']), o['log']
+assert same('card/DCIM/100CANON/IMG_0001.CR3', 'Photo/Library/2026/1205/IMG_0001.CR3') and same('card/DCIM/100CANON/IMG_0003.CR3', 'Photo/Library/2026/1206/IMG_0003.CR3')
+"
+stop_server
+
+echo "— a Hyperfocal that can't read the copies: after three it is no longer asked"
+new_world
+rm -rf "${T:?}/six"
+build/core-tests --make-mixed-card "$T/six" 6 200000 1 1000
+start_server --library "$LIB" --no-checksums 99
+tool --import "$T/six" --library "$LIB" --hyperfocal "$URL" --copies 1
+check "
+assert rc == 0 and counts.get('imported') == 6 and o['checkedOnServer'] == 0 and o['readBack'] == 6, (counts, o['checkedOnServer'], o['readBack'])
+assert all(r['verified'] for r in o['results'] if r['outcome'] == 'imported')
+assert [st for _, st in immich['checksums']] == [200, 500, 500, 500], immich['checksums']
+assert len([l for l in o['log'] if \"couldn't vouch for 3 copies in a row\" in l]) == 1, o['log']
+for n in range(1, 7):
+    assert same('six/DCIM/100CANON/R6_%04d.CR3' % n, 'Photo/Library/2026/1205/R6_%04d.CR3' % n), n
+"
+stop_server
+echo "— the Test for Hyperfocal (the settings' button), as --hyperfocal-check"
+new_world
+start_server --password hunter2 --library "$LIB"
+tool --hyperfocal-check --library "$LIB" --hyperfocal "$URL" --hyperfocal-password hunter2
+check "
+print(o)
+assert rc == 0 and o['ok'] and o['version'] == '0.5.0' and o['checksCopies'] is True and 'why' not in o, o
+assert 'checks each copy on the server' in o['said'] and lib == [], (o, lib)   # nothing is left in the library
+"
+tool --hyperfocal-check --library "$LIB" --hyperfocal "$URL" --hyperfocal-password nope
+check "assert rc == 1 and not o['ok'] and 'refused the password' in o['error'], o"
+tool --hyperfocal-check --library "$LIB" --hyperfocal "$URL" --hyperfocal-password hunter2 --read-back
+check "assert rc == 0 and o['ok'] and 'checksCopies' not in o and o['said'] == 'Hyperfocal 0.5.0 answers.', o"
+tool --hyperfocal-check --library "$T/Photo/Missing" --hyperfocal "$URL" --hyperfocal-password hunter2
+check "assert rc == 0 and o['ok'] and 'checksCopies' not in o and 'once the library is connected' in o['said'], o"
+tool --hyperfocal-check --library "$LIB"
+check "assert rc == 1 and 'No Hyperfocal address' in o['error'], o"
+tool --hyperfocal-check --library "$LIB" --hyperfocal "http://127.0.0.1:9"
+check "assert rc == 1 and \"Couldn't reach Hyperfocal\" in o['error'], o"
+stop_server
+mkdir -p "$T/elsewhere"
+start_server --library "$T/elsewhere"
+tool --hyperfocal-check --library "$LIB" --hyperfocal "$URL"
+check "
+assert rc == 0 and o['ok'] and o['checksCopies'] is False and \"doesn't see the library folder\" in o['why'], o
+assert 'read back over the network instead' in o['said'] and lib == [], (o, lib)
+"
+stop_server
+start_server
+tool --hyperfocal-check --library "$LIB" --hyperfocal "$URL"
+check "assert rc == 0 and o['ok'] and o['checksCopies'] is False and \"doesn't check copies yet\" in o['why'], o"
 stop_server
 echo "::endgroup::"
 
