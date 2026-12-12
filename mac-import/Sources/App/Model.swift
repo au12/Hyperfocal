@@ -767,14 +767,15 @@ final class AppModel: ObservableObject {
     }
 
     /// Shows an alert on the window. Safe from any thread but the main one: it waits for the answer.
-    private func ask(timeout: Double? = nil, _ configure: @escaping (NSAlert) -> Void) -> NSApplication.ModalResponse {
+    /// `withdrawable`: this is the question withdrawQuestion() takes away.
+    private func ask(timeout: Double? = nil, withdrawable: Bool = false, _ configure: @escaping (NSAlert) -> Void) -> NSApplication.ModalResponse {
         let answer = Answer()
         let done = DispatchSemaphore(value: 0)
         DispatchQueue.main.async {
             let alert = NSAlert()
             configure(alert)
             self.bringForward()
-            self.openQuestion = alert
+            if withdrawable { self.openQuestion = alert }
             if let window = self.window, window.isVisible {
                 alert.beginSheetModal(for: window) { response in
                     if self.openQuestion === alert { self.openQuestion = nil }
@@ -830,7 +831,7 @@ final class AppModel: ObservableObject {
     }
 
     private func askUnreachable(_ what: String, _ why: String, _ canHold: Bool) -> UnreachableChoice {
-        let response = ask { alert in
+        let response = ask(withdrawable: true) { alert in
             alert.alertStyle = .warning
             alert.messageText = "\(what) can't be reached"
             alert.informativeText = canHold ? "\(why)\n\nYou can hold the photos on this Mac: they are copied and checked here now, and sent on later." : why

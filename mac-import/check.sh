@@ -321,6 +321,18 @@ assert all(r['verified'] for r in o['results']), o['results']
 assert immich['calls']['cut'] == 2 and immich['calls']['upload'] == 8 and len(immich['assets']) == 6, immich['calls']
 "
 stop_server
+# …or so that only half of an answer arrives, with Immich having taken the picture: it is
+# asked about again, found there by its checksum, and not sent a second time.
+picture_card 6 400000
+start_server --garble-answers 2
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret
+check "
+assert rc == 0 and not o['stopped'] and counts == {'imported': 1, 'uploaded': 4, 'present': 2}, (rc, counts, o['log'])
+assert all(r['verified'] for r in o['results']), o['results']
+assert immich['calls']['upload'] == 6 and len(immich['assets']) == 6, ('nothing is uploaded twice', immich['calls'])
+assert sum('couldn\x27t be read' in line for line in o['log']) == 2, o['log']
+"
+stop_server
 # …or half-way through the upload itself. (On a Mac only: elsewhere the networking
 # library quietly sends such an upload again by itself, and waits a minute doing it.)
 if [[ "$(uname)" == "Darwin" ]]; then

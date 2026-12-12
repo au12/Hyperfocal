@@ -196,6 +196,14 @@ final class ImmichClient {
 
     private func fail(_ r: HTTPResponse, _ doing: String) -> ImportError {
         switch r.status {
+        case 200..<300:
+            // "Fine", but not with what Immich says when it is: the answer was cut off on
+            // its way (a Mac passes on a short answer without complaint), or something
+            // else answered at this address. Either way it is not known how it went, as
+            // when Immich doesn't answer at all, and asking again will tell.
+            return ImportError(
+                kind: .immich, message: "Immich's answer couldn't be read when it was asked to \(doing): it was cut off, or something else answered at \(base).",
+                code: ImmichClient.notReached)
         case 401: return ImportError(kind: .immich, message: "Immich refused the API key.", code: 401)
         case 403: return ImportError(kind: .immich, message: "The Immich API key isn't allowed to \(doing). It needs the asset.upload permission.", code: 403)
         case 502, 503, 504:

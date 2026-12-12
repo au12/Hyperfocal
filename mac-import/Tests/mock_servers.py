@@ -8,7 +8,7 @@ Immich: /api/server/ping, /api/server/version, /api/assets/bulk-upload-check and
     mock_servers.py --port 0 --store DIR [--immich-version 3|4|4-strict] [--password PW]
                     [--lose-uploads] [--read-only-key]
                     [--upload-delay SECONDS] [--bytes-per-second N] [--drop-uploads N] [--break-answers N]
-                    [--unavailable N]
+                    [--unavailable N] [--garble-answers N]
 
 Prints the port it listens on as its first line. What was uploaded is remembered in
 --store, so a server started again on the same folder still has it (a server that went
@@ -19,7 +19,9 @@ to file a picture). --bytes-per-second: all uploads together arrive no faster th
 (the link). --drop-uploads: hang up on the first N uploads half-way through, without an
 answer. --break-answers: take the first N uploads whole, then break the answer off in the
 middle (and keep nothing). --unavailable: answer the first N uploads with 503, as a proxy
-does while the Immich behind it restarts.
+does while the Immich behind it restarts. --garble-answers: take and keep the first N
+uploads, but answer with half an answer (what a Mac makes of an answer that was cut off:
+"201", and a body that stops in the middle).
 """
 import argparse
 import hashlib
@@ -44,6 +46,7 @@ parser.add_argument("--bytes-per-second", type=float, default=0.0)
 parser.add_argument("--drop-uploads", type=int, default=0)
 parser.add_argument("--break-answers", type=int, default=0)
 parser.add_argument("--unavailable", type=int, default=0)
+parser.add_argument("--garble-answers", type=int, default=0)
 args = parser.parse_args()
 
 os.makedirs(args.store, exist_ok=True)
@@ -62,6 +65,7 @@ most_at_once = 0
 drops_left = args.drop_uploads
 breaks_left = args.break_answers
 unavailable_left = args.unavailable
+garbles_left = args.garble_answers
 
 
 class Link:
@@ -188,7 +192,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(404, {"message": "not found"})
 
     def do_POST(self):
-        global in_flight, most_at_once, breaks_left, unavailable_left
+        global in_flight, most_at_once, breaks_left, unavailable_left, garbles_left
         if self.path == "/api/assets" and self.key_ok() and not args.read_only_key:
             with lock:
                 calls["upload"] += 1
@@ -205,8 +209,14 @@ class Handler(BaseHTTPRequestHandler):
                     away = not broken and unavailable_left > 0
                     if away:
                         unavailable_left -= 1
+                    garbled = not broken and not away and garbles_left > 0
+                    if garbled:
+                        garbles_left -= 1
                 if away:
                     self.send_json(503, {"message": "Service Unavailable"})
+                    return
+                if garbled:
+                    self.take_upload(body, garbled=True)
                     return
                 if broken:
                     self.wfile.write(b'HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 64\r\n\r\n{"id": "as')
@@ -269,7 +279,7 @@ class Handler(BaseHTTPRequestHandler):
 
         self.send_json(404, {"message": "not found"})
 
-    def take_upload(self, body):
+    def take_upload(self, body, garbled=False):
         ct = self.headers.get("Content-Type") or ""
         m = re.match(r"multipart/form-data; boundary=(.+)", ct)
         if not m:
@@ -301,6 +311,15 @@ class Handler(BaseHTTPRequestHandler):
                 with open(INDEX + ".new", "w") as f:
                     json.dump(assets, f)
                 os.replace(INDEX + ".new", INDEX)
+        if garbled:
+            calls["cut"] += 1
+            half = b'{"id": "as'
+            self.send_response(201)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(half)))
+            self.end_headers()
+            self.wfile.write(half)
+            return
         return self.send_json(201, {"id": asset["id"], "status": "created"})
 
 
