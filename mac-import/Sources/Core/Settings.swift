@@ -15,6 +15,8 @@ struct Settings: Codable, Equatable {
     var libraryPath = ""
 
     var rules = FolderRules()
+    /// Copy a RAW photo's sidecars (.xmp, .dop) with it.
+    var copySidecars = true
     /// Hyperfocal's reject folder (HYPERFOCAL_REJECT_DIR).
     var rejectFolder = "_Rejected"
 
@@ -61,6 +63,7 @@ struct Settings: Codable, Equatable {
         folder = get(.folder, folder)
         libraryPath = get(.libraryPath, libraryPath)
         rules = get(.rules, rules)
+        copySidecars = get(.copySidecars, copySidecars)
         rejectFolder = get(.rejectFolder, rejectFolder)
         immichURL = get(.immichURL, immichURL)
         hyperfocalURL = get(.hyperfocalURL, hyperfocalURL)

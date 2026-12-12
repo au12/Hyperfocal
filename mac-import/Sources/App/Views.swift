@@ -438,7 +438,7 @@ struct FileStatus {
         if let r = row.result {
             switch r.outcome {
             case .imported:
-                return FileStatus(symbol: "checkmark.circle.fill", tone: .good, text: "Imported", place: r.detail)
+                return FileStatus(symbol: "checkmark.circle.fill", tone: .good, text: "Imported", place: r.detail + sidecarNote(row.item))
             case .uploaded:
                 if r.verified {
                     return FileStatus(symbol: "checkmark.circle.fill", tone: .good, text: "Uploaded", place: "Immich")
@@ -462,7 +462,7 @@ struct FileStatus {
         }
         switch row.planned {
         case .copy(let dest):
-            return FileStatus(symbol: "circle", tone: .fresh, text: "New", place: dest)
+            return FileStatus(symbol: "circle", tone: .fresh, text: "New", place: dest + sidecarNote(row.item))
         case .unchecked(let dest):
             return FileStatus(symbol: "circle.dashed", tone: .fresh, text: "New (library not checked)", place: dest)
         case .upload:
@@ -480,6 +480,12 @@ struct FileStatus {
             return FileStatus(symbol: "minus.circle", tone: .quiet, text: "Stays on the card", place: why)
         }
     }
+}
+
+/// " + .dop, .xmp" after a photo's place: the sidecars that go with it.
+private func sidecarNote(_ item: Item) -> String {
+    guard !item.sidecars.isEmpty else { return "" }
+    return " + " + item.sidecars.map { "." + splitName($0.name).ext.lowercased() }.joined(separator: ", ")
 }
 
 struct FileRowView: View {
@@ -755,6 +761,9 @@ struct FinishedView: View {
         if imported > 0 {
             let folders = s.folders.map { "\($0.folder) (\($0.count))" }.joined(separator: ", ")
             out.append(SummaryLine(symbol: "checkmark.circle.fill", color: Theme.positive, text: "\(plural(imported, "photo")) copied to the library and checked: \(folders)"))
+        }
+        if s.sidecars > 0 {
+            out.append(SummaryLine(symbol: "doc.badge.gearshape", color: Theme.positive, text: "\(plural(s.sidecars, "sidecar")) (.xmp, .dop) copied with \(s.sidecars == 1 ? "its photo" : "their photos")"))
         }
         if s.count(.uploaded) > 0 {
             out.append(SummaryLine(symbol: "checkmark.circle.fill", color: Theme.positive, text: "\(plural(s.count(.uploaded), "picture")) uploaded to Immich"))

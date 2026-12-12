@@ -24,7 +24,7 @@ func runCommandLine(_ arguments: [String]) -> Int32 {
 
                 On a Mac, also:
                   --volumes            The cards and removable volumes the app sees.
-                  --library-check      Connect the library as set up (mounting its share) and try writing to it. --no-ui: never ask for a password.
+                  --library-check      Connect the library as set up (mounting its share), try writing to it, and how fast. --no-ui: never ask for a password.
                   --open-on-insert on|off|status
                                        The background item that opens the app when a card goes in.
                   --check LINK         What a hyperfocal:// link from Hyperfocal's Open in would do. Opens nothing.
@@ -93,6 +93,10 @@ func runCommandLine(_ arguments: [String]) -> Int32 {
             let path = try LibraryMount.ensure(settings, allowUI: ui) { notes.append($0) }
             try LibraryMount.checkWritable(path)
             var object: [String: Any] = ["library": path, "writable": true, "notes": notes]
+            if let rate = try? measureWriteSpeed(in: path) {
+                object["writeMBps"] = (rate / 1e5).rounded() / 10
+                if let advice = writeSpeedAdvice(bytesPerSecond: rate, mountedFrom: LibraryMount.mountedFrom(path)) { object["advice"] = advice }
+            }
             if let v = LibraryMount.volume(of: path) {
                 object["volume"] = ["type": v.type, "on": v.on, "from": v.from]
             }

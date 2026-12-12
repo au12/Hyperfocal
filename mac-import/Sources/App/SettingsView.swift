@@ -191,7 +191,18 @@ struct LibrarySettings: View {
                 TextField("Share", text: $model.settings.share, prompt: Text("Photo"))
                 TextField("Name", text: $model.settings.user, prompt: Text("your name on the server"))
                 TextField("Folder in the share", text: $model.settings.folder, prompt: Text("Library"))
-                Hint("Before photos are read, written or opened from Hyperfocal, the share is mounted from this server if it isn't already. Put the server's address here (not its name) to always connect by address. macOS asks for the password the first time and keeps it in your keychain; this app never sees it. Leave Server empty for a library on a disk.")
+                if isBonjourName(model.settings.server) {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text("This is the server's Bonjour name. Connecting by its address is often much faster (on one network, 7.5 MB/s by name against 111 MB/s by address).")
+                            .font(.system(size: 12)).foregroundColor(Theme.critical).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Button("Use Its Address") { model.useServerAddress() }.hf(.secondary, .small)
+                    }
+                }
+                if let note = model.addressNote {
+                    Hint(note)
+                }
+                Hint("Before photos are read, written or opened from Hyperfocal, the share is mounted from this server if it isn't already. Put the server's address here (not its name) to always connect by address; a share connected by its Bonjour name is connected again by the address when nothing is using it. macOS asks for the password the first time and keeps it in your keychain; this app never sees it. Leave Server empty for a library on a disk.")
             }
             Section {
                 TestRow(model: model, name: "library", enabled: model.settings.hasLibrary) { model.testLibrary() }
@@ -232,6 +243,8 @@ struct FolderSettings: View {
             Section("RAW photos") {
                 TextField("Folder", text: $model.settings.rules.defaultFolder, prompt: Text("{YYYY}/{MM}{DD}"))
                 Hint(example(model.settings.rules.defaultFolder))
+                Toggle("Copy sidecars (.xmp, .dop) with their photos", isOn: $model.settings.copySidecars)
+                Hint("Edits saved next to a photo (DxO PhotoLab's IMG_0001.CR3.dop, an XMP file from Lightroom, Capture One or darktable) go into the library with it, renamed as the photo is. A sidecar never replaces a file already in the library, and goes only with a photo that is being imported.")
             }
             Section("Cameras with a folder of their own") {
                 ForEach(Array(model.settings.rules.cameras.indices), id: \.self) { i in

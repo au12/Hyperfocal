@@ -72,6 +72,12 @@ func expect(_ ok: Bool, _ what: @autoclosure () -> String, line: Int = #line) {
 
 func section(_ name: String) { print("· \(name)") }
 
+#if canImport(Darwin)
+let SOCK_STREAM_VALUE = SOCK_STREAM
+#else
+let SOCK_STREAM_VALUE = Int32(SOCK_STREAM.rawValue)
+#endif
+
 let utc = TimeZone(identifier: "UTC")!
 let newYork = TimeZone(identifier: "America/New_York")!
 /// 2026-12-10 22:00:00 UTC, the tests' "now".
@@ -1859,6 +1865,134 @@ do {
         expect(summary.count(.imported) == 4 && summary.checkedOnServer == 4 && summary.readBack == 0, "four delivered, checked on the server: \(summary.counts) \(summary.checkedOnServer)")
         expect(lib.read("2026/1206/IMG_0003.CR3") == card.read(raw3) && Scratch.treeOf(hold) == ["Immich/IMG_0001.JPG", "Immich/R0000001.JPG"], "they are the originals, and left the holding folder")
     }
+}
+
+// MARK: Sidecars
+
+section("sidecars")
+do {
+    expect(sidecarCandidates(of: "IMG_0001.CR3") == ["img_0001.cr3.xmp", "img_0001.cr3.dop", "img_0001.xmp"], "the names a sidecar may have")
+    let found = sidecarsByPhoto(["IMG_0001.CR3", "IMG_0001.CR3.dop", "IMG_0001.xmp", "IMG_0001.JPG", "img_0002.cr3", "IMG_0002.CR3.XMP", "IMG_0003.CR3", "notes.txt", "IMG_0004.xmp"])
+    expect(found["IMG_0001.CR3"] == ["IMG_0001.CR3.dop", "IMG_0001.xmp"] && found["img_0002.cr3"] == ["IMG_0002.CR3.XMP"], "found beside their photos, whatever the capitals: \(found)")
+    expect(found["IMG_0003.CR3"] == nil && found.count == 2, "a photo without any has none, and a sidecar without its photo goes nowhere")
+    let twins = sidecarsByPhoto(["A.CR3", "A.DNG", "A.xmp"])
+    expect(twins["A.CR3"] == ["A.xmp"] && twins["A.DNG"] == nil, "a sidecar shared by two photos goes with the first: \(twins)")
+    expect(sidecarName("IMG_0001.CR3.dop", photo: "IMG_0001.CR3", copy: "IMG_0001-2.CR3") == "IMG_0001-2.CR3.dop", "renamed with the photo (DxO)")
+    expect(sidecarName("IMG_0001.xmp", photo: "IMG_0001.CR3", copy: "IMG_0001-2.CR3") == "IMG_0001-2.xmp", "renamed with the photo (plain XMP)")
+    expect(sidecarName("img_0002.cr3.XMP", photo: "img_0002.cr3", copy: "IMG_0002.CR3") == "IMG_0002.CR3.XMP", "named after the copy, its own extension kept")
+    expect(sidecarName("IMG_0001.CR3.dop", photo: "IMG_0001.CR3", copy: "IMG_0001.CR3") == "IMG_0001.CR3.dop", "unchanged when the photo keeps its name")
+
+    // On a card: sidecars go with their photo and aren't files of their own.
+    let card = Scratch("card")
+    makeCard(card)
+    card.write("DCIM/100CANON/IMG_0001.CR3.dop", Array("dop".utf8))
+    card.write("DCIM/100CANON/IMG_0001.xmp", Array("xmp".utf8))
+    card.write("DCIM/100CANON/IMG_0099.xmp", Array("orphan".utf8))
+    let (_, plain) = try! scanSource(root: card.path, rules: FolderRules(), now: fixedNow, zone: utc)
+    let (_, with) = try! scanSource(root: card.path, rules: FolderRules(), now: fixedNow, zone: utc, sidecars: true)
+    expect(plain.count == with.count + 2 && plain.allSatisfy { $0.sidecars.isEmpty }, "off: sidecars are files like any other")
+    expect(with.first { $0.file.name == "IMG_0001.CR3" }?.sidecars.map { $0.name } == ["IMG_0001.CR3.dop", "IMG_0001.xmp"], "on: they belong to IMG_0001.CR3")
+    expect(with.contains { $0.file.name == "IMG_0099.xmp" && $0.route == .ignored }, "a sidecar without its photo stays on the card")
+
+    // Imported with their photo, renamed with it when its name is taken.
+    let lib = Scratch("lib")
+    lib.write("2026/1205/IMG_0001.CR3", filler(77))  // another photo by that name
+    lib.write("2026/1205/IMG_0002.xmp", Array("the library's".utf8))
+    card.write("DCIM/100CANON/IMG_0002.xmp", Array("the card's".utf8))
+    let state = Scratch("state")
+    let ledger = Ledger(path: joinPath(state.path, "imported.jsonl"))
+    let (_, items) = try! scanSource(root: card.path, rules: FolderRules(), now: fixedNow, zone: utc, sidecars: true)
+    var options = EngineOptions(holdFolder: joinPath(state.path, "hold"))
+    options.zone = utc
+    options.parallelCopies = 3
+    var log: [String] = []
+    var hooks = EngineHooks(library: { lib.path })
+    hooks.log = { log.append($0) }
+    let summary = ImportEngine(items: items, options: options, ledger: ledger, immich: nil, hyperfocal: nil, hooks: hooks).run()
+    expect(summary.count(.imported) == 4 && summary.sidecars == 2, "four photos and two sidecars: \(summary.counts) \(summary.sidecars)")
+    expect(lib.read("2026/1205/IMG_0001-2.CR3") == card.read(raw1), "the photo whose name was taken became IMG_0001-2.CR3")
+    expect(lib.read("2026/1205/IMG_0001-2.CR3.dop") == Array("dop".utf8) && lib.read("2026/1205/IMG_0001-2.xmp") == Array("xmp".utf8), "its sidecars went with it, renamed: \(lib.tree())")
+    expect(lib.read("2026/1205/IMG_0002.xmp") == Array("the library's".utf8), "a sidecar already in the library is never replaced")
+    expect(log.contains { $0.contains("IMG_0002.xmp is already beside IMG_0002.CR3") } && log.contains("2 sidecars (.xmp, .dop) copied with their photos."), "the log says both: \(log.filter { $0.contains("sidecar") })")
+    expect(Set(summary.deletableSidecars.map { $0.name }) == ["IMG_0001.CR3.dop", "IMG_0001.xmp"], "the sidecars that were copied may leave the card with their photo; the one that wasn't, stays")
+    expect(!lib.tree().contains { $0.contains(".hfpart") }, "nothing half-done is left")
+    let d = deleteFromCard(summary.deletable + summary.deletableSidecars)
+    expect(d.deleted == 6 && card.read("DCIM/100CANON/IMG_0002.xmp") != nil && card.read("DCIM/100CANON/IMG_0099.xmp") != nil, "deleted: the photos and their copied sidecars, nothing else")
+
+    // Held on this Mac, then delivered: the sidecars wait with the photo and go with it.
+    let card2 = Scratch("card")
+    makeCard(card2)
+    card2.write("DCIM/100CANON/IMG_0003.CR3.dop", Array("held dop".utf8))
+    let lib2 = Scratch("lib")
+    let state2 = Scratch("state")
+    let hold = joinPath(state2.path, "hold")
+    let ledger2 = Ledger(path: joinPath(state2.path, "imported.jsonl"))
+    let (_, items2) = try! scanSource(root: card2.path, rules: FolderRules(), now: fixedNow, zone: utc, sidecars: true)
+    var o2 = EngineOptions(holdFolder: hold)
+    o2.zone = utc
+    o2.holdAlways = true
+    let held = ImportEngine(items: items2, options: o2, ledger: ledger2, immich: nil, hyperfocal: nil, hooks: EngineHooks(library: { lib2.path })).run()
+    expect(held.count(.held) == 6 && Scratch.treeOf(hold).contains("2026/1206/IMG_0003.CR3.dop") && held.deletableSidecars.isEmpty, "held: the sidecar waits beside its photo, and nothing may leave the card: \(Scratch.treeOf(hold))")
+    // DxO edits the held photo meanwhile, adding an XMP beside it.
+    _ = FileManager.default.createFile(atPath: joinPath(hold, "2026/1206/IMG_0003.xmp"), contents: Data("edited while held".utf8))
+    var o3 = EngineOptions(holdFolder: hold)
+    o3.offerHold = false
+    let fresh = Ledger(path: ledger2.path)
+    let delivered = ImportEngine(items: deliveryItems(ledger: fresh, zone: utc, sidecars: true), options: o3, ledger: fresh, immich: nil, hyperfocal: nil, hooks: EngineHooks(library: { lib2.path })).run()
+    expect(delivered.count(.imported) == 4 && delivered.sidecars == 2, "delivered, with both sidecars: \(delivered.counts) \(delivered.sidecars)")
+    expect(lib2.read("2026/1206/IMG_0003.CR3.dop") == Array("held dop".utf8) && lib2.read("2026/1206/IMG_0003.xmp") == Array("edited while held".utf8), "they are in the library beside the photo")
+    expect(!Scratch.treeOf(hold).contains { $0.hasPrefix("2026/") }, "and left the holding folder with it: \(Scratch.treeOf(hold))")
+    let plainDelivery = deliveryItems(ledger: Ledger(path: ledger2.path), zone: utc)
+    expect(plainDelivery.allSatisfy { $0.sidecars.isEmpty }, "with the setting off, delivery takes no sidecars")
+
+    var settings = Settings()
+    expect(settings.copySidecars, "on by default")
+    settings.copySidecars = false
+    let sp = joinPath(state.path, "settings.json")
+    try! settings.save(to: sp)
+    expect(!Settings.load(from: sp).copySidecars, "and can be turned off")
+}
+
+// MARK: Reaching the share
+
+section("reaching the share")
+do {
+    expect(isBonjourName("Tower._smb._tcp.local") && isBonjourName("tower.local") && isBonjourName("Tower.local.") && isBonjourName(" TOWER.LOCAL "), "Bonjour names")
+    expect(!isBonjourName("10.0.10.5") && !isBonjourName("tower") && !isBonjourName("nas.example.com") && !isBonjourName("localhost"), "other names")
+    expect(bonjourHost("Tower._smb._tcp.local") == "Tower.local" && bonjourHost("tower.local") == "tower.local" && bonjourHost("10.0.10.5") == nil, "the host behind a Bonjour name")
+    expect(bonjourHost("My NAS._smb._tcp.local") == nil, "a service name with a space has no host name to go by")
+    expect(LibraryAddress.hostOnly("10.0.10.5:445") == "10.0.10.5" && LibraryAddress.hostOnly("fe80::1") == "fe80::1" && LibraryAddress.hostOnly("[fe80::1]:445") == "fe80::1", "a server without its port")
+    expect(isIPAddress("10.0.10.5") && isIPAddress("10.0.10.5:445") && isIPAddress("fe80::1") && isIPAddress("[fe80::1]") && !isIPAddress("tower.local") && !isIPAddress("10.0.10"), "addresses")
+    expect(LibraryAddress.ipv4(of: "localhost").contains("127.0.0.1"), "a host's addresses: \(LibraryAddress.ipv4(of: "localhost"))")
+    expect(LibraryAddress.ipv4(of: "no-such-host-\(randomHex(6)).invalid").isEmpty, "a name that isn't there has none")
+
+    // The address that answers first: one with something listening wins over one without.
+    let fd = socket(AF_INET, Int32(SOCK_STREAM_VALUE), 0)
+    var sa = sockaddr_in()
+    sa.sin_family = sa_family_t(AF_INET)
+    sa.sin_port = 0
+    inet_pton(AF_INET, "127.0.0.1", &sa.sin_addr)
+    _ = withUnsafePointer(to: &sa) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+    listen(fd, 4)
+    var bound = sockaddr_in()
+    var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+    _ = withUnsafeMutablePointer(to: &bound) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) } }
+    let port = UInt16(bigEndian: bound.sin_port)
+    let t0 = monotonicSeconds()
+    let first = LibraryAddress.firstToAnswer(["127.0.0.2", "127.0.0.1"], port: port, timeout: 2)
+    expect(first == "127.0.0.1" || first == "127.0.0.2", "an address with something listening answers: \(first ?? "nil")")
+    close(fd)
+    expect(LibraryAddress.firstToAnswer(["127.0.0.1"], port: port, timeout: 1) == nil && monotonicSeconds() - t0 < 4, "nothing listening: no answer, and no long wait")
+    expect(LibraryAddress.firstToAnswer([], port: port) == nil && LibraryAddress.forBonjour("10.0.10.5") == nil, "nothing to try")
+
+    // Write speed.
+    let folder = Scratch("speed")
+    let rate = try! measureWriteSpeed(in: folder.path, bytes: 16 << 20)
+    expect(rate > 1e6 && folder.tree().isEmpty, "a speed, and nothing left behind: \(formatRate(Int64(rate), 1))")
+    expect((try? measureWriteSpeed(in: joinPath(folder.path, "missing"))) == nil, "a folder that isn't there is an error")
+    expect(writeSpeedAdvice(bytesPerSecond: 110e6, mountedFrom: "Tower._smb._tcp.local") == nil, "fast: nothing to say")
+    expect(writeSpeedAdvice(bytesPerSecond: 7.5e6, mountedFrom: "Tower._smb._tcp.local")?.contains("Bonjour name (Tower._smb._tcp.local)") == true, "slow by Bonjour name: says so")
+    expect(writeSpeedAdvice(bytesPerSecond: 7.5e6, mountedFrom: "10.0.10.5")?.contains("Wi-Fi") == true && writeSpeedAdvice(bytesPerSecond: 7.5e6, mountedFrom: nil) == nil, "slow by address: a hint; a local disk: nothing")
 }
 
 section("deleting from the card")

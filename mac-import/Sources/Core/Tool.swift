@@ -39,6 +39,7 @@ let toolHelp = """
       --hyperfocal-folder FOLDER
                            Where the library is inside Hyperfocal's photo folder, when Hyperfocal looks at a folder above it.
       --read-back          Read every copy back over the network, even when Hyperfocal could check it on the server.
+      --no-sidecars        Leave RAW photos' sidecars (.xmp, .dop) behind instead of copying them with their photos.
       --hold               Import to this Mac and deliver later.
       --hold-if-unreachable, --hold-if-slow
       --hold-folder FOLDER Where held photos wait.
@@ -77,7 +78,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
         "--library", "--immich", "--immich-key", "--hyperfocal", "--hyperfocal-password", "--hold-folder", "--state", "--slow-rate", "--slow-after",
         "--slow-left", "--now", "--zone", "--copies", "--uploads", "--reconnect", "--asleep-file", "--hyperfocal-folder",
     ]
-    let plain: Set<String> = ["--hold", "--hold-if-unreachable", "--hold-if-slow", "--include-gone", "--delete", "--read-back"]
+    let plain: Set<String> = ["--hold", "--hold-if-unreachable", "--hold-if-slow", "--include-gone", "--delete", "--read-back", "--no-sidecars"]
     while !args.isEmpty {
         let a = args.removeFirst()
         switch a {
@@ -127,6 +128,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
     if let u = options["--hyperfocal"] { settings.hyperfocalURL = u }
     if let f = options["--hold-folder"] { settings.holdFolder = f }
     if flags.contains("--hold") { settings.holdAlways = true }
+    if flags.contains("--no-sidecars") { settings.copySidecars = false }
     let zone = options["--zone"].flatMap { TimeZone(identifier: $0) } ?? .current
     let now = options["--now"].flatMap { Double($0) }.map { Date(timeIntervalSince1970: $0) } ?? Date()
     let ledger = Ledger(path: ledgerPath(state))
@@ -204,6 +206,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
         if let s = summary.speeds { object["speeds"] = s }
         object["checkedOnServer"] = summary.checkedOnServer
         object["readBack"] = summary.readBack
+        object["sidecars"] = summary.sidecars
         if let p = summary.rescanProblem { object["rescanProblem"] = p }
         for (k, v) in extra { object[k] = v }
         return jsonString(object)
@@ -213,7 +216,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
     case "--plan", "--import":
         let scan: (listing: SourceListing, items: [Item])
         do {
-            scan = try scanSource(root: source, rules: settings.rules, now: now, zone: zone)
+            scan = try scanSource(root: source, rules: settings.rules, now: now, zone: zone, sidecars: settings.copySidecars)
         } catch {
             out(jsonString(["error": "\(error)"]))
             return 1
@@ -237,6 +240,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
                 return [
                     "rel": item.file.rel, "name": item.file.name, "kind": item.file.kind.rawValue, "size": item.file.size, "camera": item.meta.camera ?? "",
                     "filed": item.filed.time.exif, "filedBy": item.filed.source.rawValue, "folder": folder, "plan": what, "detail": detail,
+                    "sidecars": item.sidecars.map { $0.name },
                 ]
             }
             var object: [String: Any] = ["source": scan.listing.root, "scanned": scan.listing.scanned, "files": files, "counts": counts]
@@ -251,7 +255,9 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
         var extra: [String: Any] = [:]
         if flags.contains("--delete") {
             let d = deleteFromCard(summary.deletable)
+            let cars = deleteFromCard(summary.deletableSidecars)
             extra["deleted"] = d.deleted
+            extra["deletedSidecars"] = cars.deleted
             extra["notDeleted"] = d.failed.map { ["name": $0.name, "why": $0.why] }
         }
         out(report(scan.items, summary, extra: extra))
@@ -303,7 +309,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
         }
 
     default:  // --deliver
-        let items = deliveryItems(ledger: ledger, zone: zone) { logLines.append($0) }
+        let items = deliveryItems(ledger: ledger, zone: zone, sidecars: settings.copySidecars) { logLines.append($0) }
         var o = engineOptions()
         o.holdAlways = false
         o.offerHold = false

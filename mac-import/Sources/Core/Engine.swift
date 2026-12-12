@@ -168,6 +168,11 @@ struct ImportSummary {
     /// reading them back.
     var checkedOnServer = 0
     var readBack = 0
+    /// Sidecars (.xmp, .dop) copied into the library with their photos.
+    var sidecars = 0
+    /// The card's sidecars whose photo and copy are proven to be in the library: they may
+    /// be deleted from the card with it.
+    var deletableSidecars: [SourceFile] = []
 
     func count(_ o: Outcome) -> Int { counts[o] ?? 0 }
 }
@@ -338,6 +343,10 @@ final class ImportEngine {
 
     private var newFolders: [String: Int] = [:]
 
+    // Sidecars: those copied into the library, by item.
+    private var carsDone: [Int: [SourceFile]] = [:]
+    private var sidecarsCopied = 0
+
     init(items: [Item], options: EngineOptions, ledger: Ledger, immich: ImmichClient?, hyperfocal: HyperfocalClient?, hooks: EngineHooks) {
         self.items = items
         self.options = options
@@ -422,21 +431,26 @@ final class ImportEngine {
             }
         }
         let speeds = speedReport()
+        if sidecarsCopied > 0 { hooks.log("\(plural(sidecarsCopied, "sidecar")) (.xmp, .dop) copied with \(sidecarsCopied == 1 ? "its photo" : "their photos").") }
 
         let final = results.map { $0 ?? ItemResult(outcome: .skipped, detail: "", verified: false) }
         var counts: [Outcome: Int] = [:]
         var deletable: [SourceFile] = []
         var failures: [(name: String, why: String)] = []
+        var deletableCars: [SourceFile] = []
         for (i, r) in final.enumerated() {
             counts[r.outcome, default: 0] += 1
-            if r.verified && items[i].held == nil { deletable.append(items[i].file) }
+            if r.verified && items[i].held == nil {
+                deletable.append(items[i].file)
+                deletableCars += carsDone[i] ?? []
+            }
             if r.outcome == .failed { failures.append((items[i].file.name, r.detail)) }
         }
         return ImportSummary(
             results: final, counts: counts, deletable: deletable, failures: failures,
             folders: newFolders.sorted { $0.key < $1.key }.map { (folder: $0.key, count: $0.value) }, bytes: transferred,
             seconds: monotonicSeconds() - began, stopped: cancelled, rescanProblem: rescanProblem, rescanAsked: rescanAsked, problem: stopReason,
-            speeds: speeds, checkedOnServer: checkedOnServer, readBack: readBackFiles)
+            speeds: speeds, checkedOnServer: checkedOnServer, readBack: readBackFiles, sidecars: sidecarsCopied, deletableSidecars: deletableCars)
     }
 
     /// Runs `body` for each of these files, up to `atOnce` at a time: on this thread and
@@ -985,17 +999,20 @@ final class ImportEngine {
                         clocks: CopyClocks(
                             card: cardClock, server: serverClock, write: writeClock, store: storeClock, readBack: readBackClock, check: checkClock),
                         confirm: vouch, tick: serverTick(i, item))
+                    let cars = copySidecars(item, toDirectory: dir, copyName: name)
                     let result: ItemResult = locked {
                         release(i, item)
                         index?.noteAdded(folder: folder, name: name)
                         reached.insert(theLibrary)
+                        carsDone[i] = cars
+                        sidecarsCopied += cars.count
                         if copy.checkedOnServer { checkedOnServer += 1 } else { readBackFiles += 1 }
                         let dest = joinPath(folder, name)
                         var r = record(item, kind: LedgerRecord.library, state: LedgerRecord.imported)
                         r.dest = dest
                         r.sha256 = copy.sha256
                         do { try ledger.put(r) } catch { return failed("\(error)") }
-                        if item.held != nil { removeHeldCopy(item) }
+                        if item.held != nil { removeHeldCopy(item, sidecars: cars) }
                         newFolders[folder, default: 0] += 1
                         libraryBytes += copy.size
                         libraryFiles += 1
@@ -1148,7 +1165,10 @@ final class ImportEngine {
             r.dest = path
             r.sha256 = want
             try ledger.put(r)
-            removeHeldCopy(item)
+            let full = joinPath(root, path)
+            let cars = copySidecars(item, toDirectory: (full as NSString).deletingLastPathComponent, copyName: (full as NSString).lastPathComponent)
+            locked { sidecarsCopied += cars.count }
+            removeHeldCopy(item, sidecars: cars)
             return ItemResult(outcome: .present, detail: path, verified: true)
         } catch {
             return failed("\(error)")
@@ -1186,6 +1206,7 @@ final class ImportEngine {
                     r.hold = path
                     r.sha256 = try hashFile(path, kind: .destination).sha256
                     try ledger.put(r)
+                    _ = copySidecars(item, toDirectory: dir, copyName: name)
                     return ItemResult(outcome: .held, detail: path, verified: false)
                 }
                 locked { start(i, "Holding") }
@@ -1195,6 +1216,7 @@ final class ImportEngine {
                 r.hold = copy.path
                 r.sha256 = copy.sha256
                 try ledger.put(r)
+                _ = copySidecars(item, toDirectory: dir, copyName: name)
                 return ItemResult(outcome: .held, detail: copy.path, verified: false)
             }
             return failed("Couldn't find a free name in \(dir).")
@@ -1205,9 +1227,34 @@ final class ImportEngine {
         }
     }
 
-    /// Removes a delivered photo's copy from the holding folder, and the folders that leaves empty.
-    private func removeHeldCopy(_ item: Item) {
+    /// Copies a photo's sidecars next to its copy, named after it (see sidecarName). A
+    /// file that is already there is left as it is. Returns the sidecars that were copied.
+    /// Never fails the photo: a sidecar that can't be copied is noted in the log.
+    private func copySidecars(_ item: Item, toDirectory dir: String, copyName: String) -> [SourceFile] {
+        guard !item.sidecars.isEmpty else { return [] }
+        let photo = (item.file.path as NSString).lastPathComponent
+        var copied: [SourceFile] = []
+        for car in item.sidecars {
+            let target = sidecarName(car.name, photo: photo, copy: copyName)
+            if fileExists(joinPath(dir, target)) {
+                locked { hooks.log("\(target) is already beside \(copyName); the sidecar \(car.name) wasn't copied over it.") }
+                continue
+            }
+            do {
+                _ = try copyVerified(source: car.path, sourceStat: sourceStat(car), toDirectory: dir, name: target) { _, _, _ in }
+                copied.append(car)
+            } catch {
+                locked { hooks.log("The sidecar \(car.name) of \(item.file.name) wasn't copied: \(error)") }
+            }
+        }
+        return copied
+    }
+
+    /// Removes a delivered photo's copy from the holding folder (with the sidecars that
+    /// went with it), and the folders that leaves empty.
+    private func removeHeldCopy(_ item: Item, sidecars: [SourceFile] = []) {
         unlink(item.file.path)
+        for car in sidecars { unlink(car.path) }
         var dir = (item.file.path as NSString).deletingLastPathComponent
         let stop = options.holdFolder
         while dir.count > stop.count, dir.hasPrefix(stop), (listDirectory(dir) ?? ["x"]).filter({ $0 != ".DS_Store" }).isEmpty {
@@ -1512,7 +1559,8 @@ final class ImportEngine {
 
 /// The photos held on this Mac, as items an engine can deliver. A held copy that has
 /// disappeared is dropped from the history, so its card would import afresh.
-func deliveryItems(ledger: Ledger, zone: TimeZone = .current, log: (String) -> Void = { _ in }) -> [Item] {
+/// `sidecars`: a held RAW file's sidecars beside it are delivered with it.
+func deliveryItems(ledger: Ledger, zone: TimeZone = .current, sidecars: Bool = false, log: (String) -> Void = { _ in }) -> [Item] {
     var out: [Item] = []
     for r in ledger.held {
         guard let path = r.hold, let st = fileStat(path), st.isFile else {
@@ -1533,7 +1581,9 @@ func deliveryItems(ledger: Ledger, zone: TimeZone = .current, log: (String) -> V
         let file = SourceFile(
             path: path, rel: path, name: r.name, size: st.size, created: st.created,
             modified: r.modified.map { Date(timeIntervalSince1970: $0) } ?? st.modified, mtimeNanos: st.mtimeNanos, kind: r.kind == LedgerRecord.library ? .raw : .picture)
-        out.append(Item(file: file, meta: PhotoMeta(), filed: filed, route: route, key: r.key, held: r))
+        var item = Item(file: file, meta: PhotoMeta(), filed: filed, route: route, key: r.key, held: r)
+        if sidecars && file.kind == .raw { item.sidecars = sidecarsBeside(path) }
+        out.append(item)
     }
     return out
 }

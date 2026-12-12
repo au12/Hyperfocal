@@ -683,6 +683,43 @@ check "assert rc == 0 and counts == {'imported': 4, 'uploaded': 2} and hold == [
 stop_server
 echo "::endgroup::"
 
+echo "::group::sidecars (.xmp, .dop) go with their photos"
+new_world
+echo -n "dxo edits" > "$T/card/DCIM/100CANON/IMG_0001.CR3.dop"
+echo -n "lightroom" > "$T/card/DCIM/100CANON/IMG_0001.xmp"
+echo -n "orphan" > "$T/card/DCIM/100CANON/IMG_0099.xmp"
+tool --plan "$T/card" --library "$LIB"
+check "
+plan = {f['name']: f for f in o['files']}
+assert plan['IMG_0001.CR3']['sidecars'] == ['IMG_0001.CR3.dop', 'IMG_0001.xmp'], plan['IMG_0001.CR3']
+assert 'IMG_0001.CR3.dop' not in plan and plan['IMG_0099.xmp']['plan'] == 'ignored', 'a sidecar is part of its photo; one without a photo stays'
+"
+tool --import "$T/card" --library "$LIB" --delete
+check "
+assert rc == 0 and counts.get('imported') == 4 and o['sidecars'] == 2, (counts, o['sidecars'])
+assert '2026/1205/IMG_0001.CR3.dop' in lib and '2026/1205/IMG_0001.xmp' in lib, lib
+assert open(os.path.join(T, 'Photo/Library/2026/1205/IMG_0001.CR3.dop')).read() == 'dxo edits'
+assert o['deleted'] == 4 and o['deletedSidecars'] == 2, (o['deleted'], o['deletedSidecars'])
+assert 'DCIM/100CANON/IMG_0099.xmp' in plain and not any(p.endswith(('IMG_0001.CR3.dop', 'IMG_0001.xmp')) for p in plain), plain
+"
+echo "— with --no-sidecars they stay behind"
+new_world
+echo -n "dxo" > "$T/card/DCIM/100CANON/IMG_0002.CR3.dop"
+tool --import "$T/card" --library "$LIB" --no-sidecars
+check "assert rc == 0 and o['sidecars'] == 0 and not any(p.endswith('.dop') for p in lib), lib"
+echo "— held, edited while held, then delivered"
+new_world
+echo -n "dxo" > "$T/card/DCIM/100CANON/IMG_0003.CR3.dop"
+tool --import "$T/card" --library "$LIB" --hold
+check "assert rc == 0 and '2026/1206/IMG_0003.CR3.dop' in hold, hold"
+echo -n "edited later" > "$T/hold/2026/1206/IMG_0003.xmp"
+tool --deliver --library "$LIB"
+check "
+assert rc == 0 and counts.get('imported') == 4 and o['sidecars'] == 2, (counts, o['sidecars'])
+assert '2026/1206/IMG_0003.CR3.dop' in lib and '2026/1206/IMG_0003.xmp' in lib and not any(p.startswith('2026/') for p in hold), (lib, hold)
+"
+echo "::endgroup::"
+
 echo "::group::settings made in the app apply to the command line"
 new_world
 start_server

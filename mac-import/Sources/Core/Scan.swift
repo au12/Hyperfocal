@@ -34,6 +34,8 @@ struct Item {
     var key: String
     /// Set when this is a copy held on this Mac that is now being delivered.
     var held: LedgerRecord? = nil
+    /// A RAW file's sidecars (.xmp, .dop) beside it, which go where it goes (see Sidecars.swift).
+    var sidecars: [SourceFile] = []
 }
 
 struct SourceListing {
@@ -103,17 +105,36 @@ func ledgerKey(name: String, size: Int64, filed: FiledDate) -> String {
 }
 
 /// Reads every photo's capture time and camera and decides where each file goes.
+/// `sidecars`: a RAW file's sidecars (.xmp, .dop) go with it, and aren't items of their
+/// own; otherwise they are files left on the card like any other.
 func scanSource(
-    root: String, rules: FolderRules, now: Date = Date(), zone: TimeZone = .current,
+    root: String, rules: FolderRules, now: Date = Date(), zone: TimeZone = .current, sidecars: Bool = false,
     progress: (_ done: Int, _ total: Int) -> Void = { _, _ in }, isCancelled: () -> Bool = { false }
 ) throws -> (listing: SourceListing, items: [Item]) {
     let listing = try listSource(root: root, isCancelled: isCancelled)
     let photos = listing.files.filter { $0.kind == .raw || $0.kind == .picture }.count
+    // Each RAW file's sidecars, found folder by folder.
+    var carsOf: [String: [SourceFile]] = [:]
+    var isCar: Set<String> = []
+    if sidecars {
+        var byFolder: [String: [SourceFile]] = [:]
+        for f in listing.files { byFolder[(f.path as NSString).deletingLastPathComponent, default: []].append(f) }
+        for (_, files) in byFolder {
+            let byName = Dictionary(files.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+            for (photo, names) in sidecarsByPhoto(files.map { $0.name }) {
+                guard let p = byName[photo] else { continue }
+                let cars = names.compactMap { byName[$0] }
+                carsOf[p.path] = cars
+                for c in cars { isCar.insert(c.path) }
+            }
+        }
+    }
     var items: [Item] = []
     items.reserveCapacity(listing.files.count)
     var done = 0
     for f in listing.files {
         if isCancelled() { throw ImportError(kind: .cancelled, message: "Stopped.") }
+        if isCar.contains(f.path) { continue }
         var meta = PhotoMeta()
         if f.kind == .raw || f.kind == .picture {
             meta = MetadataReader.read(path: f.path)
@@ -127,7 +148,9 @@ func scanSource(
         case .picture: route = .immich
         case .video, .other: route = .ignored
         }
-        items.append(Item(file: f, meta: meta, filed: filed, route: route, key: ledgerKey(name: f.name, size: f.size, filed: filed)))
+        var item = Item(file: f, meta: meta, filed: filed, route: route, key: ledgerKey(name: f.name, size: f.size, filed: filed))
+        item.sidecars = carsOf[f.path] ?? []
+        items.append(item)
     }
     return (listing, items)
 }

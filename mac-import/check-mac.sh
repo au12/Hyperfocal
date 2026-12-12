@@ -217,7 +217,11 @@ JSON
   libcheck
   check "assert rc == 0 and o['library'] == '/Volumes/$SHARE_NAME/Library' and o['writable'] and o['volume']['type'] == 'smbfs', o"
   libcheck
-  check "assert rc == 0 and o['library'] == '/Volumes/$SHARE_NAME/Library' and o['notes'] == [], ('already mounted: nothing to do', o)"
+  check "
+assert rc == 0 and o['library'] == '/Volumes/$SHARE_NAME/Library' and o['notes'] == [], ('already mounted: nothing to do', o)
+print('the share takes writes at', o.get('writeMBps'), 'MB/s', o.get('advice', ''))
+assert o.get('writeMBps', 0) > 1, o
+"
 
   tool --import "$T/src"
   check "
@@ -226,6 +230,23 @@ served = tree('$SHARE_DIR/Library')
 assert served == ['2026/1205/IMG_0001.CR3', '2026/1205/IMG_0002.CR3', '2026/1206/IMG_0003.CR3', '2026/GRIII/12/R0000001.DNG'], served
 assert open(os.path.join(T, 'src/DCIM/100CANON/IMG_0001.CR3'), 'rb').read() == open('$SHARE_DIR/Library/2026/1205/IMG_0001.CR3', 'rb').read()
 "
+
+  echo "— sidecars through the share, renamed with a photo whose name is taken"
+  rm -rf "${T:?}/cars"
+  build/core-tests --make-mixed-card "$T/cars" 2 300000 1 1000
+  echo -n "dxo" > "$T/cars/DCIM/100CANON/R6_0001.CR3.dop"
+  echo -n "xmp" > "$T/cars/DCIM/100CANON/R6_0001.xmp"
+  mkdir -p "$SHARE_DIR/Library/2026/1205"
+  echo -n "another photo" > "$SHARE_DIR/Library/2026/1205/R6_0001.CR3"
+  tool --import "$T/cars"
+  check "
+assert rc == 0 and o['counts'].get('imported') == 2 and o['sidecars'] == 2, (o['counts'], o['sidecars'], o['log'][-6:])
+served = tree('$SHARE_DIR/Library/2026/1205')
+assert 'R6_0001-2.CR3' in served and 'R6_0001-2.CR3.dop' in served and 'R6_0001-2.xmp' in served, served
+assert open('$SHARE_DIR/Library/2026/1205/R6_0001-2.CR3.dop').read() == 'dxo' and not any('.hfpart' in p for p in served), served
+"
+  # (Only these: the first import's photos stay, as the checks after this expect.)
+  sudo find "${SHARE_DIR:?}/Library/2026/1205" -name 'R6_*' -delete
 
   echo "— a full card through the share, three copies at a time"
   tool --import "$T/full" --copies 3

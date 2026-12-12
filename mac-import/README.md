@@ -6,6 +6,8 @@ A Mac app for the other end of Hyperfocal. It does two things:
 
 - **RAW photos** are copied into your library on the server, filed by the date they were
   taken: `2026/1205` by default, and `2026/GRIII/12` for a Ricoh GR III. Both are settings.
+  Their sidecars go with them: DxO PhotoLab's `IMG_0001.CR3.dop` and an XMP file
+  (`IMG_0001.xmp`, `IMG_0001.CR3.xmp`), so edits made before the import aren't lost.
 - **JPEG and HEIF pictures** are uploaded to Immich through its API. They are not put in
   the library. (With no Immich address set, they stay on the card.)
 - **Videos and everything else** are left on the card.
@@ -53,8 +55,12 @@ Settings opens the first time you open the app (later: **⌘,**).
 
 1. **Library.** Connect the share in Finder once, then **Choose…** the folder that holds
    your year folders, for example `/Volumes/Photo/Library`. The share's server, name and
-   user are read from it. To always connect by address, replace the server with its
-   address (`10.0.10.5`). **Test** mounts the share if needed and tries writing to it.
+   user are read from it. If Finder had it connected by its Bonjour name
+   (`Tower._smb._tcp.local`), the app looks up the server's address and keeps that
+   instead: on one network that took writes from 7.5 MB/s to 111 MB/s. A share that is
+   connected by its Bonjour name is connected again by the address when nothing is
+   using it. **Test** mounts the share if needed, tries writing to it, and says how fast
+   it takes writes.
    macOS asks for the share's password the first time and keeps it in your keychain; the
    app never sees it.
 2. **Folders.** `{YYYY}/{MM}{DD}` for every camera, and one line per camera that has a
@@ -145,6 +151,23 @@ puts it to sleep, and then nothing moves.
 - **Nothing is lost or doubled.** A copy that was cut off sits under a hidden temporary
   name, never counts, and is made again from the start. A picture Immich had already
   taken when the connection went is recognised by its checksum, not uploaded twice.
+
+### Sidecars
+
+Edit a folder of photos on your Mac (in DxO PhotoLab, Lightroom, Capture One…) and then
+import it: the edits come along. With **Copy sidecars (.xmp, .dop) with their photos**
+on (Settings → Folders; it is on by default):
+
+- `IMG_0001.CR3.dop`, `IMG_0001.CR3.xmp` and `IMG_0001.xmp` beside a RAW photo go into
+  the library beside its copy, checked like the photo.
+- They are renamed with the photo: when `IMG_0001.CR3` becomes `IMG_0001-2.CR3`
+  because the name is taken, its sidecar becomes `IMG_0001-2.CR3.dop`.
+- A sidecar never replaces a file already in the library, and goes only with a photo
+  that is being imported (not one that is already there).
+- Held photos keep their sidecars beside them in the holding folder, including ones an
+  editor adds while they wait, and deliver them with the photo.
+- Deleting from the card takes the sidecars that were copied along with their photos;
+  a sidecar without a photo stays.
 
 ### Which date files a photo
 
@@ -284,8 +307,9 @@ APP=~/Applications/Hyperfocal\ Import.app/Contents/MacOS/HyperfocalImport
 "$APP" --import /Volumes/EOS_DIGITAL      # import with the app's settings
 "$APP" --import /Volumes/EOS_DIGITAL --copies 1 --uploads 1   # one file at a time, to compare speeds
 "$APP" --import /Volumes/EOS_DIGITAL --read-back              # read every copy back, even if Hyperfocal could check it
+"$APP" --import /Volumes/EOS_DIGITAL --no-sidecars            # leave .xmp and .dop sidecars behind
 "$APP" --deliver                          # send what is held on this Mac
-"$APP" --library-check                    # mount the library as set up and try writing to it
+"$APP" --library-check                    # mount the library as set up, try writing to it, and how fast
 "$APP" --immich-check                     # try Immich's address and API key, as the Test button does
 "$APP" --hyperfocal-check                 # try Hyperfocal, and whether it can check copies in the library
 "$APP" --open-on-insert on                # the background item (on, off or status)

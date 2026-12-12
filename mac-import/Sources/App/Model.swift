@@ -279,6 +279,35 @@ final class AppModel: ObservableObject {
         }
         settings = s
         tests["library"] = nil
+        addressNote = nil
+        // Finder mounts by the Bonjour name when the server is picked in its sidebar:
+        // keep the address instead, which can be many times faster.
+        if isBonjourName(s.server) { useServerAddress() }
+    }
+
+    /// What became of the last look for the server's address (shown under Server).
+    @Published var addressNote: String? = nil
+
+    /// Puts the server's address in place of its Bonjour name: the IPv4 address of the
+    /// name's host where the server's SMB port answers first.
+    func useServerAddress() {
+        let name = settings.server.trimmed
+        guard isBonjourName(name) else { return }
+        addressNote = "Looking up the address of \(name)…"
+        DispatchQueue.global(qos: .userInitiated).async {
+            let address = LibraryAddress.forBonjour(name)
+            DispatchQueue.main.async {
+                guard self.settings.server.trimmed == name else { return }
+                if let address = address {
+                    self.settings.server = address
+                    self.addressNote = "\(name) is at \(address): the share is connected by that address from now on."
+                    Log.shared.write("The library's server \(name) is at \(address); using the address.")
+                } else {
+                    self.addressNote = "The address of \(name) couldn't be found. Enter it in Server (Unraid's web page shows it)."
+                }
+                self.tests["library"] = nil
+            }
+        }
     }
 
     func chooseLibraryFolder() {
@@ -320,7 +349,12 @@ final class AppModel: ObservableObject {
             let path = try LibraryMount.ensure(settings, allowUI: true) { Log.shared.write($0) }
             try LibraryMount.checkWritable(path)
             DispatchQueue.main.async { self.libraryPath = path }
-            return "Connected at \(path), and photos can be written there."
+            let rate = try measureWriteSpeed(in: path)
+            let from = LibraryMount.mountedFrom(path)
+            var said = "Connected at \(path), and photos are written there at \(formatRate(Int64(rate), 1))."
+            if let advice = writeSpeedAdvice(bytesPerSecond: rate, mountedFrom: from) { said += " " + advice }
+            Log.shared.write("Library test: \(said)\(from.map { " (mounted from \($0))" } ?? "")")
+            return said
         }
     }
 
@@ -461,7 +495,7 @@ final class AppModel: ObservableObject {
             do {
                 var last = 0.0
                 let scan = try scanSource(
-                    root: path, rules: settings.rules,
+                    root: path, rules: settings.rules, sidecars: settings.copySidecars,
                     progress: { done, total in
                         let now = monotonicSeconds()
                         guard now - last > 0.1 || done == total else { return }
@@ -855,6 +889,7 @@ final class AppModel: ObservableObject {
     private func askDelete(_ summary: ImportSummary, source: String) {
         let name = sourceName
         let count = summary.deletable.count
+        let cars = summary.deletableSidecars.count
         var staying: [String] = []
         if overview.videos > 0 { staying.append(plural(overview.videos, "video")) }
         let unverified = summary.results.filter { !$0.verified && $0.outcome != .ignored }.count
@@ -863,7 +898,7 @@ final class AppModel: ObservableObject {
         let alert = NSAlert()
         alert.messageText = "Delete the \(plural(count, "imported photo")) from “\(name)”?"
         alert.informativeText =
-            "Only photos that were copied and checked are deleted."
+            "Only photos that were copied and checked are deleted\(cars > 0 ? ", with the \(plural(cars, "sidecar")) copied with them" : "")."
             + (staying.isEmpty ? "" : " Staying on the card: \(staying.joined(separator: ", ")).")
         // The first button is the default: keeping is what Return does.
         alert.addButton(withTitle: "Keep on Card")
@@ -879,7 +914,10 @@ final class AppModel: ObservableObject {
             self.work.async {
                 self.yieldDelivery.set(false)
                 let result = deleteFromCard(summary.deletable)
-                Log.shared.write("Deleted \(result.deleted) imported photos from \(source)." + (result.failed.isEmpty ? "" : " Not deleted: " + result.failed.map { "\($0.name) (\($0.why))" }.joined(separator: ", ")))
+                let carsGone = deleteFromCard(summary.deletableSidecars)
+                Log.shared.write(
+                    "Deleted \(result.deleted) imported photos\(carsGone.deleted > 0 ? " and \(plural(carsGone.deleted, "sidecar"))" : "") from \(source)."
+                        + (result.failed.isEmpty ? "" : " Not deleted: " + result.failed.map { "\($0.name) (\($0.why))" }.joined(separator: ", ")))
                 DispatchQueue.main.async {
                     self.deleted = result.deleted
                     self.notDeleted = result.failed.count
@@ -969,7 +1007,7 @@ final class AppModel: ObservableObject {
             return .stop
         }
         work.async {
-            let items = deliveryItems(ledger: self.ledger) { Log.shared.write($0) }
+            let items = deliveryItems(ledger: self.ledger, sidecars: settings.copySidecars) { Log.shared.write($0) }
             Log.shared.write("Delivering \(items.count) held photos.")
             let summary = ImportEngine(items: items, options: options, ledger: self.ledger, immich: immich, hyperfocal: hyperfocal, hooks: hooks).run()
             let left = self.ledger.held.count
