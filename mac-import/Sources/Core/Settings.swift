@@ -34,6 +34,11 @@ struct Settings: Codable, Equatable {
     /// …judged once this many seconds have gone into talking to it.
     var slowAfterSeconds = 15.0
 
+    /// How many RAW files are copied to the library at once, and how many pictures are
+    /// sent to Immich at once (1 to 8 each).
+    var parallelCopies = 3
+    var parallelUploads = 4
+
     /// After an import, ask whether to delete the imported photos from the card (the answer defaults to No).
     var askDelete = true
     var ejectWhenDone = true
@@ -62,6 +67,8 @@ struct Settings: Codable, Equatable {
         slowMBPerSecond = get(.slowMBPerSecond, slowMBPerSecond)
         slowMinutesLeft = get(.slowMinutesLeft, slowMinutesLeft)
         slowAfterSeconds = get(.slowAfterSeconds, slowAfterSeconds)
+        parallelCopies = get(.parallelCopies, parallelCopies)
+        parallelUploads = get(.parallelUploads, parallelUploads)
         askDelete = get(.askDelete, askDelete)
         ejectWhenDone = get(.ejectWhenDone, ejectWhenDone)
         autoImport = get(.autoImport, autoImport)
@@ -115,6 +122,8 @@ struct Settings: Codable, Equatable {
         o.slowBytesPerSecond = max(slowMBPerSecond, 0) * 1_000_000
         o.slowMinSecondsLeft = max(slowMinutesLeft, 0) * 60
         o.slowAfterSeconds = max(slowAfterSeconds, 0)
+        o.parallelCopies = min(max(parallelCopies, 1), 8)
+        o.parallelUploads = min(max(parallelUploads, 1), 8)
         return o
     }
 

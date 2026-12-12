@@ -27,6 +27,38 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--make-big-car
     exit(0)
 }
 
+// --make-picture-card FOLDER COUNT BYTES: COUNT JPEGs of about BYTES each, and one RAW
+// file, for the checks of several uploads at once.
+if CommandLine.arguments.count == 5, CommandLine.arguments[1] == "--make-picture-card", let pictures = Int(CommandLine.arguments[3]),
+    let bytes = Int(CommandLine.arguments[4])
+{
+    let card = Scratch(at: CommandLine.arguments[2])
+    for n in 1...max(pictures, 1) {
+        let f = ExifFields(make: "Canon", model: "Canon EOS R6", original: String(format: "2026:12:05 10:%02d:%02d", n / 60, n % 60))
+        card.write(String(format: "DCIM/100CANON/IMG_%04d.JPG", n), jpegBytes(f, padding: bytes))
+    }
+    card.write("DCIM/100CANON/IMG_0001.CR3", cr3Bytes(ExifFields(make: "Canon", model: "Canon EOS R6", original: "2026:12:05 10:00:01"), padding: 5000))
+    exit(0)
+}
+
+// --make-mixed-card FOLDER RAWS RAW_BYTES PICTURES PICTURE_BYTES: that many RAW files and
+// JPEGs of about those sizes, for check-mac.sh's imports of several files at once from a
+// real card image and through a real share.
+if CommandLine.arguments.count == 7, CommandLine.arguments[1] == "--make-mixed-card", let raws = Int(CommandLine.arguments[3]),
+    let rawBytes = Int(CommandLine.arguments[4]), let pictures = Int(CommandLine.arguments[5]), let pictureBytes = Int(CommandLine.arguments[6])
+{
+    let card = Scratch(at: CommandLine.arguments[2])
+    for n in 1...max(raws, 1) {
+        let f = ExifFields(make: "Canon", model: "Canon EOS R6", original: String(format: "2026:12:05 11:%02d:%02d", n / 60, n % 60))
+        card.write(String(format: "DCIM/100CANON/R6_%04d.CR3", n), cr3Bytes(f, padding: rawBytes) + [UInt8(n & 255)])
+    }
+    for n in 1...max(pictures, 1) {
+        let f = ExifFields(make: "Canon", model: "Canon EOS R6", original: String(format: "2026:12:05 11:%02d:%02d", n / 60, n % 60))
+        card.write(String(format: "DCIM/100CANON/R6_%04d.JPG", n), jpegBytes(f, padding: pictureBytes))
+    }
+    exit(0)
+}
+
 var failures = 0
 var count = 0
 
@@ -635,14 +667,18 @@ struct Run {
     }
 }
 
+/// One file at a time unless `atOnce` says otherwise: most of these tests are about
+/// what happens in which order.
 func importCard(
-    _ card: String, library: String?, ledger: Ledger, hold: String, includeGone: Bool = false,
+    _ card: String, library: String?, ledger: Ledger, hold: String, includeGone: Bool = false, atOnce: Int = 1,
     configure: (inout EngineOptions, inout EngineHooks) -> Void = { _, _ in }
 ) -> Run {
     let (_, items) = try! scanSource(root: card, rules: FolderRules(), now: fixedNow, zone: utc)
     var options = EngineOptions(holdFolder: hold)
     options.zone = utc
     options.includeGone = includeGone
+    options.parallelCopies = atOnce
+    options.parallelUploads = atOnce
     var log: [String] = []
     var hooks = EngineHooks(library: {
         guard let l = library, isDirectory(l) else { throw ImportError(kind: .destination, message: "The share isn't mounted.") }
@@ -1047,6 +1083,404 @@ do {
     expect(blocked.summary.count(.failed) == 6 && blocked.summary.count(.imported) == 0, "a blocked folder fails those photos: \(blocked.summary.counts)")
     expect(blocked.summary.failures.contains { $0.why.contains("Couldn't create the folder") }, "and says why: \(blocked.summary.failures.first?.why ?? "")")
     expect(lib2.read("2026") == [1], "the file in the way is untouched")
+}
+
+// MARK: Several files at once
+
+/// A card of `count` Canon photos of about `bytes` each, taken on three days.
+func plainCard(_ count: Int, bytes: Int) -> Scratch {
+    let card = Scratch("card")
+    for n in 1...count {
+        let f = ExifFields(make: "Canon", model: "Canon EOS R6", original: String(format: "2026:12:%02d 10:00:%02d", 5 + n % 3, n))
+        card.write(String(format: "DCIM/100CANON/IMG_%04d.CR3", n), cr3Bytes(f, padding: bytes))
+    }
+    return card
+}
+
+section("several files at once")
+do {
+    // Time is counted once, however many are at it.
+    let clock = BusyClock()
+    clock.enter()
+    clock.enter()
+    Thread.sleep(forTimeInterval: 0.05)
+    clock.leave()
+    let one = clock.seconds
+    Thread.sleep(forTimeInterval: 0.05)
+    clock.leave()
+    let both = clock.seconds
+    Thread.sleep(forTimeInterval: 0.03)
+    expect(one >= 0.04 && both >= 0.09 && both < 1 && clock.seconds == both, "busy time is counted once for two, and stands still when both are done: \(one) \(both)")
+    expect(formatRate(54_000_000, 1) == "54 MB/s" && formatRate(7_500_000, 1) == "7.5 MB/s" && formatRate(1, 0) == "0.0 MB/s", "rates")
+    let asleep = secondsAsleep()
+    Thread.sleep(forTimeInterval: 0.05)
+    expect(asleep >= 0 && abs(secondsAsleep() - asleep) < 1, "the time spent asleep doesn't move while awake: \(asleep)")
+
+    // A name taken for a copy that is under way, and given back.
+    let names = Scratch("lib")
+    let index = LibraryIndex(root: names.path, rejectFolder: "_Rejected")
+    let shot = ExifFields(make: "Canon", model: "Canon EOS R6", original: "2026:12:05 10:00:00")
+    var other = shot
+    other.original = "2026:12:05 10:00:09"
+    let onCard = Scratch("card")
+    onCard.write("DCIM/100CANON/IMG_0001.CR3", cr3Bytes(shot, padding: 900))
+    onCard.write("DCIM/101CANON/IMG_0001.CR3", cr3Bytes(other, padding: 900))
+    let (_, pair) = try! scanSource(root: onCard.path, rules: FolderRules(), now: fixedNow, zone: utc)
+    expect(index.standing(of: pair[0], folder: "2026/1205", ledger: Ledger(), includeGone: false) == .new(name: "IMG_0001.CR3"), "a free name")
+    index.noteAdded(folder: "2026/1205", name: "IMG_0001.CR3", plannedFrom: pair[0].file.path)
+    expect(index.standing(of: pair[1], folder: "2026/1205", ledger: Ledger(), includeGone: false) == .new(name: "IMG_0001-2.CR3"), "a name taken by a copy under way is taken")
+    index.noteRemoved(folder: "2026/1205", name: "IMG_0001.CR3")
+    expect(index.standing(of: pair[1], folder: "2026/1205", ledger: Ledger(), includeGone: false) == .new(name: "IMG_0001.CR3"), "and free again when that copy came to nothing")
+
+    // The same card one at a time and three at a time: the same library.
+    for atOnce in [1, 3] {
+        let card = plainCard(7, bytes: 4_000_000)
+        let lib = Scratch("lib")
+        let state = Scratch("state")
+        let ledger = Ledger(path: joinPath(state.path, "imported.jsonl"))
+        var progress: [ImportProgress] = []
+        var finished: [Int] = []
+        let run = importCard(card.path, library: lib.path, ledger: ledger, hold: joinPath(state.path, "hold"), atOnce: atOnce) { _, hooks in
+            hooks.progress = { progress.append($0) }
+            hooks.finished = { i, _ in finished.append(i) }
+        }
+        expect(run.summary.count(.imported) == 7 && run.summary.deletable.count == 7 && lib.tree().count == 7, "\(atOnce) at a time: all seven imported and verified: \(run.summary.counts)")
+        expect(zip(run.items, run.summary.results).allSatisfy { lib.read($1.detail) == card.read($0.file.rel) }, "\(atOnce) at a time: each is the original, where its result says")
+        expect(finished.sorted() == Array(0..<7) && ledger.count == 7, "\(atOnce) at a time: every file is reported once and is in the history")
+        expect(zip(progress, progress.dropFirst()).allSatisfy { $0.fraction <= $1.fraction + 1e-9 } && progress.last?.fraction == 1, "\(atOnce) at a time: progress never goes back")
+        let most = progress.map { $0.atOnce }.max() ?? 0
+        expect(atOnce == 1 ? most == 1 : (most >= 2 && most <= 3), "\(atOnce) at a time: \(most) were in hand at once")
+        expect(progress.allSatisfy { $0.count == 0 || ($0.count == 7 && $0.index >= 1 && $0.index <= 7) }, "\(atOnce) at a time: counted over seven files")
+        expect(!lib.tree().contains { $0.contains(".hfpart") }, "\(atOnce) at a time: nothing half-done is left")
+        expect(run.summary.speeds?.contains("to the library at") == true && run.log.contains { $0.hasPrefix("Speeds: ") && $0.contains("7 RAW files") }, "\(atOnce) at a time: the speed is in the summary and the log: \(run.summary.speeds ?? "nil")")
+        let again = importCard(card.path, library: lib.path, ledger: Ledger(path: ledger.path), hold: joinPath(state.path, "hold"), atOnce: atOnce)
+        expect(again.summary.count(.present) == 7 && again.summary.deletable.count == 7 && lib.tree().count == 7, "\(atOnce) at a time: the card again adds nothing")
+    }
+
+    // Six photos of one name from different folders, and a seventh of that name already in
+    // the library, three at a time: each still gets a name of its own.
+    do {
+        let card = Scratch("card")
+        let lib = Scratch("lib")
+        let state = Scratch("state")
+        for n in 0..<6 {
+            var f = shot
+            f.original = String(format: "2026:12:05 11:00:%02d", n)
+            card.write("DCIM/10\(n)CANON/IMG_0001.CR3", cr3Bytes(f, padding: 300_000))
+        }
+        let existing = cr3Bytes(shot, padding: 4000)
+        lib.write("2026/1205/img_0001.cr3", existing)
+        let run = importCard(card.path, library: lib.path, ledger: Ledger(), hold: joinPath(state.path, "hold"), atOnce: 3)
+        expect(run.summary.count(.imported) == 6, "six photos of one name, three at a time: \(run.summary.counts)")
+        expect(
+            lib.tree() == ["2026/1205/IMG_0001-2.CR3", "2026/1205/IMG_0001-3.CR3", "2026/1205/IMG_0001-4.CR3", "2026/1205/IMG_0001-5.CR3", "2026/1205/IMG_0001-6.CR3", "2026/1205/IMG_0001-7.CR3", "2026/1205/img_0001.cr3"],
+            "each beside the others under a name of its own: \(lib.tree())")
+        expect(zip(run.items, run.summary.results).allSatisfy { lib.read($1.detail) == card.read($0.file.rel) }, "each result names the file that holds that photo")
+        expect(lib.read("2026/1205/img_0001.cr3") == existing, "the photo that was there is untouched")
+
+        // The same photo twice on one card, three at a time: imported once.
+        let twice = Scratch("card")
+        let same = cr3Bytes(shot, padding: 2_000_000)
+        for n in 0..<4 { twice.write("DCIM/10\(n)CANON/IMG_0009.CR3", same) }
+        let lib2 = Scratch("lib")
+        let tr = importCard(twice.path, library: lib2.path, ledger: Ledger(), hold: joinPath(state.path, "hold"), atOnce: 3)
+        expect(tr.summary.count(.imported) == 1 && tr.summary.count(.present) == 3 && lib2.tree() == ["2026/1205/IMG_0009.CR3"], "the same photo four times is imported once: \(tr.summary.counts) \(lib2.tree())")
+    }
+
+    // A slow server with three files in hand: asked once, and every photo ends in exactly one place.
+    do {
+        let card = plainCard(3, bytes: 5_000_000)
+        let lib = Scratch("lib")
+        let state = Scratch("state")
+        let hold = joinPath(state.path, "hold")
+        var offers = 0
+        let run = importCard(card.path, library: lib.path, ledger: Ledger(), hold: hold, atOnce: 3) { options, hooks in
+            options.slowBytesPerSecond = 1e15
+            options.slowAfterSeconds = 0
+            options.slowMinSecondsLeft = 0
+            hooks.slowServer = { _, _ in
+                offers += 1
+                return true
+            }
+        }
+        expect(offers == 1, "three in hand: the offer is still made once: \(offers)")
+        expect(run.summary.count(.imported) + run.summary.count(.held) == 3 && run.summary.count(.held) >= 1, "the rest is held: \(run.summary.counts)")
+        expect(lib.tree().count == run.summary.count(.imported) && Scratch.treeOf(hold).count == run.summary.count(.held), "each photo is in exactly one place: \(lib.tree()) \(Scratch.treeOf(hold))")
+        expect(!lib.tree().contains { $0.contains(".hfpart") }, "the copies that were under way left nothing behind")
+        expect(run.summary.deletable.count == run.summary.count(.imported), "only what reached the server may be deleted")
+    }
+
+    // Stop with three in hand.
+    do {
+        let card = plainCard(8, bytes: 1_000_000)
+        let lib = Scratch("lib")
+        let state = Scratch("state")
+        var done = 0
+        let run = importCard(card.path, library: lib.path, ledger: Ledger(), hold: joinPath(state.path, "hold"), atOnce: 3) { _, hooks in
+            hooks.finished = { _, r in if r.outcome == .imported { done += 1 } }
+            hooks.isCancelled = { done >= 2 }
+        }
+        let imported = run.summary.count(.imported)
+        expect(run.summary.stopped && imported >= 2 && imported <= 4 && imported + run.summary.count(.skipped) == 8, "stopped with three in hand: \(run.summary.counts)")
+        expect(lib.tree().count == imported && !lib.tree().contains { $0.contains(".hfpart") } && run.summary.deletable.count == imported, "what was done stays and is verified; nothing half-done remains: \(lib.tree())")
+    }
+
+    // The share drops with three in hand: one reconnect for all of them, and the import finishes.
+    do {
+        let card = plainCard(8, bytes: 1_000_000)
+        let lib = Scratch("lib")
+        let state = Scratch("state")
+        let gone = lib.path + "-gone"
+        var dropped = false
+        var connects = 0
+        let run = importCard(card.path, library: lib.path, ledger: Ledger(), hold: joinPath(state.path, "hold"), atOnce: 3) { _, hooks in
+            hooks.finished = { _, r in
+                if r.outcome == .imported && !dropped {
+                    dropped = true
+                    rename(lib.path, gone)  // the mount disappears, with the copies under way
+                }
+            }
+            hooks.library = {
+                connects += 1
+                if dropped && !isDirectory(lib.path) { try! FileManager.default.createDirectory(atPath: lib.path, withIntermediateDirectories: true) }  // "remounted"
+                return lib.path
+            }
+        }
+        // (What was half-copied when the share went stays behind on it under its hidden name, as on a real server: cleared a day later.)
+        let landed = (lib.tree() + Scratch.treeOf(gone)).filter { !$0.contains(".hfpart") }
+        expect(dropped && run.summary.count(.imported) == 8 && run.summary.count(.failed) == 0, "a share that drops with three in hand is reconnected and the import finishes: \(run.summary.counts)")
+        expect(landed.count == 8 && Set(landed).count == 8 && !lib.tree().contains { $0.contains(".hfpart") }, "every photo landed once, on one side of the drop or the other: \(landed)")
+        expect(zip(run.items, run.summary.results).allSatisfy { !lib.exists($1.detail) || lib.read($1.detail) == card.read($0.file.rel) }, "and is the original")
+        expect(connects >= 2 && connects <= 4, "connected again once for all of them, not once each: \(connects)")
+        try? FileManager.default.removeItem(atPath: gone)
+    }
+
+    // The share goes for good with three in hand, and the answer is Hold: asked once.
+    do {
+        let card = plainCard(8, bytes: 1_000_000)
+        let lib = Scratch("lib")
+        let state = Scratch("state")
+        let hold = joinPath(state.path, "hold")
+        let gone = lib.path + "-gone"
+        var dropped = false
+        var asked = 0
+        let run = importCard(card.path, library: lib.path, ledger: Ledger(), hold: hold, atOnce: 3) { options, hooks in
+            options.reconnectSeconds = 0
+            hooks.finished = { _, r in
+                if r.outcome == .imported && !dropped {
+                    dropped = true
+                    rename(lib.path, gone)
+                }
+            }
+            hooks.library = {
+                if dropped { throw ImportError(kind: .destination, message: "The server didn't answer.") }
+                return lib.path
+            }
+            hooks.unreachable = { _, _, _ in
+                asked += 1
+                return .hold
+            }
+        }
+        let imported = run.summary.count(.imported)
+        expect(asked == 1, "asked once, not once for each file in hand: \(asked)")
+        expect(imported >= 1 && imported + run.summary.count(.held) == 8 && !run.summary.stopped, "what hadn't arrived is held: \(run.summary.counts)")
+        expect(Scratch.treeOf(hold).count == run.summary.count(.held) && Scratch.treeOf(gone).filter { !$0.contains(".hfpart") }.count == imported, "each photo is in one place: \(Scratch.treeOf(hold)) \(Scratch.treeOf(gone))")
+        expect(run.summary.deletable.count == imported, "and only what reached the server may be deleted")
+        try? FileManager.default.removeItem(atPath: gone)
+    }
+}
+
+section("sleep, and servers that come back")
+do {
+    // This Mac sleeps in the middle of a copy that then carries on: noted, nothing else.
+    do {
+        let card = plainCard(3, bytes: 5_000_000)
+        let lib = Scratch("lib")
+        let state = Scratch("state")
+        var asleep = 100.0
+        var starts = 0
+        let run = importCard(card.path, library: lib.path, ledger: Ledger(), hold: joinPath(state.path, "hold")) { options, hooks in
+            options.asleep = { asleep }
+            hooks.progress = { p in
+                if !p.name.isEmpty && p.fraction == p.fraction { starts += 1 }
+                if starts == 2 { asleep = 700 }
+            }
+        }
+        expect(run.summary.count(.imported) == 3 && run.log.filter { $0.contains("This Mac slept (about 10 min)") }.count == 1, "a sleep under a copy that carries on is noted once: \(run.log.filter { $0.contains("slept") })")
+    }
+
+    // The share drops twice under one file. Without a sleep in between that is the file's
+    // failure; when this Mac slept in between, it isn't, and the file is copied.
+    for slept in [false, true] {
+        let card = plainCard(2, bytes: 200_000)
+        let lib = Scratch("lib")
+        let state = Scratch("state")
+        var asleep = 0.0
+        var attempts = 0
+        let run = importCard(card.path, library: lib.path, ledger: Ledger(), hold: joinPath(state.path, "hold")) { options, hooks in
+            options.asleep = { asleep }
+            hooks.progress = { p in
+                guard p.name == "IMG_0001.CR3" else { return }
+                attempts += 1
+                if attempts <= 2 {
+                    rename(lib.path, lib.path + "-gone\(attempts)")
+                    if slept && attempts == 2 { asleep += 300 }
+                }
+            }
+            hooks.library = {
+                if !isDirectory(lib.path) { try! FileManager.default.createDirectory(atPath: lib.path, withIntermediateDirectories: true) }
+                return lib.path
+            }
+        }
+        if slept {
+            expect(run.summary.count(.imported) == 2 && attempts == 3, "dropped twice with a sleep in between: copied on the third try: \(run.summary.counts), \(attempts) tries")
+        } else {
+            expect(run.summary.count(.failed) == 1 && run.summary.count(.imported) == 1 && attempts == 2, "dropped twice in a row: that file fails, the next goes on: \(run.summary.counts), \(attempts) tries")
+        }
+        for n in 1...2 { try? FileManager.default.removeItem(atPath: lib.path + "-gone\(n)") }
+    }
+
+    // A share that is away for a moment in the middle of an import comes back without a question…
+    do {
+        let card = plainCard(4, bytes: 200_000)
+        let lib = Scratch("lib")
+        let state = Scratch("state")
+        let gone = lib.path + "-gone"
+        var away = -1
+        var asked = 0
+        var notes: [String] = []
+        let run = importCard(card.path, library: lib.path, ledger: Ledger(), hold: joinPath(state.path, "hold")) { options, hooks in
+            options.reconnectSeconds = 20
+            options.retryEverySeconds = 0.01
+            hooks.progress = { if $0.name.isEmpty { notes.append($0.activity) } }
+            hooks.finished = { _, r in
+                if r.outcome == .imported && away < 0 {
+                    away = 3
+                    rename(lib.path, gone)
+                }
+            }
+            hooks.library = {
+                if away > 0 {
+                    away -= 1
+                    throw ImportError(kind: .destination, message: "The server didn't answer.")
+                }
+                if !isDirectory(lib.path) { try! FileManager.default.createDirectory(atPath: lib.path, withIntermediateDirectories: true) }
+                return lib.path
+            }
+            hooks.unreachable = { _, _, _ in
+                asked += 1
+                return .stop
+            }
+        }
+        expect(asked == 0 && run.summary.count(.imported) == 4 && !run.summary.stopped, "away for three tries, back on the fourth: nobody is asked: \(run.summary.counts), asked \(asked)")
+        expect(run.log.contains("The library answers again.") && notes.contains("Reconnecting to the library"), "the log and the window say what it is doing: \(notes)")
+        try? FileManager.default.removeItem(atPath: gone)
+
+        // …and one that stays away is asked about once the patience runs out.
+        let lib2 = Scratch("lib")
+        let gone2 = lib2.path + "-gone"
+        var dropped = false
+        asked = 0
+        let stopped = importCard(card.path, library: lib2.path, ledger: Ledger(), hold: joinPath(state.path, "hold2")) { options, hooks in
+            options.reconnectSeconds = 0.2
+            options.retryEverySeconds = 0.01
+            hooks.finished = { _, r in
+                if r.outcome == .imported && !dropped {
+                    dropped = true
+                    rename(lib2.path, gone2)
+                }
+            }
+            hooks.library = {
+                if dropped { throw ImportError(kind: .destination, message: "The server didn't answer.") }
+                return lib2.path
+            }
+            hooks.unreachable = { _, _, _ in
+                asked += 1
+                return .stop
+            }
+        }
+        expect(asked == 1 && stopped.summary.stopped && stopped.summary.count(.imported) == 1 && stopped.summary.count(.skipped) == 3, "away for good: asked once, after trying: \(stopped.summary.counts), asked \(asked)")
+        expect(stopped.summary.problem?.contains("The library couldn't be reached: The server didn't answer.") == true, "with the reason: \(stopped.summary.problem ?? "")")
+        try? FileManager.default.removeItem(atPath: gone2)
+    }
+
+    // The question about a library that can't be reached is taken back when it can.
+    do {
+        let card = plainCard(4, bytes: 200_000)
+        let state = Scratch("state")
+        let world = Scratch("world")
+        let target = joinPath(world.path, "Library")
+        let window = DispatchSemaphore(value: 0)
+        var asked = 0
+        var quiet = 0
+        var withdrawn = 0
+        let run = importCard(card.path, library: nil, ledger: Ledger(), hold: joinPath(state.path, "hold")) { options, hooks in
+            options.recheckSeconds = 0.02
+            hooks.library = {
+                guard isDirectory(target) else { throw ImportError(kind: .destination, message: "The share isn't mounted.") }
+                return target
+            }
+            hooks.probeLibrary = {
+                quiet += 1
+                if quiet == 3 { try! FileManager.default.createDirectory(atPath: target, withIntermediateDirectories: true) }  // the server is back
+                guard isDirectory(target) else { throw ImportError(kind: .destination, message: "The share isn't mounted.") }
+                return target
+            }
+            hooks.unreachable = { _, _, _ in
+                asked += 1
+                window.wait()  // a question that stays up until it is answered or taken away
+                return .stop
+            }
+            hooks.withdraw = {
+                withdrawn += 1
+                window.signal()
+            }
+        }
+        expect(asked == 1 && withdrawn == 1 && quiet == 3, "asked once, and the question is taken back when the library answers: asked \(asked), withdrawn \(withdrawn), tries \(quiet)")
+        expect(run.summary.count(.imported) == 4 && !run.summary.stopped && world.tree().count == 4, "and the import goes ahead by itself: \(run.summary.counts)")
+        expect(run.log.contains { $0.contains("carrying on without waiting for an answer") }, "the log says so")
+
+        // Stop while the question is up: it is taken back, and the import stops.
+        let world3 = Scratch("world")
+        let window3 = DispatchSemaphore(value: 0)
+        var stopNow = false
+        withdrawn = 0
+        let halted = importCard(card.path, library: nil, ledger: Ledger(), hold: joinPath(state.path, "hold3")) { options, hooks in
+            options.recheckSeconds = 0.02
+            hooks.library = { throw ImportError(kind: .destination, message: "The share isn't mounted.") }
+            hooks.probeLibrary = {
+                stopNow = true  // (as if Stop were pressed while it keeps trying)
+                throw ImportError(kind: .destination, message: "The share isn't mounted.")
+            }
+            hooks.unreachable = { _, _, _ in
+                window3.wait()
+                return .stop
+            }
+            hooks.withdraw = {
+                withdrawn += 1
+                window3.signal()
+            }
+            hooks.isCancelled = { stopNow }
+        }
+        expect(halted.summary.stopped && withdrawn == 1 && halted.summary.count(.skipped) == 4 && world3.tree().isEmpty, "stopped while the question was up: \(halted.summary.counts), withdrawn \(withdrawn)")
+
+        // An answer still counts while the library is being tried.
+        let world2 = Scratch("world")
+        let target2 = joinPath(world2.path, "Library")
+        let hold2 = joinPath(state.path, "hold2")
+        withdrawn = 0
+        let held = importCard(card.path, library: nil, ledger: Ledger(), hold: hold2) { options, hooks in
+            options.recheckSeconds = 0.02
+            hooks.library = { throw ImportError(kind: .destination, message: "The share isn't mounted.") }
+            hooks.probeLibrary = { throw ImportError(kind: .destination, message: "The share isn't mounted.") }
+            hooks.unreachable = { _, _, _ in
+                Thread.sleep(forTimeInterval: 0.15)  // someone reading the question
+                return .hold
+            }
+            hooks.withdraw = { withdrawn += 1 }
+        }
+        expect(held.summary.count(.held) == 4 && withdrawn == 0 && !fileExists(target2), "an answer given while it keeps trying is the answer: \(held.summary.counts)")
+    }
 }
 
 section("deleting from the card")

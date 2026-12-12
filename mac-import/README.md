@@ -73,9 +73,9 @@ Settings opens the first time you open the app (later: **⌘,**).
 
 Insert a card. The window lists where every file on it would go before anything is
 copied: each library folder with its count, what goes to Immich, what is already
-imported, and what stays on the card. **Import** does it; the bar shows the file, the
-speed and the time left. **Stop** stops at once: what is finished stays, and the file in
-hand is dropped, never left half-copied.
+imported, and what stays on the card. **Import** does it; the bar shows the latest file,
+how many are moving at once, the speed and the time left. **Stop** stops at once: what is
+finished stays, and the files in hand are dropped, never left half-copied.
 
 When it is done:
 
@@ -89,6 +89,39 @@ When it is done:
 ![After an import: the summary, and the question about the card](../docs/screenshots/import-question.png)
 
 **Choose Folder…** imports from any folder instead of a card.
+
+### How fast it goes
+
+Several files move at once: **three copies to the library and four uploads to Immich**.
+One at a time, the network sits idle while the card is read, while the server puts a
+file on its disk, and while Immich files a picture; with a few in hand it stays busy.
+What sets the pace then is the slowest of the card, the network and the server.
+
+- **Pictures** cross the network once.
+- **RAW photos** cross it twice: each copy is read back from the server and compared
+  before it counts, so the library fills at about half of what the link can carry. That
+  is the price of knowing a photo is on the server before it leaves the card.
+
+When an import is done, the summary says how fast each part went, and the log (**Show
+Log**) says more: how fast the card was read, and how fast the server took the copies,
+stored them and gave them back. The two numbers are in **Settings → General** (1 to 8
+each).
+
+### When this Mac sleeps or the network drops
+
+While photos are moving, the Mac doesn't go to sleep by itself. Closing the lid still
+puts it to sleep, and then nothing moves.
+
+- **On waking, the import picks up by itself.** Uploads that were cut off are sent
+  again at once, on new connections, instead of waiting out a dead one; the server is
+  tried for up to 45 seconds while the network comes back, and nobody is asked anything.
+- **A connection that drops mid-import** is tried again the same way, for 15 seconds.
+- **Only if the server stays away** does the question come (try again, hold on this
+  Mac, or stop). It goes away by itself, and the import carries on, as soon as the
+  server answers again.
+- **Nothing is lost or doubled.** A copy that was cut off sits under a hidden temporary
+  name, never counts, and is made again from the start. A picture Immich had already
+  taken when the connection went is recognised by its checksum, not uploaded twice.
 
 ### Which date files a photo
 
@@ -106,7 +139,8 @@ The preview marks every photo that isn't filed by its EXIF date.
   imported as `IMG_0001-2.CR3` beside it.
 - **Count a copy before checking it.** Each photo is copied under a hidden temporary name,
   read back from the server and compared with what came off the card (SHA-256), and only
-  then given its name. A copy that doesn't match is thrown away and made again.
+  then given its name. A copy that doesn't match is thrown away and made again. A picture
+  counts once Immich lists the checksum of what came off the card (SHA-1).
 - **Import a photo twice.** The app remembers every photo it imported, so a card read
   again adds nothing. Photos imported some other way (your server's own script) are
   recognised by content.
@@ -123,9 +157,10 @@ The preview marks every photo that isn't filed by its EXIF date.
 
 Off by default: **Always import to this Mac first** (Settings → General).
 
-On by default: when the server can't be reached, or photos are reaching it at under
-5 MB a second with more than five minutes to go (both numbers are settings), the app
-**offers to hold the rest of that import on this Mac**. Unanswered for two minutes, it
+On by default: when the server can't be reached (after it has been tried again for a
+while, see above), or photos are reaching it at under 5 MB a second with more than five
+minutes to go (both numbers are settings), the app **offers to hold the rest of that
+import on this Mac**. Unanswered for two minutes, it
 carries on as it was. Held photos are copied and checked like any other into
 `~/Pictures/Hyperfocal Import`, laid out as they will be in the library, and delivered
 to the server when it can be reached again while the app is open (or with **Deliver
@@ -223,6 +258,7 @@ The app's own program is also a command-line tool; it prints JSON.
 APP=~/Applications/Hyperfocal\ Import.app/Contents/MacOS/HyperfocalImport
 "$APP" --plan /Volumes/EOS_DIGITAL        # where everything would go; changes nothing
 "$APP" --import /Volumes/EOS_DIGITAL      # import with the app's settings
+"$APP" --import /Volumes/EOS_DIGITAL --copies 1 --uploads 1   # one file at a time, to compare speeds
 "$APP" --deliver                          # send what is held on this Mac
 "$APP" --library-check                    # mount the library as set up and try writing to it
 "$APP" --immich-check                     # try Immich's address and API key, as the Test button does
@@ -261,9 +297,10 @@ record of them stay.
 | `Sources/App` | the Mac parts: the window and its look (`Theme.swift`, after the web app's), mounting the share (NetFS), cards, the keychain, the background item, and taking links (`Links.swift`) |
 | `test.sh` | unit tests of the core (`Tests/main.swift`, `Tests/OpenInTests.swift`); runs on a Mac and on Linux |
 | `build.sh` | builds `build/Hyperfocal Import.app`, universal, ad-hoc signed |
-| `check.sh` | imports end to end from the command line into a scratch library and stand-in Immich and Hyperfocal (`Tests/mock_servers.py`) |
+| `check.sh` | imports end to end from the command line into a scratch library and stand-in Immich and Hyperfocal (`Tests/mock_servers.py`): several uploads at once, uploads that are cut off, an Immich that goes away and comes back, a sleep in the middle |
+| `Tests/speed.sh` | measures one upload at a time against several, with the stand-in Immich behind a link of a given speed; a measurement, not a check |
 | `check-open.sh` | what links would do (`--check`) against a scratch library: a symlink out, a script, a missing file, an unmounted share, too-broad folders, apps by name, bundle identifier and path |
-| `check-mac.sh` | a card as macOS mounts it (a disk image), a HEIF picture, and with `SHARE=1` a share that is dropped and mounted again, by an import and by a link |
+| `check-mac.sh` | a card as macOS mounts it (a disk image), a full card several files at a time, a HEIF picture, and with `SHARE=1` a share that takes three copies at once and is dropped and mounted again, by an import and by a link |
 | `Tests/window.sh` | opens the app, imports through its window, sends it links and takes pictures (the two above are from it, with the tests' card) |
 
 `.github/workflows/mac-import.yml` runs all of them on every change to `mac-import/` and

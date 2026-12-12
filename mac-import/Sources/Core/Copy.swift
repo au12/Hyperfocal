@@ -29,6 +29,25 @@ struct CopyResult {
 
 private let copyChunk = 4 * 1024 * 1024
 
+/// What a copy times, when several run at once: reading the card, and what the
+/// destination was busy with (taking the bytes, putting them on its disk, giving them
+/// back to be checked, and `server`: any of those three).
+struct CopyClocks {
+    var card: BusyClock? = nil
+    var server: BusyClock? = nil
+    var write: BusyClock? = nil
+    var store: BusyClock? = nil
+    var readBack: BusyClock? = nil
+
+    init(card: BusyClock? = nil, server: BusyClock? = nil, write: BusyClock? = nil, store: BusyClock? = nil, readBack: BusyClock? = nil) {
+        self.card = card
+        self.server = server
+        self.write = write
+        self.store = store
+        self.readBack = readBack
+    }
+}
+
 /// Page-aligned memory, so reads and writes that skip the file cache can go straight through.
 private final class AlignedBuffer {
     let pointer: UnsafeMutableRawPointer
@@ -70,10 +89,16 @@ private func readSome(_ fd: Int32, _ p: UnsafeMutableRawPointer, _ count: Int) -
     }
 }
 
-/// SHA-256 and size of a file, read without the file cache.
-func hashFile(_ path: String, kind: ImportError.Kind, phase: CopyPhase = .verify, tick: CopyTick = { _, _, _ in }) throws -> (sha256: String, size: Int64) {
+/// SHA-256 and size of a file, read without the file cache. `clocks` count the time the
+/// reads take (the server's, when the file is a copy being read back).
+func hashFile(
+    _ path: String, kind: ImportError.Kind, phase: CopyPhase = .verify, clocks: [BusyClock] = [], tick: CopyTick = { _, _, _ in }
+) throws -> (sha256: String, size: Int64) {
+    for c in clocks { c.enter() }
     let fd = open(path, O_RDONLY)
-    guard fd >= 0 else { throw ImportError.posix(kind, "Couldn't open", path) }
+    let openError = errno
+    for c in clocks { c.leave() }
+    guard fd >= 0 else { throw ImportError.posix(kind, "Couldn't open", path, openError) }
     defer { close(fd) }
     skipFileCache(fd)
     let buf = AlignedBuffer(size: copyChunk)
@@ -81,8 +106,11 @@ func hashFile(_ path: String, kind: ImportError.Kind, phase: CopyPhase = .verify
     var total: Int64 = 0
     while true {
         let t0 = monotonicSeconds()
+        for c in clocks { c.enter() }
         let n = readSome(fd, buf.pointer, buf.size)
-        if n < 0 { throw ImportError.posix(kind, "Couldn't read", path) }
+        let readError = errno
+        for c in clocks { c.leave() }
+        if n < 0 { throw ImportError.posix(kind, "Couldn't read", path, readError) }
         if n == 0 { break }
         hash.update(UnsafeRawBufferPointer(start: buf.pointer, count: n))
         total += Int64(n)
@@ -93,8 +121,11 @@ func hashFile(_ path: String, kind: ImportError.Kind, phase: CopyPhase = .verify
 
 /// Copies `source` into `directory` as `name` and proves the copy: the bytes read from
 /// the source and the bytes read back from the destination must have the same SHA-256.
-/// Fails rather than replace a file that is already there.
-func copyVerified(source: String, sourceStat: FileStat, toDirectory directory: String, name: String, tick: CopyTick) throws -> CopyResult {
+/// Fails rather than replace a file that is already there. Safe to run for several files
+/// at once.
+func copyVerified(
+    source: String, sourceStat: FileStat, toDirectory directory: String, name: String, clocks: CopyClocks = CopyClocks(), tick: CopyTick
+) throws -> CopyResult {
     let final = joinPath(directory, name)
     let partial = joinPath(directory, partialName(for: name))
 
@@ -102,8 +133,11 @@ func copyVerified(source: String, sourceStat: FileStat, toDirectory directory: S
     guard src >= 0 else { throw ImportError.posix(.source, "Couldn't open", source) }
     defer { close(src) }
 
+    clocks.server?.enter()
     let dst = open(partial, O_WRONLY | O_CREAT | O_EXCL, 0o666)
-    guard dst >= 0 else { throw ImportError.posix(.destination, "Couldn't create a file in", directory) }
+    let createError = errno
+    clocks.server?.leave()
+    guard dst >= 0 else { throw ImportError.posix(.destination, "Couldn't create a file in", directory, createError) }
     var dstOpen = true
     var done = false
     defer {
@@ -117,36 +151,50 @@ func copyVerified(source: String, sourceStat: FileStat, toDirectory directory: S
     var total: Int64 = 0
     while true {
         let t0 = monotonicSeconds()
+        clocks.card?.enter()
         let n = readSome(src, buf.pointer, buf.size)
-        if n < 0 { throw ImportError.posix(.source, "Couldn't read", source) }
+        let readError = errno
+        clocks.card?.leave()
+        if n < 0 { throw ImportError.posix(.source, "Couldn't read", source, readError) }
         if n == 0 { break }
         let t1 = monotonicSeconds()
         hash.update(UnsafeRawBufferPointer(start: buf.pointer, count: n))
         try tick(0, .read, t1 - t0)
+        let t2 = monotonicSeconds()
         var off = 0
+        var failed: Int32 = 0
+        clocks.server?.enter()
+        clocks.write?.enter()
         while off < n {
             let w = write(dst, buf.pointer + off, n - off)
             if w < 0 {
                 if errno == EINTR { continue }
-                throw ImportError.posix(.destination, "Couldn't write", final)
+                failed = errno
+                break
             }
             off += w
         }
+        clocks.write?.leave()
+        clocks.server?.leave()
+        if failed != 0 { throw ImportError.posix(.destination, "Couldn't write", final, failed) }
         total += Int64(n)
         if total > sourceStat.size {
             throw ImportError(kind: .source, message: "\(name) grew on the card while it was being copied.")
         }
-        try tick(n, .write, monotonicSeconds() - t1)
+        try tick(n, .write, monotonicSeconds() - t2)
     }
-    let t2 = monotonicSeconds()
-    if fsync(dst) != 0 && errno != EINVAL && errno != ENOTSUP {
-        throw ImportError.posix(.destination, "Couldn't finish writing", final)
-    }
+    // The server is asked to put the file on its disk before the copy is read back.
+    let t3 = monotonicSeconds()
+    clocks.server?.enter()
+    clocks.store?.enter()
+    var finishError: Int32 = 0
+    if fsync(dst) != 0 && errno != EINVAL && errno != ENOTSUP { finishError = errno }
     dstOpen = false
-    if close(dst) != 0 {
-        throw ImportError.posix(.destination, "Couldn't finish writing", final)
-    }
-    try tick(0, .write, monotonicSeconds() - t2)
+    if close(dst) != 0 && finishError == 0 { finishError = errno }
+    clocks.store?.leave()
+    clocks.server?.leave()
+    if finishError != 0 { throw ImportError.posix(.destination, "Couldn't finish writing", final, finishError) }
+    try tick(0, .write, monotonicSeconds() - t3)
     let sum = hash.finish()
 
     guard total == sourceStat.size else {
@@ -156,7 +204,7 @@ func copyVerified(source: String, sourceStat: FileStat, toDirectory directory: S
         throw ImportError(kind: .source, message: "\(name) changed on the card while it was being copied.")
     }
 
-    let back = try hashFile(partial, kind: .destination, tick: tick)
+    let back = try hashFile(partial, kind: .destination, clocks: [clocks.server, clocks.readBack].compactMap { $0 }, tick: tick)
     guard back.size == total, back.sha256 == sum else {
         throw ImportError(kind: .verify, message: "The copy of \(name) didn't match the original when it was read back.")
     }
@@ -193,8 +241,9 @@ func sameHeadAndTail(_ a: String, _ b: String, size: Int64) -> Bool {
     return true
 }
 
-/// Reads a whole file (a JPEG on its way to Immich) and its SHA-1.
-func readWhole(_ path: String, limit: Int64 = 1_073_741_824) throws -> (data: Data, sha1: String) {
+/// Reads a whole file (a JPEG on its way to Immich) and its SHA-1. `card` counts the
+/// time the reading takes.
+func readWhole(_ path: String, limit: Int64 = 1_073_741_824, card: BusyClock? = nil) throws -> (data: Data, sha1: String) {
     guard let st = fileStat(path), st.isFile else { throw ImportError.posix(.source, "Couldn't open", path) }
     guard st.size <= limit else {
         throw ImportError(kind: .source, message: "\((path as NSString).lastPathComponent) is too large to upload (\(formatBytes(st.size))).")
@@ -206,17 +255,21 @@ func readWhole(_ path: String, limit: Int64 = 1_073_741_824) throws -> (data: Da
     var got = 0
     let want = Int(st.size)
     var failed = false
+    var readError: Int32 = 0
+    card?.enter()
     data.withUnsafeMutableBytes { (p: UnsafeMutableRawBufferPointer) in
         while got < want {
             let n = readSome(fd, p.baseAddress! + got, want - got)
             if n <= 0 {
                 failed = n < 0
+                readError = errno
                 break
             }
             got += n
         }
     }
-    if failed { throw ImportError.posix(.source, "Couldn't read", path) }
+    card?.leave()
+    if failed { throw ImportError.posix(.source, "Couldn't read", path, readError) }
     guard got == want else {
         throw ImportError(kind: .source, message: "\((path as NSString).lastPathComponent) came off the card short.")
     }

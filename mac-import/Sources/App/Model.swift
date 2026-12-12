@@ -168,6 +168,12 @@ final class AppModel: ObservableObject {
     private var waitForNetworkChange = false
     private var deliveryTimer: Timer?
     private var observers: [NSObjectProtocol] = []
+    /// While photos are moving this Mac doesn't go to sleep by itself (closing the lid
+    /// still puts it to sleep), and the app isn't slowed down for being in the background.
+    private var importActivity: NSObjectProtocol?
+    private var deliveryActivity: NSObjectProtocol?
+    /// The question about a server that can't be reached, while it is up.
+    private var openQuestion: NSAlert?
 
     init() {
         settings = Settings.load(from: AppPaths.settings)
@@ -665,16 +671,23 @@ final class AppModel: ObservableObject {
             DispatchQueue.main.async { self.libraryPath = path }
             return path
         })
+        // The quiet way, for trying again unasked: no password window, no line in the log for each try.
+        hooks.probeLibrary = { try LibraryMount.ensure(settings, allowUI: false, quick: true) }
         hooks.log = { Log.shared.write($0) }
         hooks.isCancelled = { self.stop.isSet }
         hooks.progress = { p in DispatchQueue.main.async { self.progress.value = p } }
         hooks.finished = { i, r in self.queueResult(i, r) }
         hooks.slowServer = { rate, left in self.askSlow(rate, left) }
         hooks.unreachable = { what, why, canHold in self.askUnreachable(what, why, canHold) }
+        hooks.withdraw = { self.withdrawQuestion() }
+        if importActivity == nil {
+            importActivity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated], reason: "Importing photos")
+        }
         yieldDelivery.set(true)
         work.async {
             self.yieldDelivery.set(false)
-            Log.shared.write("Importing \(source): \(items.count) files.")
+            Log.shared.write(
+                "Importing \(source): \(items.count) files, up to \(options.parallelCopies) copies and \(options.parallelUploads) uploads at a time.")
             let engine = ImportEngine(items: items, options: options, ledger: self.ledger, immich: immich, hyperfocal: hyperfocal, hooks: hooks)
             let summary = engine.run()
             let held = self.ledger.held.count
@@ -720,6 +733,10 @@ final class AppModel: ObservableObject {
     private func finishImport(_ summary: ImportSummary, source: String, held: Int) {
         flushResults()
         immichInFlight = nil
+        if let activity = importActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+            importActivity = nil
+        }
         self.summary = summary
         heldCount = held
         phase = .finished
@@ -750,15 +767,18 @@ final class AppModel: ObservableObject {
     }
 
     /// Shows an alert on the window. Safe from any thread but the main one: it waits for the answer.
-    private func ask(timeout: Double? = nil, _ configure: @escaping (NSAlert) -> Void) -> NSApplication.ModalResponse {
+    /// `withdrawable`: this is the question withdrawQuestion() takes away.
+    private func ask(timeout: Double? = nil, withdrawable: Bool = false, _ configure: @escaping (NSAlert) -> Void) -> NSApplication.ModalResponse {
         let answer = Answer()
         let done = DispatchSemaphore(value: 0)
         DispatchQueue.main.async {
             let alert = NSAlert()
             configure(alert)
             self.bringForward()
+            if withdrawable { self.openQuestion = alert }
             if let window = self.window, window.isVisible {
                 alert.beginSheetModal(for: window) { response in
+                    if self.openQuestion === alert { self.openQuestion = nil }
                     answer.response = response
                     answer.given = true
                     done.signal()
@@ -770,12 +790,31 @@ final class AppModel: ObservableObject {
                 }
             } else {
                 answer.response = alert.runModal()
+                if self.openQuestion === alert { self.openQuestion = nil }
                 answer.given = true
                 done.signal()
             }
         }
         done.wait()
         return answer.response
+    }
+
+    /// Takes away the question that is up: the server it was about answers again, and
+    /// the import has already carried on.
+    private func withdrawQuestion() {
+        // Through the run loop, not the main queue: a question shown without the window
+        // waits for its answer inside a block of that queue, and nothing else queued
+        // there would run until it had one.
+        RunLoop.main.perform(inModes: [.common]) {
+            guard let alert = self.openQuestion else { return }
+            self.openQuestion = nil
+            if let parent = alert.window.sheetParent {
+                parent.endSheet(alert.window, returnCode: .abort)
+            } else {
+                NSApp.abortModal()
+            }
+        }
+        CFRunLoopWakeUp(CFRunLoopGetMain())
     }
 
     private func askSlow(_ rate: Double, _ left: Double) -> Bool {
@@ -792,7 +831,7 @@ final class AppModel: ObservableObject {
     }
 
     private func askUnreachable(_ what: String, _ why: String, _ canHold: Bool) -> UnreachableChoice {
-        let response = ask { alert in
+        let response = ask(withdrawable: true) { alert in
             alert.alertStyle = .warning
             alert.messageText = "\(what) can't be reached"
             alert.informativeText = canHold ? "\(why)\n\nYou can hold the photos on this Mac: they are copied and checked here now, and sent on later." : why
@@ -899,12 +938,17 @@ final class AppModel: ObservableObject {
         if manual { waitForNetworkChange = false }
         delivering = true
         deliveryNote = "Reaching the server…"
+        if deliveryActivity == nil {
+            deliveryActivity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated], reason: "Delivering held photos")
+        }
         let settings = self.settings
         let immich = makeImmich()
         let hyperfocal = makeHyperfocal()
         var options = settings.engineOptions(home: AppPaths.home)
         options.holdAlways = false
         options.offerHold = false
+        // A delivery that can't reach the server stops there and tries again another time.
+        options.recheckSeconds = 0
         var unreachable: String? = nil
         var hooks = EngineHooks(library: { try LibraryMount.ensure(settings, allowUI: manual) { Log.shared.write($0) } })
         hooks.log = { Log.shared.write($0) }
@@ -925,6 +969,10 @@ final class AppModel: ObservableObject {
             Log.shared.write("Delivery: \(sent) delivered, \(left) still held\(unreachable.map { " (\($0))" } ?? "").")
             DispatchQueue.main.async {
                 self.delivering = false
+                if let activity = self.deliveryActivity {
+                    ProcessInfo.processInfo.endActivity(activity)
+                    self.deliveryActivity = nil
+                }
                 self.heldCount = left
                 if left == 0 {
                     self.deliveryNote = sent > 0 ? "\(plural(sent, "held photo")) delivered." : nil

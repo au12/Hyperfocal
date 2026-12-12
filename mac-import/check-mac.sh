@@ -42,6 +42,21 @@ tool() {
   RC=$?
   set -e
 }
+# The same in the background, for a check that does something to the server meanwhile.
+tool_start() {
+  rm -f "$T/out" "$T/rc"
+  (
+    set +e
+    HFIMPORT_NO_KEYCHAIN=1 "$BIN" --state "$T/state" --zone UTC --hold-folder "$T/hold" "$@" > "$T/out"
+    echo $? > "$T/rc"
+  ) &
+  TOOL_PID=$!
+}
+tool_wait() {
+  wait "$TOOL_PID" || true
+  OUT=$(cat "$T/out")
+  RC=$(cat "$T/rc")
+}
 # check 'python over o (the tool's JSON), rc and tree(folder)'
 check() {
   python3 - "$OUT" "$RC" "$T" "$1" <<'PY'
@@ -114,6 +129,37 @@ assert lib == ['2023/1114/NODATE.CR2', '2026/1205/IMG_0001.CR3', '2026/1205/IMG_
 "
 tool --import "$MOUNT" --library "$LIB" --immich "$URL" --immich-key secret
 check "assert rc == 0 and o['counts'] == {'ignored': 2}, o['counts']"
+hdiutil detach "$MOUNT" >/dev/null
+MOUNT=""
+echo "::endgroup::"
+
+echo "::group::a full card, several files at a time: three copies and four uploads at once, read off a card image"
+build/core-tests --make-mixed-card "$T/full" 12 8000000 12 3000000
+hdiutil create -quiet -size 200m -fs "MS-DOS FAT32" -volname HFFULL "$T/full.dmg"
+MOUNT=$(hdiutil attach "$T/full.dmg" | awk -F'\t' '/\/Volumes\//{print $NF}' | tail -1)
+cp -R "$T/full/DCIM" "$MOUNT/"
+mkdir -p "$T/Photo/Full"
+tool --import "$MOUNT" --library "$T/Photo/Full" --immich "$URL" --immich-key secret
+check "
+print(o.get('speeds'))
+print([l for l in o['log'] if l.startswith('Speeds')])
+assert rc == 0 and o['counts'] == {'imported': 12, 'uploaded': 12}, (rc, o['counts'])
+assert all(r['verified'] for r in o['results']), [r for r in o['results'] if not r['verified']]
+lib = tree('Photo/Full')
+assert len(lib) == 12 and not any('.hfpart' in p for p in lib), lib
+for n in range(1, 13):
+    name = 'R6_%04d.CR3' % n
+    assert open(os.path.join(T, 'full/DCIM/100CANON', name), 'rb').read() == open(os.path.join(T, 'Photo/Full/2026/1205', name), 'rb').read(), name
+"
+state=$(curl -fsS "$URL/__state")
+python3 - "$state" <<'PY'
+import json, sys
+s = json.loads(sys.argv[1])
+print("uploads at once:", s["most_at_once"], "| calls:", s["calls"])
+assert 2 <= s["most_at_once"] <= 4, s["most_at_once"]
+PY
+tool --import "$MOUNT" --library "$T/Photo/Full" --immich "$URL" --immich-key secret --delete
+check "assert rc == 0 and o['counts'] == {'present': 24} and o['deleted'] == 24, (o['counts'], o.get('deleted'))"
 kill "$SERVER_PID" 2>/dev/null || true
 SERVER_PID=""
 hdiutil detach "$MOUNT" >/dev/null
@@ -178,6 +224,20 @@ assert served == ['2026/1205/IMG_0001.CR3', '2026/1205/IMG_0002.CR3', '2026/1206
 assert open(os.path.join(T, 'src/DCIM/100CANON/IMG_0001.CR3'), 'rb').read() == open('$SHARE_DIR/Library/2026/1205/IMG_0001.CR3', 'rb').read()
 "
 
+  echo "— a full card through the share, three copies at a time"
+  tool --import "$T/full" --copies 3
+  check "
+print(o.get('speeds'))
+print([l for l in o['log'] if l.startswith('Speeds')])
+assert rc == 0 and o['counts'].get('imported') == 12 and o['counts'].get('failed', 0) == 0, o['counts']
+assert all(r['verified'] for r in o['results'] if r['outcome'] == 'imported')
+served = tree('$SHARE_DIR/Library/2026/1205')
+assert not any('.hfpart' in p for p in served), served
+for n in range(1, 13):
+    name = 'R6_%04d.CR3' % n
+    assert open(os.path.join(T, 'full/DCIM/100CANON', name), 'rb').read() == open('$SHARE_DIR/Library/2026/1205/' + name, 'rb').read(), name
+"
+
   echo "— the share is disconnected: it is mounted again"
   umount "/Volumes/$SHARE_NAME"
   [[ ! -d "/Volumes/$SHARE_NAME/Library" ]]
@@ -214,6 +274,38 @@ assert open(os.path.join(T, 'src/DCIM/100CANON/IMG_0001.CR3'), 'rb').read() == o
     [[ -n "$shown" ]] || { echo "The link didn't show the photo within 40 seconds."; exit 1; }
     [[ -d "/Volumes/$SHARE_NAME/Library" ]] || { echo "The link didn't connect the share."; exit 1; }
   fi
+
+  echo "— the server goes away with copies under way: they are given up, and what hadn't arrived is held"
+  # Twelve files of 96 MB with nothing readable in them (filed by their date), so that
+  # the copying lasts long enough to pull the server out from under it.
+  mkdir -p "$T/huge/DCIM/100CANON"
+  for n in 01 02 03 04 05 06 07 08 09 10 11 12; do
+    dd if=/dev/urandom of="$T/huge/DCIM/100CANON/BIG_$n.CR2" bs=1m count=96 2>/dev/null
+    touch -t 202311141000 "$T/huge/DCIM/100CANON/BIG_$n.CR2"
+  done
+  began=$(date +%s)
+  tool_start --import "$T/huge" --copies 3 --reconnect 5 --hold-if-unreachable
+  sleep 1.5
+  sudo launchctl unload -w /System/Library/LaunchDaemons/com.apple.smbd.plist 2>/dev/null || true
+  sudo pkill -x smbd 2>/dev/null || true
+  tool_wait
+  echo "the import ended $(( $(date +%s) - began )) s after it began; the server went away 1.5 s in"
+  check "
+print(o['counts'], '|', o.get('speeds'))
+print([l for l in o['log'] if not l.startswith(('imported ', 'held '))][:14])
+c = o['counts']
+assert rc == 0 and not o['stopped'] and c.get('failed', 0) == 0, (rc, c, o['log'][-12:])
+assert c.get('imported', 0) + c.get('held', 0) == 12, c
+if c.get('held', 0) == 0:
+    print('::warning::The import was done before the server went away: nothing was learnt about a server that drops with copies under way.')
+held = [p for p in tree('hold') if not os.path.basename(p).startswith('.')]
+assert len(held) == c.get('held', 0), (held, c)
+for p in held:
+    assert open(os.path.join(T, 'hold', p), 'rb').read() == open(os.path.join(T, 'huge/DCIM/100CANON', os.path.basename(p)), 'rb').read(), p
+assert not any(r['verified'] for r in o['results'] if r['outcome'] == 'held'), 'held photos may not be deleted from the card'
+"
+  rm -rf "${T:?}/hold" "${T:?}/huge"
+  : > "$T/state/imported.jsonl"
 
   echo "— the server stops answering: the dead mount is cleared, and the reason is reported"
   sudo launchctl unload -w /System/Library/LaunchDaemons/com.apple.smbd.plist 2>/dev/null || true

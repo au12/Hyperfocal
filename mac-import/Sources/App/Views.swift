@@ -685,6 +685,7 @@ struct ProgressPanel: View {
     private var detail: String {
         guard let p = state.value else { return " " }
         var parts: [String] = p.count > 0 ? ["\(p.index) of \(p.count)"] : []
+        if p.atOnce > 1 { parts.append("\(p.atOnce) at a time") }
         if let rate = p.bytesPerSecond, rate > 0 { parts.append(String(format: "%.1f MB/s", rate / 1e6)) }
         if let left = p.secondsLeft { parts.append(formatDuration(left) + " left") }
         if p.holding { parts.append("holding on this Mac") }
@@ -775,6 +776,9 @@ struct FinishedView: View {
         }
         if s.count(.skipped) > 0 {
             out.append(SummaryLine(symbol: "pause.circle", color: Theme.critical, text: "\(s.count(.skipped)) not reached"))
+        }
+        if let speeds = s.speeds {
+            out.append(SummaryLine(symbol: "speedometer", color: Theme.text3, text: speeds))
         }
         if s.rescanAsked {
             out.append(SummaryLine(symbol: "arrow.triangle.2.circlepath", color: Theme.text3, text: "Hyperfocal is looking for the new photos"))

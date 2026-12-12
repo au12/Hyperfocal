@@ -363,6 +363,15 @@ struct GeneralSettings: View {
                 Hint("The answer is No unless you choose otherwise. Only photos that were copied and checked can be deleted; videos and everything else always stay.")
                 Toggle("Eject the card when everything went well", isOn: $model.settings.ejectWhenDone)
             }
+            Section("How many at a time") {
+                Stepper(value: $model.settings.parallelCopies, in: 1...8) {
+                    Text("Copy \(model.settings.parallelCopies) RAW \(model.settings.parallelCopies == 1 ? "photo" : "photos") to the library at a time")
+                }
+                Stepper(value: $model.settings.parallelUploads, in: 1...8) {
+                    Text("Upload \(model.settings.parallelUploads) \(model.settings.parallelUploads == 1 ? "picture" : "pictures") to Immich at a time")
+                }
+                Hint("A few at a time keeps the network busy while the card is read and the server stores each file; many more rarely helps. Every copy is still read back and checked.")
+            }
             Section("When the server is slow or away") {
                 Toggle("Offer to hold the photos on this Mac", isOn: $model.settings.offerHold)
                 LabeledContent("Slow means under") {

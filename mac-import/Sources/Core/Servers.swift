@@ -22,14 +22,33 @@ struct HTTPResponse {
     }
 }
 
-/// Requests that wait for their answer. Never call from the main thread.
+/// What the one waiting for a request wants, asked about ten times a second.
+enum HTTPWatch {
+    case carryOn
+    /// Stop was pressed.
+    case stop
+    /// The connection can't be trusted any more (this Mac slept): cut it, to send again.
+    case cut
+}
+
+enum HTTPFailure: Error {
+    /// Cancelled: Stop.
+    case stopped
+    /// Cut by the one waiting for it, to be sent again.
+    case cut
+    case network(URLError)
+}
+
+/// Requests that wait for their answer, any number at a time. Never call from the main thread.
 final class HTTP {
-    private let session: URLSession
+    private let configuration: URLSessionConfiguration
+    private var session: URLSession
     private let lock = NSLock()
-    private var current: URLSessionTask?
+    private var inFlight: [Int: URLSessionTask] = [:]
+    private var lastID = 0
 
     /// `idle`: how long a request may go without any data moving before it is given up.
-    init(idle: TimeInterval = 60) {
+    init(idle: TimeInterval = 60, connections: Int = 6) {
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = idle
         c.timeoutIntervalForResource = 6 * 3600
@@ -37,18 +56,33 @@ final class HTTP {
         c.httpCookieAcceptPolicy = .never
         c.requestCachePolicy = .reloadIgnoringLocalCacheData
         c.urlCache = nil
+        c.httpMaximumConnectionsPerHost = connections
+        configuration = c
         session = URLSession(configuration: c)
     }
 
-    /// Stops the request in flight (the Stop button during a long upload).
+    /// Stops every request in flight (the Stop button during a long upload).
     func cancel() {
         lock.lock()
-        let task = current
+        let tasks = Array(inFlight.values)
         lock.unlock()
-        task?.cancel()
+        for task in tasks { task.cancel() }
     }
 
-    func send(_ request: URLRequest, upload body: Data? = nil) -> Result<HTTPResponse, URLError> {
+    /// Later requests open new connections. The ones kept open so far may be dead
+    /// without anything having said so (after this Mac slept), and a request sent down
+    /// one of those waits out its whole time limit.
+    func renew() {
+        lock.lock()
+        let old = session
+        session = URLSession(configuration: configuration)
+        lock.unlock()
+        old.finishTasksAndInvalidate()
+    }
+
+    /// Sends a request and waits for the answer. `watch` is asked about ten times a
+    /// second, with the bytes of the body sent so far, whether to carry on.
+    func send(_ request: URLRequest, upload body: Data? = nil, watch: ((_ sent: Int64) -> HTTPWatch)? = nil) -> Result<HTTPResponse, HTTPFailure> {
         final class Box: @unchecked Sendable { var value: Result<HTTPResponse, URLError> = .failure(URLError(.unknown)) }
         let box = Box()
         let done = DispatchSemaphore(value: 0)
@@ -60,21 +94,42 @@ final class HTTP {
             }
             done.signal()
         }
+        lock.lock()
         let task: URLSessionTask
         if let body = body {
             task = session.uploadTask(with: request, from: body, completionHandler: handler)
         } else {
             task = session.dataTask(with: request, completionHandler: handler)
         }
-        lock.lock()
-        current = task
+        lastID += 1
+        let id = lastID
+        inFlight[id] = task
         lock.unlock()
         task.resume()
-        done.wait()
+
+        var verdict = HTTPWatch.carryOn
+        if let watch = watch {
+            while done.wait(timeout: .now() + .milliseconds(100)) == .timedOut {
+                verdict = watch(task.countOfBytesSent)
+                if verdict != .carryOn {
+                    task.cancel()
+                    done.wait()
+                    break
+                }
+            }
+        } else {
+            done.wait()
+        }
         lock.lock()
-        current = nil
+        inFlight[id] = nil
         lock.unlock()
-        return box.value
+
+        switch (verdict, box.value) {
+        case (.stop, _): return .failure(.stopped)
+        case (.cut, _): return .failure(.cut)
+        case (_, .success(let response)): return .success(response)
+        case (_, .failure(let e)): return .failure(e.code == .cancelled ? .stopped : .network(e))
+        }
     }
 }
 
@@ -125,40 +180,60 @@ final class ImmichClient {
         guard let base = normalizeServerURL(url) else { return nil }
         self.base = base
         self.key = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.http = HTTP(idle: 120)
+        // A minute without a byte moving in either direction and a request is given up
+        // (and sent again): long enough for a thin link, short enough for a dead one.
+        self.http = HTTP(idle: 60, connections: 8)
     }
 
-    private func request(_ method: String, _ path: String) -> URLRequest {
+    private func request(_ method: String, _ path: String, timeout: TimeInterval? = nil) -> URLRequest {
         var r = URLRequest(url: URL(string: base + "/api/" + path)!)
         r.httpMethod = method
         r.setValue(key, forHTTPHeaderField: "x-api-key")
         r.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let timeout = timeout { r.timeoutInterval = timeout }
         return r
     }
 
     private func fail(_ r: HTTPResponse, _ doing: String) -> ImportError {
         switch r.status {
+        case 200..<300:
+            // "Fine", but not with what Immich says when it is: the answer was cut off on
+            // its way (a Mac passes on a short answer without complaint), or something
+            // else answered at this address. Either way it is not known how it went, as
+            // when Immich doesn't answer at all, and asking again will tell.
+            return ImportError(
+                kind: .immich, message: "Immich's answer couldn't be read when it was asked to \(doing): it was cut off, or something else answered at \(base).",
+                code: ImmichClient.notReached)
         case 401: return ImportError(kind: .immich, message: "Immich refused the API key.", code: 401)
         case 403: return ImportError(kind: .immich, message: "The Immich API key isn't allowed to \(doing). It needs the asset.upload permission.", code: 403)
+        case 502, 503, 504:
+            // What a proxy in front of Immich says while Immich restarts: not there right now, as if it hadn't answered.
+            return ImportError(kind: .immich, message: "Immich isn't answering at the moment (status \(r.status)).", code: ImmichClient.notReached)
         default:
             let said = r.message.map { ": \($0)" } ?? ""
             return ImportError(kind: .immich, message: "Immich answered \(r.status) when asked to \(doing)\(said)", code: Int32(r.status))
         }
     }
 
-    private func send(_ r: URLRequest, upload: Data? = nil) throws -> HTTPResponse {
-        switch http.send(r, upload: upload) {
+    /// Codes of an ImportError of kind .immich, below zero when Immich didn't answer at all
+    /// (as opposed to it answering with an error): not reached, or the request was cut
+    /// on purpose because the connection couldn't be trusted (see HTTPWatch.cut).
+    static let notReached: Int32 = -1
+    static let cut: Int32 = -2
+
+    private func send(_ r: URLRequest, upload: Data? = nil, watch: ((Int64) -> HTTPWatch)? = nil) throws -> HTTPResponse {
+        switch http.send(r, upload: upload, watch: watch) {
         case .success(let response): return response
-        case .failure(let e):
-            if e.code == .cancelled { throw ImportError(kind: .cancelled, message: "Stopped.") }
-            // code -1: the server wasn't reached at all, as opposed to it answering with an error.
-            throw ImportError(kind: .immich, message: describe(e, "Immich", base), code: -1)
+        case .failure(.stopped): throw ImportError(kind: .cancelled, message: "Stopped.")
+        case .failure(.cut): throw ImportError(kind: .immich, message: "The connection to Immich was cut off when this Mac went to sleep.", code: ImmichClient.cut)
+        case .failure(.network(let e)): throw ImportError(kind: .immich, message: describe(e, "Immich", base), code: ImmichClient.notReached)
         }
     }
 
-    /// Is this an Immich server, and is it up?
-    func ping() throws {
-        let r = try send(request("GET", "server/ping"))
+    /// Is this an Immich server, and is it up? `timeout`: how long to wait for it, when
+    /// that should be shorter than usual.
+    func ping(timeout: TimeInterval? = nil) throws {
+        let r = try send(request("GET", "server/ping", timeout: timeout))
         guard r.status == 200, (r.json?["res"] as? String) == "pong" else {
             throw ImportError(kind: .immich, message: "\(base) answered, but not like an Immich server (status \(r.status)).", code: Int32(r.status))
         }
@@ -167,7 +242,7 @@ final class ImmichClient {
     /// Asks Immich which of these files (by SHA-1) it already has. Needs only the upload permission.
     /// Nothing to ask is never sent: Immich's query can't take an empty list (`checksum in ()`) and
     /// answers 500 "Failed to check bulk upload".
-    func check(_ files: [(id: String, sha1: String)]) throws -> [String: ImmichCheck] {
+    func check(_ files: [(id: String, sha1: String)], watch: ((Int64) -> HTTPWatch)? = nil) throws -> [String: ImmichCheck] {
         var out: [String: ImmichCheck] = [:]
         guard !files.isEmpty else { return out }
         var start = 0
@@ -176,7 +251,7 @@ final class ImmichClient {
             var r = request("POST", "assets/bulk-upload-check")
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")
             let body = try JSONSerialization.data(withJSONObject: ["assets": batch.map { ["id": $0.id, "checksum": $0.sha1] }])
-            let resp = try send(r, upload: body)
+            let resp = try send(r, upload: body, watch: watch)
             guard resp.status == 200, let results = resp.json?["results"] as? [[String: Any]] else { throw fail(resp, "check for duplicates") }
             for x in results {
                 guard let id = x["id"] as? String else { continue }
@@ -220,6 +295,14 @@ final class ImmichClient {
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f
     }()
+    private static let stampLock = NSLock()
+
+    /// A date as Immich reads it. (One formatter, used by several uploads at once.)
+    private static func stamped(_ date: Date) -> String {
+        stampLock.lock()
+        defer { stampLock.unlock() }
+        return stamp.string(from: date)
+    }
 
     static func multipart(boundary: String, fields: [(String, String)], fileField: String, fileName: String, file: Data) -> Data {
         var body = Data()
@@ -235,7 +318,10 @@ final class ImmichClient {
     }
 
     /// Uploads one file. Returns Immich's id for it and whether Immich already had it.
-    func upload(name: String, data: Data, sha1: String, created: Date, modified: Date) throws -> (asset: String, duplicate: Bool) {
+    /// `watch` hears how much of it has been sent, about ten times a second.
+    func upload(
+        name: String, data: Data, sha1: String, created: Date, modified: Date, watch: ((Int64) -> HTTPWatch)? = nil
+    ) throws -> (asset: String, duplicate: Bool) {
         // Immich before 4.0 requires the two device fields; 4.0 dropped them and ignores them.
         func attempt(deviceFields: Bool) throws -> HTTPResponse {
             let boundary = "hyperfocal-import-" + randomHex(24)
@@ -244,12 +330,12 @@ final class ImmichClient {
                 fields.append(("deviceAssetId", "\(name)-\(data.count)".replacingOccurrences(of: " ", with: "")))
                 fields.append(("deviceId", "Hyperfocal Import"))
             }
-            fields.append(("fileCreatedAt", ImmichClient.stamp.string(from: created)))
-            fields.append(("fileModifiedAt", ImmichClient.stamp.string(from: modified)))
+            fields.append(("fileCreatedAt", ImmichClient.stamped(created)))
+            fields.append(("fileModifiedAt", ImmichClient.stamped(modified)))
             var r = request("POST", "assets")
             r.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
             r.setValue(sha1, forHTTPHeaderField: "x-immich-checksum")
-            return try send(r, upload: ImmichClient.multipart(boundary: boundary, fields: fields, fileField: "assetData", fileName: name, file: data))
+            return try send(r, upload: ImmichClient.multipart(boundary: boundary, fields: fields, fileField: "assetData", fileName: name, file: data), watch: watch)
         }
         var resp = try attempt(deviceFields: true)
         if resp.status == 400, let m = resp.message?.lowercased(), m.contains("device") || m.contains("unrecognized") {
@@ -285,7 +371,8 @@ final class HyperfocalClient {
         }
         switch http.send(r, upload: body) {
         case .success(let response): return response
-        case .failure(let e): throw ImportError(kind: .hyperfocal, message: describe(e, "Hyperfocal", base), code: -1)
+        case .failure(.network(let e)): throw ImportError(kind: .hyperfocal, message: describe(e, "Hyperfocal", base), code: -1)
+        case .failure: throw ImportError(kind: .hyperfocal, message: "Stopped.", code: -1)
         }
     }
 
