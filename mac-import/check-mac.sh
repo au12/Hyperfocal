@@ -42,6 +42,21 @@ tool() {
   RC=$?
   set -e
 }
+# The same in the background, for a check that does something to the server meanwhile.
+tool_start() {
+  rm -f "$T/out" "$T/rc"
+  (
+    set +e
+    HFIMPORT_NO_KEYCHAIN=1 "$BIN" --state "$T/state" --zone UTC --hold-folder "$T/hold" "$@" > "$T/out"
+    echo $? > "$T/rc"
+  ) &
+  TOOL_PID=$!
+}
+tool_wait() {
+  wait "$TOOL_PID" || true
+  OUT=$(cat "$T/out")
+  RC=$(cat "$T/rc")
+}
 # check 'python over o (the tool's JSON), rc and tree(folder)'
 check() {
   python3 - "$OUT" "$RC" "$T" "$1" <<'PY'
@@ -259,6 +274,38 @@ for n in range(1, 13):
     [[ -n "$shown" ]] || { echo "The link didn't show the photo within 40 seconds."; exit 1; }
     [[ -d "/Volumes/$SHARE_NAME/Library" ]] || { echo "The link didn't connect the share."; exit 1; }
   fi
+
+  echo "— the server goes away with copies under way: they are given up, and what hadn't arrived is held"
+  # Twelve files of 96 MB with nothing readable in them (filed by their date), so that
+  # the copying lasts long enough to pull the server out from under it.
+  mkdir -p "$T/huge/DCIM/100CANON"
+  for n in 01 02 03 04 05 06 07 08 09 10 11 12; do
+    dd if=/dev/urandom of="$T/huge/DCIM/100CANON/BIG_$n.CR2" bs=1m count=96 2>/dev/null
+    touch -t 202311141000 "$T/huge/DCIM/100CANON/BIG_$n.CR2"
+  done
+  began=$(date +%s)
+  tool_start --import "$T/huge" --copies 3 --reconnect 5 --hold-if-unreachable
+  sleep 1.5
+  sudo launchctl unload -w /System/Library/LaunchDaemons/com.apple.smbd.plist 2>/dev/null || true
+  sudo pkill -x smbd 2>/dev/null || true
+  tool_wait
+  echo "the import ended $(( $(date +%s) - began )) s after it began; the server went away 1.5 s in"
+  check "
+print(o['counts'], '|', o.get('speeds'))
+print([l for l in o['log'] if not l.startswith(('imported ', 'held '))][:14])
+c = o['counts']
+assert rc == 0 and not o['stopped'] and c.get('failed', 0) == 0, (rc, c, o['log'][-12:])
+assert c.get('imported', 0) + c.get('held', 0) == 12, c
+if c.get('held', 0) == 0:
+    print('::warning::The import was done before the server went away: nothing was learnt about a server that drops with copies under way.')
+held = [p for p in tree('hold') if not os.path.basename(p).startswith('.')]
+assert len(held) == c.get('held', 0), (held, c)
+for p in held:
+    assert open(os.path.join(T, 'hold', p), 'rb').read() == open(os.path.join(T, 'huge/DCIM/100CANON', os.path.basename(p)), 'rb').read(), p
+assert not any(r['verified'] for r in o['results'] if r['outcome'] == 'held'), 'held photos may not be deleted from the card'
+"
+  rm -rf "${T:?}/hold" "${T:?}/huge"
+  : > "$T/state/imported.jsonl"
 
   echo "— the server stops answering: the dead mount is cleared, and the reason is reported"
   sudo launchctl unload -w /System/Library/LaunchDaemons/com.apple.smbd.plist 2>/dev/null || true
