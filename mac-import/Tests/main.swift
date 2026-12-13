@@ -2024,6 +2024,37 @@ do {
     expect(joinPath("a", "b") == "a/b" && joinPath("a/", "b") == "a/b" && joinPath("", "b") == "b" && joinPath("a", "") == "a", "paths")
 }
 
+section("updates")
+do {
+    expect(isNewerVersion("1.1.31", than: "1.1.30") && isNewerVersion("1.1.31", than: "1.1.9") && isNewerVersion("1.2", than: "1.1.40") && isNewerVersion("2.0.0", than: "1.9.99"), "newer versions")
+    expect(!isNewerVersion("1.1.30", than: "1.1.30") && !isNewerVersion("1.1", than: "1.1.0") && !isNewerVersion("1.1.9", than: "1.1.31") && !isNewerVersion("1.1.30", than: "1.2"), "same or older")
+    expect(isNewerVersion("1.1.30", than: "dev") && !isNewerVersion("dev", than: "1.1.30") && !isNewerVersion("1.1.x", than: "1.1.3") && !isNewerVersion("", than: "1.0"), "a development build is older; nonsense is never newer")
+    expect(versionInTitle("Hyperfocal Import 1.1.31 for Mac (latest build)") == "1.1.31" && versionInTitle("Hyperfocal Import for Mac") == nil, "version from the release title")
+
+    func release(name: String = "Hyperfocal Import 1.1.31 for Mac (latest build)", asset: String = "HyperfocalImport.pkg", state: String = "uploaded",
+                 url: String = "https://github.com/au12/Hyperfocal/releases/download/import-latest/HyperfocalImport.pkg") -> Data {
+        let json: [String: Any] = [
+            "tag_name": "import-latest", "name": name, "prerelease": true,
+            "assets": [
+                ["name": "HyperfocalImport.zip", "state": "uploaded", "size": 4_400_000, "browser_download_url": "https://github.com/au12/Hyperfocal/releases/download/import-latest/HyperfocalImport.zip"],
+                ["name": asset, "state": state, "size": 4_700_000, "browser_download_url": url],
+            ],
+        ]
+        return try! JSONSerialization.data(withJSONObject: json)
+    }
+    func outcome(_ d: Data) -> Result<AvailableBuild, UpdateCheckError> {
+        do { return .success(try parseLatestBuild(d)) } catch let e as UpdateCheckError { return .failure(e) } catch { fatalError("\(error)") }
+    }
+    let ok = try? parseLatestBuild(release())
+    expect(ok == AvailableBuild(version: "1.1.31", package: URL(string: "https://github.com/au12/Hyperfocal/releases/download/import-latest/HyperfocalImport.pkg")!, size: 4_700_000), "the newest build and its package: \(String(describing: ok))")
+    expect(outcome(Data("<html>".utf8)) == .failure(.unreadable) && outcome(Data("[]".utf8)) == .failure(.unreadable), "an answer that isn't a release")
+    expect(outcome(release(name: "latest build")) == .failure(.noVersion), "a title without a version")
+    expect(outcome(release(asset: "Other.pkg")) == .failure(.noPackage), "no package")
+    expect(outcome(release(state: "starter")) == .failure(.packageNotReady), "a package still uploading")
+    expect(outcome(release(url: "https://example.com/HyperfocalImport.pkg")) == .failure(.foreignPackage("https://example.com/HyperfocalImport.pkg")), "a package from somewhere else")
+    expect(outcome(release(url: "https://github.com/au12/Hyperfocal/releases/download/../../../evil/x.pkg")) == .failure(.foreignPackage("https://github.com/au12/Hyperfocal/releases/download/../../../evil/x.pkg")), "no way out of the repository's releases")
+}
+
 openInTests()
 
 print(failures == 0 ? "✓ \(count) checks passed" : "✗ \(failures) of \(count) checks failed")

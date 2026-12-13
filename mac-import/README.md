@@ -37,8 +37,15 @@ curl -fsSL https://raw.githubusercontent.com/au12/Hyperfocal/main/mac-import/get
 ```
 
 The installer puts the app in `/Applications/Hyperfocal Import.app` and opens it when it's
-done. Install the same way to update: Installer asks you to quit a copy that is open (it
-won't quit while importing). An older copy in `~/Applications` from the previous
+done.
+
+To update, click **Check for Updates** at the bottom right of the window, next to the
+version (or Hyperfocal Import → Check for Updates…). When there's a newer build it
+downloads its installer, checks that it's signed with the same Developer ID and
+notarized, and installs it in place after macOS asks for your password; the app quits and
+opens again as the new version. It isn't offered while photos are being imported or
+delivered. Installing the package again by hand works too: Installer asks you to quit a
+copy that is open (it won't quit while importing). An older copy in `~/Applications` from the previous
 script installer is removed, and so is Hyperfocal Opener; your settings, saved keys and
 the folders and editors you allowed carry over, and "Open when a card is inserted" is
 pointed at the new copy.

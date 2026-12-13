@@ -268,6 +268,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     @objc private func deliverHeld() { model?.deliver(manual: true) }
     @objc private func showHeld() { model?.revealHeld() }
     @objc private func showLog() { model?.openLog() }
+
+    /// The same as the button left of the version in the window's status bar.
+    @objc private func checkForUpdates() {
+        if let model = model, model.phase == .importing || model.delivering {
+            NSSound.beep()
+            return
+        }
+        Updater.shared.checkAndInstall()
+    }
     @objc private func showMain() { window?.makeKeyAndOrderFront(nil) }
 
     @objc private func showHelp() {
@@ -297,6 +306,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             "Hyperfocal Import",
             [
                 item("About Hyperfocal Import", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+                item("Check for Updates…", #selector(checkForUpdates), mine: true),
                 .separator(),
                 item("Settings…", #selector(showSettings), ",", mine: true),
                 .separator(),

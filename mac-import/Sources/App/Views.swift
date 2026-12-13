@@ -164,6 +164,7 @@ struct StatusBar: View {
                 held
             }
             Spacer(minLength: 8)
+            UpdateButton(updater: .shared, model: model)
             Text("Version \(appVersion)").font(.system(size: 11)).foregroundColor(Theme.text3)
         }
         .font(.system(size: 12))
@@ -200,6 +201,56 @@ struct StatusBar: View {
                 Text(note).foregroundColor(Theme.text3).lineLimit(1).truncationMode(.tail).help(note)
             }
         }
+    }
+}
+
+/// Left of the version: Check for Updates, and what it is doing (Updater.swift).
+private struct UpdateButton: View {
+    @ObservedObject var updater: Updater
+    @ObservedObject var model: AppModel
+
+    /// The package's preinstall quits this copy; not while photos are moving.
+    private var blocked: Bool { model.phase == .importing || model.delivering }
+
+    var body: some View {
+        switch updater.state {
+        case .idle:
+            Button("Check for Updates") { updater.checkAndInstall() }
+                .hf(.ghost, .small)
+                .disabled(blocked)
+                .help(blocked ? "Not while photos are being imported or delivered" : "Looks for a newer Hyperfocal Import and, if there is one, installs it and opens it again")
+        case .checking:
+            working("Checking for updates…")
+        case .upToDate(let v):
+            HStack(spacing: 5) {
+                Image(systemName: "checkmark.circle.fill").foregroundColor(Theme.positive)
+                Text("Up to date").foregroundColor(Theme.text2)
+            }
+            .font(.system(size: 11))
+            .help("\(v) is the newest build")
+        case .downloading(let v):
+            working("Downloading \(v)…")
+        case .verifying(let v):
+            working("Checking \(v)’s signature…")
+        case .installing(let v):
+            working("Installing \(v)…")
+        case .failed(let why):
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundColor(Theme.critical)
+                Text("Update failed").foregroundColor(Theme.text2)
+                Button("Try Again") { updater.checkAndInstall() }.hf(.ghost, .small).disabled(blocked)
+            }
+            .font(.system(size: 11))
+            .help(why)
+        }
+    }
+
+    private func working(_ text: String) -> some View {
+        HStack(spacing: 6) {
+            ProgressView().controlSize(.small).scaleEffect(0.7).frame(width: 14, height: 14)
+            Text(text).foregroundColor(Theme.text2)
+        }
+        .font(.system(size: 11))
     }
 }
 
