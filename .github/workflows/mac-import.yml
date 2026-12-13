@@ -7,7 +7,7 @@ name: Mac import
 # the window, checks links from Hyperfocal, signs and notarizes it, builds the installer
 # (HyperfocalImport.pkg), installs that on the runner the way a user would, and on main
 # publishes the .pkg (and HyperfocalImport.zip) to the rolling `import-latest`
-# pre-release that mac-import/get.sh installs from. A pre-release, so it never shows as
+# pre-release (updated in place) that mac-import/get.sh installs from. A pre-release, so it never shows as
 # Hyperfocal's latest release. Runs on every change to the Mac app (mac-import/).
 
 on:
@@ -214,11 +214,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete import-latest --yes --cleanup-tag 2> /dev/null || true
-          gh release create import-latest dist/HyperfocalImport.pkg dist/HyperfocalImport.zip \
-            --prerelease --latest=false --target "$GITHUB_SHA" \
-            --title "Hyperfocal Import for Mac (latest build)" \
-            --notes "Hyperfocal Import $VERSION, built from ${GITHUB_SHA::7}: the Mac app that files a card's RAW photos in the library, sends its JPEGs to Immich, and opens photos from Hyperfocal in your editor (Open in).
+          cat > "$RUNNER_TEMP/notes.md" <<NOTES
+          Hyperfocal Import $VERSION, built from ${GITHUB_SHA::7}: the Mac app that files a card's RAW photos in the library, sends its JPEGs to Immich, and opens photos from Hyperfocal in your editor (Open in). Signed with a Developer ID and notarized by Apple.
 
           Download **HyperfocalImport.pkg** and open it. Or, in Terminal (downloads it and opens it):
 
@@ -226,6 +223,20 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/mac-import/get.sh | bash
           \`\`\`
 
-          See [mac-import/README.md](https://github.com/${GITHUB_REPOSITORY}/tree/main/mac-import#readme)."
+          See [mac-import/README.md](https://github.com/${GITHUB_REPOSITORY}/tree/main/mac-import#readme).
+          NOTES
+          title="Hyperfocal Import $VERSION for Mac (latest build)"
+          # Updated in place (Lenticular's way), so get.sh's download link never goes missing
+          # between builds. GitHub won't let this token move a tag onto a commit that changes
+          # workflow files: then the tag stays where it was, but the new files still go up.
+          if gh release view import-latest > /dev/null 2>&1; then
+            git push --force origin "$GITHUB_SHA:refs/tags/import-latest" \
+              || echo "::notice::This commit changes workflow files, so import-latest's tag stays on the previous commit; the new build is uploaded all the same."
+            gh release upload import-latest dist/HyperfocalImport.pkg dist/HyperfocalImport.zip --clobber
+            gh release edit import-latest --title "$title" --notes-file "$RUNNER_TEMP/notes.md" --prerelease --latest=false
+          else
+            gh release create import-latest dist/HyperfocalImport.pkg dist/HyperfocalImport.zip \
+              --prerelease --latest=false --target "$GITHUB_SHA" --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
           # Hyperfocal Opener is part of this app now: its own rolling pre-release is retired.
           gh release delete opener-latest --yes --cleanup-tag 2> /dev/null || true
