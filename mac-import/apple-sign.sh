@@ -114,6 +114,22 @@ sign_one() {  # path [identifier] [entitlements]
   codesign "${args[@]}" "$path"
 }
 
+# Nested bundles, and loose Mach-O files outside them. Its own function, not inline in the
+# <( ) below: macOS's /bin/bash is 3.2, which takes a case pattern's ")" inside $( ) or <( )
+# as the end of the substitution ("syntax error near unexpected token `continue'").
+nested_code() {   # App.app
+  local app="$1" x rel
+  find "$app/Contents" -type d \( -name "*.framework" -o -name "*.app" -o -name "*.appex" -o -name "*.xpc" \) -prune -print
+  find "$app/Contents" -type f \( -perm -u+x -o -name "*.dylib" -o -name "*.so" \) -not -path "*/_CodeSignature/*" |
+    while IFS= read -r x; do
+      rel="${x#"$app"/Contents/}"
+      case "$rel" in
+        *.framework/*|*.app/*|*.appex/*|*.xpc/*) continue ;;
+      esac
+      if is_macho "$x"; then echo "$x"; fi
+    done
+}
+
 cmd_app() {
   local app="${1:?App.app}" ents="${2:-}"
   signing || { note "unsigned build: leaving $app ad-hoc signed"; return 0; }
@@ -124,14 +140,7 @@ cmd_app() {
   while IFS= read -r f; do
     [ "$f" = "$app/Contents/MacOS/$main" ] && continue
     sign_one "$f"
-  done < <(
-    { find "$app/Contents" -type d \( -name "*.framework" -o -name "*.app" -o -name "*.appex" -o -name "*.xpc" \) -prune -print
-      find "$app/Contents" -type f \( -perm -u+x -o -name "*.dylib" -o -name "*.so" \) -not -path "*/_CodeSignature/*" | while IFS= read -r x; do
-        case "${x#"$app"/Contents/}" in *.framework/*|*.app/*|*.appex/*|*.xpc/*) continue ;; esac
-        is_macho "$x" && echo "$x"
-      done
-    } | awk '{ print length, $0 }' | sort -rn | cut -d' ' -f2-
-  )
+  done < <(nested_code "$app" | awk '{ print length, $0 }' | sort -rn | cut -d' ' -f2-)
   sign_one "$app" "" "$ents"
   codesign --verify --deep --strict --verbose=2 "$app"
   note "signed $app"
