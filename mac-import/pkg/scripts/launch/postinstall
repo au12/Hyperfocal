@@ -1,0 +1,9 @@
+#!/bin/bash
+# Last step: open Hyperfocal Import for the person at the screen (the first time, its
+# Settings open with it).
+CONSOLE_USER=$(/usr/bin/stat -f %Su /dev/console)
+if [[ -n "$CONSOLE_USER" && "$CONSOLE_USER" != "root" && "$CONSOLE_USER" != "loginwindow" ]]; then
+  CONSOLE_UID=$(/usr/bin/id -u "$CONSOLE_USER")
+  /bin/launchctl asuser "$CONSOLE_UID" /usr/bin/sudo -u "$CONSOLE_USER" /usr/bin/open "/Applications/Hyperfocal Import.app" >/dev/null 2>&1 || true
+fi
+exit 0

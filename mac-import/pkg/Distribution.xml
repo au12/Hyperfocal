@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>Hyperfocal Import</title>
+    <organization>com.au12</organization>
+    <domains enable_localSystem="true"/>
+    <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+    <volume-check>
+        <allowed-os-versions>
+            <os-version min="13.0"/>
+        </allowed-os-versions>
+    </volume-check>
+    <welcome file="welcome.html" mime-type="text/html"/>
+    <conclusion file="conclusion.html" mime-type="text/html"/>
+    <background file="background.png" mime-type="image/png" alignment="bottomleft" scaling="proportional"/>
+    <background-darkAqua file="background-dark.png" mime-type="image/png" alignment="bottomleft" scaling="proportional"/>
+
+    <choices-outline>
+        <line choice="app"/>
+        <line choice="launch"/>
+    </choices-outline>
+
+    <choice id="app" title="Hyperfocal Import" enabled="false" selected="true"
+            description="Imports camera cards into your photo library and Immich, and opens photos from Hyperfocal in your editor. Installs into /Applications.">
+        <pkg-ref id="com.au12.hyperfocal-import.app"/>
+    </choice>
+    <choice id="launch" visible="false" enabled="false" selected="true" title="Open Hyperfocal Import">
+        <pkg-ref id="com.au12.hyperfocal-import.launch"/>
+    </choice>
+
+    <!-- Installer asks to quit a copy that is open (it says no while importing, and Installer waits). -->
+    <pkg-ref id="com.au12.hyperfocal-import.app">
+        <must-close>
+            <app id="com.au12.hyperfocal-import"/>
+            <app id="com.au12.hyperfocal-opener"/>
+        </must-close>
+    </pkg-ref>
+
+    <pkg-ref id="com.au12.hyperfocal-import.app" version="__VERSION__" onConclusion="none">HyperfocalImportApp.pkg</pkg-ref>
+    <pkg-ref id="com.au12.hyperfocal-import.launch" version="__VERSION__" onConclusion="none">HyperfocalImportLaunch.pkg</pkg-ref>
+</installer-gui-script>

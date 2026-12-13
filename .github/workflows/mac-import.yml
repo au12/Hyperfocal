@@ -4,9 +4,11 @@ name: Mac import
 # library, sends its JPEGs to Immich, and opens photos from Hyperfocal in an editor
 # (Open in; until December 2026 a separate app, Hyperfocal Opener). Tests the core,
 # builds the app (universal), runs imports end to end from the command line and through
-# the window, checks links from Hyperfocal, and on main publishes HyperfocalImport.zip
-# to the rolling `import-latest` pre-release that mac-import/get.sh installs from. A
-# pre-release, so it never shows as Hyperfocal's latest release.
+# the window, checks links from Hyperfocal, signs and notarizes it, builds the installer
+# (HyperfocalImport.pkg), installs that on the runner the way a user would, and on main
+# publishes the .pkg (and HyperfocalImport.zip) to the rolling `import-latest`
+# pre-release that mac-import/get.sh installs from. A pre-release, so it never shows as
+# Hyperfocal's latest release. Runs on every change to the Mac app (mac-import/).
 
 on:
   push:
@@ -35,6 +37,7 @@ jobs:
     env:
       # Developer ID signing + notarization (mac-import/apple-sign.sh); unsigned (ad-hoc) without them.
       DEVELOPER_ID_APP_P12: ${{ secrets.DEVELOPER_ID_APP_P12 }}
+      DEVELOPER_ID_INSTALLER_P12: ${{ secrets.DEVELOPER_ID_INSTALLER_P12 }}
       DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
       APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
       APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
@@ -113,10 +116,83 @@ jobs:
           path: ${{ runner.temp }}/window
           if-no-files-found: ignore
 
-      - name: Notarize
+      - name: Notarize the app
         run: |
           mac-import/apple-sign.sh notarize "mac-import/build/Hyperfocal Import.app"
           mac-import/apple-sign.sh check "mac-import/build/Hyperfocal Import.app"
+
+      - name: Build the installer package
+        run: mac-import/make_pkg.sh            # signed with the Developer ID Installer identity when there is one
+
+      - name: Notarize the installer
+        run: |
+          if [ -n "${INSTALLER_IDENTITY:-}" ]; then
+            mac-import/apple-sign.sh notarize mac-import/build/HyperfocalImport.pkg
+          else
+            echo "::warning::No DEVELOPER_ID_INSTALLER_P12 secret: HyperfocalImport.pkg is unsigned, so Gatekeeper will refuse it. The app inside is still signed and notarized."
+          fi
+          mac-import/apple-sign.sh check mac-import/build/HyperfocalImport.pkg
+
+      - name: Install the package like a user would
+        timeout-minutes: 10
+        run: |
+          app="/Applications/Hyperfocal Import.app"
+          # What an update finds: a copy from the old script installer in ~/Applications, and
+          # "Open when a card is inserted" pointing at it.
+          ditto "mac-import/build/Hyperfocal Import.app" "$HOME/Applications/Hyperfocal Import.app"
+          agent="$HOME/Library/LaunchAgents/com.au12.hyperfocal-import.inserted.plist"
+          mkdir -p "$(dirname "$agent")"
+          cat > "$agent" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>Label</key><string>com.au12.hyperfocal-import.inserted</string>
+            <key>ProgramArguments</key><array>
+              <string>$HOME/Applications/Hyperfocal Import.app/Contents/MacOS/HyperfocalImport</string>
+              <string>--inserted</string>
+            </array>
+            <key>StartOnMount</key><true/>
+          </dict></plist>
+          PLIST
+          plutil -lint "$agent"
+          echo "console user: $(stat -f %Su /dev/console), runner: $USER"
+
+          sudo installer -pkg mac-import/build/HyperfocalImport.pkg -target / -verboseR
+          sleep 4; pkill -x HyperfocalImport || true     # the installer opens the app when it finishes
+
+          test -x "$app/Contents/MacOS/HyperfocalImport"
+          test "$("$app/Contents/MacOS/HyperfocalImport" --version)" = "$VERSION"
+          codesign --verify --strict "$app"
+          [ "${SIGNED:-0}" = 1 ] && mac-import/apple-sign.sh check "$app"
+          pkgutil --pkgs | grep com.au12.hyperfocal-import
+          stat -f "%Su:%Sg %Lp %N" "$app"
+          if [ "$(stat -f %Su /dev/console)" = "$USER" ]; then
+            test ! -e "$HOME/Applications/Hyperfocal Import.app" || { echo "::error::the old copy in ~/Applications is still there"; exit 1; }
+            arg0=$(plutil -extract ProgramArguments.0 raw "$agent")
+            echo "agent runs: $arg0"
+            test "$arg0" = "$app/Contents/MacOS/HyperfocalImport" || { echo "::error::the card agent wasn't pointed at /Applications"; exit 1; }
+          else
+            echo "::notice::the runner's console user isn't $USER, so the per-user clean-up wasn't checked"
+          fi
+          launchctl bootout "gui/$(id -u)/com.au12.hyperfocal-import.inserted" 2>/dev/null || true
+          rm -f "$agent"
+          rm -rf "$HOME/Applications/Hyperfocal Import.app"
+
+      - name: Picture of the installer
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/installer"
+          open mac-import/build/HyperfocalImport.pkg
+          sleep 8
+          id=$(swift mac-import/pkg/window_id.swift Installer) && screencapture -x -o -l "$id" "$RUNNER_TEMP/installer/welcome.png"
+          pkill -x Installer || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer
+          path: ${{ runner.temp }}/installer
+          if-no-files-found: ignore
 
       - name: Package
         run: |
@@ -124,11 +200,14 @@ jobs:
           ditto "mac-import/build/Hyperfocal Import.app" "dist/HyperfocalImport/Hyperfocal Import.app"
           cp mac-import/install.sh mac-import/uninstall.sh dist/HyperfocalImport/
           (cd dist && ditto -c -k --keepParent HyperfocalImport HyperfocalImport.zip)
+          cp mac-import/build/HyperfocalImport.pkg dist/
 
       - uses: actions/upload-artifact@v4
         with:
           name: HyperfocalImport
-          path: dist/HyperfocalImport.zip
+          path: |
+            dist/HyperfocalImport.pkg
+            dist/HyperfocalImport.zip
 
       - name: Publish the import-latest pre-release
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -136,12 +215,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete import-latest --yes --cleanup-tag 2> /dev/null || true
-          gh release create import-latest dist/HyperfocalImport.zip \
+          gh release create import-latest dist/HyperfocalImport.pkg dist/HyperfocalImport.zip \
             --prerelease --latest=false --target "$GITHUB_SHA" \
             --title "Hyperfocal Import for Mac (latest build)" \
             --notes "Hyperfocal Import $VERSION, built from ${GITHUB_SHA::7}: the Mac app that files a card's RAW photos in the library, sends its JPEGs to Immich, and opens photos from Hyperfocal in your editor (Open in).
 
-          Install or update, in Terminal:
+          Download **HyperfocalImport.pkg** and open it. Or, in Terminal (downloads it and opens it):
 
           \`\`\`
           curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/mac-import/get.sh | bash

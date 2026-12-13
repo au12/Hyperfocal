@@ -29,16 +29,22 @@ macOS 13 or later, Apple Silicon or Intel.
 
 ## Install
 
-In Terminal:
+Download **[HyperfocalImport.pkg](https://github.com/au12/Hyperfocal/releases/download/import-latest/HyperfocalImport.pkg)**
+and open it. Or, in Terminal (downloads the same installer to ~/Downloads and opens it):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/au12/Hyperfocal/main/mac-import/get.sh | bash
 ```
 
-It goes to `~/Applications/Hyperfocal Import.app`. Run the same line to update; a copy
-that is open is asked to quit first, and does unless it is importing. If Hyperfocal
-Opener is installed, it is removed, and the folders and editors you allowed carry over.
-From a checkout instead (needs the Command Line Tools: `xcode-select --install`):
+The installer puts the app in `/Applications/Hyperfocal Import.app` and opens it when it's
+done. Install the same way to update: Installer asks you to quit a copy that is open (it
+won't quit while importing). An older copy in `~/Applications` from the previous
+script installer is removed, and so is Hyperfocal Opener; your settings, saved keys and
+the folders and editors you allowed carry over, and "Open when a card is inserted" is
+pointed at the new copy.
+
+Without the installer: the release's `HyperfocalImport.zip` holds the app and
+`install.sh`, or from a checkout (needs the Command Line Tools: `xcode-select --install`):
 
 ```sh
 git clone https://github.com/au12/Hyperfocal && Hyperfocal/mac-import/install.sh
@@ -302,7 +308,7 @@ asks you to update the app.
 The app's own program is also a command-line tool; it prints JSON.
 
 ```sh
-APP=~/Applications/Hyperfocal\ Import.app/Contents/MacOS/HyperfocalImport
+APP=/Applications/Hyperfocal\ Import.app/Contents/MacOS/HyperfocalImport
 "$APP" --plan /Volumes/EOS_DIGITAL        # where everything would go; changes nothing
 "$APP" --import /Volumes/EOS_DIGITAL      # import with the app's settings
 "$APP" --import /Volumes/EOS_DIGITAL --copies 1 --uploads 1   # one file at a time, to compare speeds
@@ -335,8 +341,9 @@ APP=~/Applications/Hyperfocal\ Import.app/Contents/MacOS/HyperfocalImport
 curl -fsSL https://raw.githubusercontent.com/au12/Hyperfocal/main/mac-import/uninstall.sh | bash
 ```
 
-It removes the app, its background item, its settings, its saved keys and what Open in
-was allowed. Photos are never touched; if some are still held on this Mac, they and the
+It removes the app (wherever it was installed; the installer's copy in `/Applications`
+belongs to the system, so it asks for your password), its background item, its settings,
+its saved keys and what Open in was allowed. Photos are never touched; if some are still held on this Mac, they and the
 record of them stay.
 
 ## Development
@@ -347,13 +354,17 @@ record of them stay.
 | `Sources/App` | the Mac parts: the window and its look (`Theme.swift`, after the web app's), mounting the share (NetFS), cards, the keychain, the background item, and taking links (`Links.swift`) |
 | `test.sh` | unit tests of the core (`Tests/main.swift`, `Tests/OpenInTests.swift`); runs on a Mac and on Linux |
 | `build.sh` | builds `build/Hyperfocal Import.app`, universal, ad-hoc signed |
+| `apple-sign.sh` | in CI: signs the app with the Developer ID and the hardened runtime, and notarizes and staples the app and the installer (skips itself without the signing secrets) |
+| `make_pkg.sh` | builds `build/HyperfocalImport.pkg` from the app: the installer's pages, backgrounds and scripts are in `pkg/` (`pkg/make_installer_art.py` redraws the backgrounds from the icon) |
 | `check.sh` | imports end to end from the command line into a scratch library and stand-in Immich and Hyperfocal (`Tests/mock_servers.py`): several uploads at once, uploads that are cut off, an Immich that goes away and comes back, a sleep in the middle, and a Hyperfocal that checks the copies, looks elsewhere, answers wrongly or can't answer |
 | `Tests/speed.sh` | measures one upload at a time against several, with the stand-in Immich behind a link of a given speed; a measurement, not a check |
 | `check-open.sh` | what links would do (`--check`) against a scratch library: a symlink out, a script, a missing file, an unmounted share, too-broad folders, apps by name, bundle identifier and path |
 | `check-mac.sh` | a card as macOS mounts it (a disk image), a full card several files at a time, a HEIF picture, and with `SHARE=1` a share that takes three copies at once (read back, and checked by a stand-in Hyperfocal that looks at the served folder), is dropped and mounted again, by an import and by a link, and goes away with copies under way |
 | `Tests/window.sh` | opens the app, imports through its window, sends it links and takes pictures (the two above are from it, with the tests' card) |
 
-`.github/workflows/mac-import.yml` runs all of them on every change to `mac-import/` and
-publishes `HyperfocalImport.zip` to the rolling `import-latest` pre-release that `get.sh`
-installs from. The app's version is `1.1.<build number>`; Hyperfocal's own releases don't
+`.github/workflows/mac-import.yml` runs all of them on every change to `mac-import/`, signs
+and notarizes the app, builds and notarizes the installer, installs it on the runner the way
+a user would (over an old copy in `~/Applications`), and publishes `HyperfocalImport.pkg`
+and `HyperfocalImport.zip` to the rolling `import-latest` pre-release that `get.sh`
+downloads from. The app's version is `1.1.<build number>`; Hyperfocal's own releases don't
 change it.
