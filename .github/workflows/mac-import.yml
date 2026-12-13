@@ -31,9 +31,19 @@ jobs:
   build:
     name: Test, build and publish
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 60
+    env:
+      # Developer ID signing + notarization (mac-import/apple-sign.sh); unsigned (ad-hoc) without them.
+      DEVELOPER_ID_APP_P12: ${{ secrets.DEVELOPER_ID_APP_P12 }}
+      DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+      APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+      APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+      APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Signing setup
+        run: mac-import/apple-sign.sh setup
 
       # First, and quick: every error in the Mac-only sources at once (they can't be
       # compiled anywhere but on a Mac, so this is where a change to them is first checked).
@@ -64,6 +74,7 @@ jobs:
         run: |
           mac-import/build.sh
           app="mac-import/build/Hyperfocal Import.app"
+          mac-import/apple-sign.sh app "$app"     # Developer ID + hardened runtime, when the secrets are set
           lipo "$app/Contents/MacOS/HyperfocalImport" -verify_arch arm64 x86_64
           codesign --verify --strict "$app"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$app/Contents/Info.plist" | grep -qx hyperfocal
@@ -101,6 +112,11 @@ jobs:
           name: window
           path: ${{ runner.temp }}/window
           if-no-files-found: ignore
+
+      - name: Notarize
+        run: |
+          mac-import/apple-sign.sh notarize "mac-import/build/Hyperfocal Import.app"
+          mac-import/apple-sign.sh check "mac-import/build/Hyperfocal Import.app"
 
       - name: Package
         run: |

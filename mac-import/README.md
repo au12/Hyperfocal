@@ -46,8 +46,8 @@ git clone https://github.com/au12/Hyperfocal && Hyperfocal/mac-import/install.sh
 
 The first time, macOS asks whether the app may read removable volumes (your cards) and
 network volumes (the share), and connect to devices on your local network (Immich and
-Hyperfocal). The app isn't notarized, so macOS asks these again after each update, and may
-ask for your login keychain's password before the app reads the Immich key.
+Hyperfocal). The app is signed with a Developer ID and notarized, so macOS remembers your answers
+across updates.
 
 ## Import a card: set up
 
