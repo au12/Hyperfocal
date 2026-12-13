@@ -464,6 +464,8 @@ print(o)
 mine = [d for d in o if d['path'] == '$MOUNT']
 assert rc == 0 and len(mine) == 1 and mine[0]['opens'] and 'not imported yet' in mine[0]['why'], o
 "
+  hdiutil detach "$MOUNT" >/dev/null
+  MOUNT=""
   # …and an empty card doesn't.
   hdiutil create -quiet -size 48m -fs "MS-DOS FAT32" -volname HFEMPTY "$T/empty.dmg"
   EMPTY=$(hdiutil attach "$T/empty.dmg" | awk -F'\t' '/\/Volumes\//{print $NF}' | tail -1)
@@ -475,8 +477,6 @@ mine = [d for d in o if d['path'] == '$EMPTY']
 assert rc == 0 and len(mine) == 1 and not mine[0]['opens'] and 'no photos' in mine[0]['why'], o
 "
   hdiutil detach "$EMPTY" -force >/dev/null 2>&1 || true
-  hdiutil detach "$MOUNT" >/dev/null
-  MOUNT=""
 
   AGENT_ON=1
   set +e; OUT=$(HFIMPORT_NO_KEYCHAIN=1 HFIMPORT_DISK_IMAGES_AS_CARDS=1 "$BIN" --open-on-insert on); RC=$?; set -e
