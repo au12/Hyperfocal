@@ -6,7 +6,7 @@
 
 <p align="center">
   Fast, self-hosted RAW photo culling and library management for Unraid and Docker.<br />
-  FastRawViewer-style viewing and culling, Excire-style library management, and XMP that the other apps can read.
+  Fastest viewing and culling, library management, and XMP that the other apps can read.
 </p>
 
 ![Hyperfocal library view](docs/screenshots/desktop-library.jpg)
