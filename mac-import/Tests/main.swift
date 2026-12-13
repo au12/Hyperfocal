@@ -2015,6 +2015,59 @@ do {
     expect(gone.deleted == 0 && gone.failed.count == 4, "deleting twice does nothing more")
 }
 
+section("what opens the app when a card goes in")
+do {
+    let state = Scratch("state")
+    let ledger = Ledger(path: joinPath(state.path, "imported.jsonl"))
+
+    let empty = Scratch("empty-card")
+    try! FileManager.default.createDirectory(atPath: joinPath(empty.path, "DCIM/100CANON"), withIntermediateDirectories: true)
+    let e = cardContents(root: empty.path, ledger: ledger, picturesToo: true)
+    expect(e.photos == 0 && !e.worthOpening, "a freshly formatted card doesn't open the app: \(e)")
+
+    let clips = Scratch("video-card")
+    clips.write("DCIM/100CANON/MVI_0001.MP4", filler(500))
+    clips.write("DCIM/100CANON/._IMG_0001.CR3", filler(100))
+    clips.write("MISC/x.JPG", jpegBytes(nil))
+    let c = cardContents(root: clips.path, ledger: ledger, picturesToo: true)
+    expect(c.photos == 0 && !c.worthOpening, "videos, hidden twins and photos outside DCIM don't either: \(c)")
+
+    let pics = Scratch("picture-card")
+    pics.write("DCIM/100CANON/IMG_0001.JPG", jpegBytes(ExifFields(make: "Canon", model: "Canon EOS R6", original: "2026:12:05 10:00:00")))
+    expect(!cardContents(root: pics.path, ledger: ledger, picturesToo: false).worthOpening, "pictures with no Immich to go to don't")
+    expect(cardContents(root: pics.path, ledger: ledger, picturesToo: true).firstNew == "DCIM/100CANON/IMG_0001.JPG", "with one, they do")
+
+    let card = Scratch("card")
+    makeCard(card)
+    let fresh = cardContents(root: card.path, ledger: ledger, picturesToo: false, now: fixedNow, zone: utc)
+    expect(fresh.worthOpening && fresh.firstNew == raw1 && fresh.photos == 4, "a card of new photos does, found at the first one: \(fresh)")
+
+    let lib = Scratch("lib")
+    _ = importCard(card.path, library: lib.path, ledger: ledger, hold: joinPath(state.path, "hold"))
+    let done = cardContents(root: card.path, ledger: ledger, picturesToo: false, now: fixedNow, zone: utc)
+    expect(!done.worthOpening && done.photos == 4, "once its RAW files are imported it doesn't: \(done)")
+    let pending = cardContents(root: card.path, ledger: ledger, picturesToo: true, now: fixedNow, zone: utc)
+    expect(pending.firstNew == jpg1, "unless pictures are still to go to Immich: \(pending)")
+    card.write("DCIM/100CANON/IMG_0009.CR3", cr3Bytes(ExifFields(make: "Canon", model: "Canon EOS R6", original: "2026:12:07 09:00:00")))
+    expect(cardContents(root: card.path, ledger: ledger, picturesToo: false, now: fixedNow, zone: utc).firstNew == "DCIM/100CANON/IMG_0009.CR3", "or a new photo was taken since")
+
+    let missing = cardContents(root: "/no/such/card-\(randomHex(6))", ledger: ledger, picturesToo: true)
+    expect(missing.unsure != nil && missing.worthOpening, "a card that can't be read opens the app rather than hide photos")
+    let late = cardContents(root: card.path, ledger: ledger, picturesToo: true, deadline: Date(timeIntervalSinceNow: -1))
+    expect(late.unsure != nil && late.worthOpening, "so does one that takes too long to look through")
+
+    // Looking only: the background item reads the history while the app may be writing it.
+    let busy = joinPath(state.path, "busy.jsonl")
+    let w = Ledger(path: busy)
+    let r = LedgerRecord(key: "k", kind: LedgerRecord.library, state: LedgerRecord.imported, name: "k", size: 1, dest: "x/k", hold: nil, sha256: nil, sha1: nil, asset: nil, at: 1, filed: nil, filedBy: nil, modified: nil)
+    for _ in 0..<300 { try! w.put(r) }
+    let before = (try? String(contentsOfFile: busy, encoding: .utf8))?.count ?? 0
+    expect(Ledger(path: busy, readOnly: true).count == 1, "read only, the history is still read")
+    expect(((try? String(contentsOfFile: busy, encoding: .utf8))?.count ?? 0) == before, "and its file isn't tidied")
+    _ = Ledger(path: busy)
+    expect(((try? String(contentsOfFile: busy, encoding: .utf8))?.count ?? 0) < before, "(which the app's own reading does)")
+}
+
 section("words")
 do {
     expect(formatBytes(0) == "0 bytes" && formatBytes(48_000) == "48 KB" && formatBytes(3_200_000) == "3.2 MB" && formatBytes(312_000_000) == "312 MB", "sizes")

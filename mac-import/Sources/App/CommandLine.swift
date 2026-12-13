@@ -5,6 +5,7 @@
 //   --library-check [--state FOLDER] [--no-ui]
 //                                     connect the library as set up (mounting its share) and try writing to it
 //   --open-on-insert on|off|status    the background item that opens the app when a card goes in
+//   --inserted --dry-run              what that item would do about each mounted volume, and why
 //   --check LINK [--state FOLDER]     what a hyperfocal:// link (Open in) would do; opens nothing
 //   --apps [PHOTO]                    the apps Open in finds, and the names each answers to
 
@@ -27,6 +28,7 @@ func runCommandLine(_ arguments: [String]) -> Int32 {
                   --library-check      Connect the library as set up (mounting its share), try writing to it, and how fast. --no-ui: never ask for a password.
                   --open-on-insert on|off|status
                                        The background item that opens the app when a card goes in.
+                  --inserted --dry-run What that item would do about each mounted volume right now, and why.
                   --check LINK         What a hyperfocal:// link from Hyperfocal's Open in would do. Opens nothing.
                   --apps [PHOTO]       The apps Open in finds, and the names each answers to.
             """)
@@ -50,7 +52,10 @@ func runCommandLine(_ arguments: [String]) -> Int32 {
     if arguments.first == "--volumes" {
         emit(
             Volumes.list().map { v in
-                ["path": v.path, "name": v.name, "capacity": v.capacity, "card": v.isCard, "readOnly": v.readOnly] as [String: Any]
+                [
+                    "path": v.path, "name": v.name, "capacity": v.capacity, "card": v.isCard, "readOnly": v.readOnly, "device": v.device ?? NSNull(),
+                    "diskImage": v.isDiskImage, "physical": v.isPhysical, "appeared": v.appeared.map { ISO8601DateFormatter().string(from: $0) } ?? NSNull(),
+                ] as [String: Any]
             })
         return 0
     }

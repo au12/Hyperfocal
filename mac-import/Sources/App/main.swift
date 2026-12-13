@@ -10,8 +10,18 @@ setvbuf(stdout, nil, _IOLBF, 0)
 
 let arguments = Array(CommandLine.arguments.dropFirst())
 
-// What the launch agent runs when a volume is mounted: open the app if it is a camera card.
+// What the launch agent runs when a volume is mounted: open the app if a camera card has
+// just gone in with photos to import. --dry-run: say what it would do, and do nothing.
 if arguments.first == "--inserted" {
+    if arguments.contains("--dry-run") {
+        let decisions = InsertAgent.decide(remember: false).map { d -> [String: Any] in
+            ["path": d.volume.path, "name": d.volume.name, "opens": d.opens, "why": d.why]
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: decisions, options: [.prettyPrinted, .sortedKeys]) {
+            print(String(decoding: data, as: UTF8.self))
+        }
+        exit(0)
+    }
     exit(InsertAgent.cardInserted())
 }
 

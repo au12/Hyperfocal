@@ -231,9 +231,17 @@ the server.
 ### Opening when a card goes in
 
 **Settings → General → Open Hyperfocal Import** adds a small background item that macOS
-starts whenever a disk is connected. It looks for a camera card (a volume with a `DCIM`
-folder) and opens the app on it; nothing keeps running in between. With **Start importing
+starts whenever a disk is connected. It opens the app only for a camera card (a real card
+or drive with a `DCIM` folder, which includes a camera that mounts as a drive) that has
+just gone in and holds at least one photo not yet imported: RAW files, and JPEG/HEIF when
+Immich is set up. Disk images (`.dmg` installers), shares, drives without `DCIM`, an empty
+card, a card whose photos are all imported, and a card that was already in when something
+else was mounted are left alone. Nothing keeps running in between. With **Start importing
 without asking** on as well, a card is imported as soon as it is read.
+
+Each decision is written to the log ("Card EOS_DIGITAL mounted: not opening the app, all
+474 photos on it are imported already."), and `HyperfocalImport --inserted --dry-run`
+(the program inside the app) says what it would do about each mounted volume right now.
 
 ## Open in your editor
 

@@ -442,13 +442,47 @@ if [[ "${AGENT:-}" == "1" ]]; then
   hdiutil create -quiet -size 48m -fs "MS-DOS FAT32" -volname HFCARD2 "$T/card2.dmg"
   MOUNT=$(hdiutil attach "$T/card2.dmg" | awk -F'\t' '/\/Volumes\//{print $NF}' | tail -1)
   cp -R "$T/src/DCIM" "$MOUNT/"
+  # A photo no history on this runner can know, so that the card has something to import.
+  head -c 3000 /dev/urandom > "$MOUNT/DCIM/100CANON/NEW_$RANDOM$RANDOM.CR2"
+
+  # What the item decides, without it: a disk image is never a card on its own…
+  set +e; OUT=$("$BIN" --inserted --dry-run); RC=$?; set -e
+  check "
+print(o)
+mine = [d for d in o if d['path'] == '$MOUNT']
+assert rc == 0 and len(mine) == 1 and not mine[0]['opens'] and 'disk image' in mine[0]['why'], o
+"
+  set +e; OUT=$("$BIN" --volumes); RC=$?; set -e
+  check "
+mine = [v for v in o if v['path'] == '$MOUNT']
+assert rc == 0 and len(mine) == 1 and mine[0]['diskImage'] and not mine[0]['physical'] and mine[0]['device'] and mine[0]['appeared'], o
+"
+  # …counted as one (as the checks do), a card that has just gone in with a new photo opens…
+  set +e; OUT=$(HFIMPORT_DISK_IMAGES_AS_CARDS=1 "$BIN" --inserted --dry-run); RC=$?; set -e
+  check "
+print(o)
+mine = [d for d in o if d['path'] == '$MOUNT']
+assert rc == 0 and len(mine) == 1 and mine[0]['opens'] and 'not imported yet' in mine[0]['why'], o
+"
+  # …and an empty card doesn't.
+  hdiutil create -quiet -size 48m -fs "MS-DOS FAT32" -volname HFEMPTY "$T/empty.dmg"
+  EMPTY=$(hdiutil attach "$T/empty.dmg" | awk -F'\t' '/\/Volumes\//{print $NF}' | tail -1)
+  mkdir -p "$EMPTY/DCIM/100CANON"
+  set +e; OUT=$(HFIMPORT_DISK_IMAGES_AS_CARDS=1 "$BIN" --inserted --dry-run); RC=$?; set -e
+  check "
+print(o)
+mine = [d for d in o if d['path'] == '$EMPTY']
+assert rc == 0 and len(mine) == 1 and not mine[0]['opens'] and 'no photos' in mine[0]['why'], o
+"
+  hdiutil detach "$EMPTY" -force >/dev/null 2>&1 || true
   hdiutil detach "$MOUNT" >/dev/null
   MOUNT=""
 
   AGENT_ON=1
-  set +e; OUT=$(HFIMPORT_NO_KEYCHAIN=1 "$BIN" --open-on-insert on); RC=$?; set -e
+  set +e; OUT=$(HFIMPORT_NO_KEYCHAIN=1 HFIMPORT_DISK_IMAGES_AS_CARDS=1 "$BIN" --open-on-insert on); RC=$?; set -e
   echo "$OUT"
   check "assert rc == 0 and o['on'] is True and os.path.exists(o['item']), o"
+  /usr/libexec/PlistBuddy -c "Print :EnvironmentVariables:HFIMPORT_DISK_IMAGES_AS_CARDS" "$HOME/Library/LaunchAgents/com.au12.hyperfocal-import.inserted.plist"
   launchctl print "gui/$(id -u)/com.au12.hyperfocal-import.inserted" 2>&1 | sed -n '1,12p' || true
 
   # Insert it: the item should open the app on the card.
@@ -466,6 +500,7 @@ if [[ "${AGENT:-}" == "1" ]]; then
   sleep 1
   hdiutil detach "$MOUNT" -force >/dev/null 2>&1 || true
   MOUNT=""
+  grep "mounted:" "$HOME/Library/Logs/Hyperfocal Import/import.log" | tail -5 || true
   [[ -n "$opened" ]] || { echo "The app wasn't opened by the background item within 30 seconds."; exit 1; }
   echo "::endgroup::"
 fi

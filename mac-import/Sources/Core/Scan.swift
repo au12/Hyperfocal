@@ -155,6 +155,60 @@ func scanSource(
     return (listing, items)
 }
 
+/// What a card holds for an import, looked at quickly: what decides whether inserting
+/// it opens the app.
+struct CardContents: Equatable {
+    /// RAW files, and pictures when they have somewhere to go.
+    var photos = 0
+    /// Of those, the first one the import history doesn't know (looking stops there).
+    var firstNew: String? = nil
+    /// The card couldn't be read, or took too long to look through. Counts as having
+    /// something: better to open than to leave photos on a card unseen.
+    var unsure: String? = nil
+
+    var worthOpening: Bool { firstNew != nil || unsure != nil }
+}
+
+/// Whether a card holds at least one photo that isn't imported yet. RAW files count;
+/// pictures (JPEG, HEIF) count when there is an Immich to send them to. A photo the
+/// history has imported, or holds on this Mac, doesn't. Reads only what it must: the
+/// listing, and capture dates until the first photo the history doesn't know.
+func cardContents(
+    root: String, ledger: Ledger, picturesToo: Bool, deadline: Date = .distantFuture, now: Date = Date(), zone: TimeZone = .current
+) -> CardContents {
+    var out = CardContents()
+    let listing: SourceListing
+    do {
+        listing = try listSource(root: root, isCancelled: { Date() > deadline })
+    } catch {
+        out.unsure = Date() > deadline ? "it took too long to look through" : "it couldn't be read"
+        return out
+    }
+    let photos = listing.files.filter { $0.kind == .raw || (picturesToo && $0.kind == .picture) }
+    out.photos = photos.count
+    for f in photos {
+        if Date() > deadline {
+            out.unsure = "it took too long to look through"
+            return out
+        }
+        let meta = MetadataReader.read(path: f.path)
+        let filed = filedDate(meta: meta, created: f.created, modified: f.modified, now: now, zone: zone)
+        let key = ledgerKey(name: f.name, size: f.size, filed: filed)
+        let r = ledger.record(kind: f.kind == .raw ? LedgerRecord.library : LedgerRecord.immich, key: key)
+        let known: Bool
+        switch r?.state {
+        case LedgerRecord.imported?: known = true
+        case LedgerRecord.held?: known = r?.hold.map(fileExists) ?? false
+        default: known = false
+        }
+        if !known {
+            out.firstNew = f.rel
+            return out
+        }
+    }
+    return out
+}
+
 /// Deletes imported photos from the card, and only those: each must still be the file
 /// that was imported (same size, same modification time). Returns how many went and
 /// what couldn't be deleted.

@@ -371,7 +371,7 @@ struct GeneralSettings: View {
             Section("When a card goes in") {
                 Toggle("Open Hyperfocal Import", isOn: Binding(get: { model.openOnInsert }, set: { model.setOpenOnInsert($0) }))
                 Toggle("Start importing without asking", isOn: $model.settings.autoImport)
-                Hint("Opening is done by a small background item that macOS starts whenever a disk is connected; it looks for a camera card and opens the app. Nothing keeps running in between.")
+                Hint("Opening is done by a small background item that macOS starts whenever a disk is connected. It opens the app only for a camera card (or a camera that mounts as a drive) that has just gone in with photos not yet imported: not for disk images, backup drives or an empty card. Nothing keeps running in between.")
             }
             Section("When an import is done") {
                 Toggle("Ask whether to delete the imported photos from the card", isOn: $model.settings.askDelete)

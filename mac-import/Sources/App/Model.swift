@@ -413,8 +413,18 @@ final class AppModel: ObservableObject {
 
     func refreshVolumes(selectNew: Bool, then: (() -> Void)? = nil) {
         let before = Set(volumes.map { $0.path })
+        let picturesToo = !settings.immichURL.trimmed.isEmpty
+        let ledger = self.ledger
         DispatchQueue.global(qos: .userInitiated).async {
             let now = Volumes.list()
+            // A card that has just gone in comes forward only when it has photos to import
+            // (as with the background item): not for a .dmg, a backup disk or an empty card.
+            var arrived: CardVolume? = nil
+            if selectNew, let card = now.first(where: { $0.isCard && $0.isPhysical && !before.contains($0.path) }) {
+                let contents = cardContents(root: card.path, ledger: ledger, picturesToo: picturesToo, deadline: Date(timeIntervalSinceNow: 20))
+                Log.shared.write("Card \(card.name) mounted: \(contents.worthOpening ? "showing it" : "nothing to import on it, so not showing it").")
+                if contents.worthOpening { arrived = card }
+            }
             DispatchQueue.main.async {
                 self.volumes = now
                 if let s = self.source, s.hasPrefix("/Volumes/"), !now.contains(where: { $0.path == s }), !isDirectory(s) {
@@ -425,7 +435,7 @@ final class AppModel: ObservableObject {
                         self.ejected = true
                     }
                 }
-                if selectNew, self.phase != .importing, self.phase != .reading, let card = now.first(where: { $0.isCard && !before.contains($0.path) }) {
+                if self.phase != .importing, self.phase != .reading, let card = arrived {
                     self.select(card.path, inserted: true)
                     self.bringForward()
                 }
