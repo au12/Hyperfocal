@@ -334,6 +334,8 @@ private enum FileColumns {
 struct FileTable: View {
     let destinations: [Destination]
     let rows: [FileRow]
+    /// The fewest stars that make a picture a favorite in Immich, when that is on.
+    let favoritesFrom: Int?
     var reveal: ((String) -> Void)? = nil
 
     var body: some View {
@@ -349,7 +351,7 @@ struct FileTable: View {
                 }
                 Section {
                     ForEach(rows) { row in
-                        FileRowView(row: row, favoritesFrom: model.settings.favoritesFrom)
+                        FileRowView(row: row, favoritesFrom: favoritesFrom)
                     }
                 } header: {
                     FileTableHeader(count: rows.count)
@@ -738,7 +740,7 @@ struct PreviewView: View {
             .padding(.top, 18)
             .padding(.bottom, 16)
             Hairline()
-            FileTable(destinations: model.overview.destinations, rows: model.rows, reveal: reveal)
+            FileTable(destinations: model.overview.destinations, rows: model.rows, favoritesFrom: model.settings.favoritesFrom, reveal: reveal)
         }
     }
 }
@@ -788,7 +790,7 @@ struct ImportingView: View {
         VStack(spacing: 0) {
             ProgressPanel(state: model.progress) { model.stopImport() }
             Hairline()
-            FileTable(destinations: [], rows: model.rows)
+            FileTable(destinations: [], rows: model.rows, favoritesFrom: model.settings.favoritesFrom)
         }
     }
 }
@@ -946,7 +948,7 @@ struct FinishedView: View {
             VStack(alignment: .leading, spacing: 0) {
                 report(s)
                 Hairline()
-                FileTable(destinations: [], rows: model.rows)
+                FileTable(destinations: [], rows: model.rows, favoritesFrom: model.settings.favoritesFrom)
             }
         } else {
             EmptyState(model: model)
