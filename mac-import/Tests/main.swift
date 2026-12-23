@@ -211,6 +211,28 @@ do {
     }
     expect(true, "damaged files are survived")
 
+    // The stars given in the camera.
+    for stars in 0...5 {
+        var f = fields
+        f.stars = stars
+        for (what, bytes) in [("CR2", tiffBytes(f)), ("big-endian TIFF", tiffBytes(f, little: false)), ("JPEG", jpegBytes(f)), ("CR3", cr3Bytes(f)), ("RAF", rafBytes(f))] {
+            let m = MetadataReader.read(MemoryBytes(bytes))
+            expect(m.rating == stars && m.original?.exif == "2019:01:22 19:30:26" && m.model == "Canon EOS 5DS R", "\(what) with \(stars) stars: \(m)")
+        }
+    }
+    expect(jpeg.rating == nil && bare.rating == nil && cr3.rating == nil && raf.rating == nil, "a file that says nothing about stars")
+    func rating(_ xml: String) -> Int? { xmpRating(Array(xml.utf8)) }
+    expect(rating("<rdf:Description xmp:CreatorTool='x'\n xmp:Rating=\"4\" xmp:Label=\"Red\">") == 4 && rating("<a xmp:Rating = '2'/>") == 2, "stars as an attribute")
+    expect(rating("<xmp:Rating> 3 </xmp:Rating>") == 3 && rating("<xmp:Rating>5.0</xmp:Rating>") == 5, "stars as an element")
+    expect(rating("<xmp:RatingPercent>75</xmp:RatingPercent><xmp:Rating>4</xmp:Rating>") == 4 && rating("<xmp:RatingPercent>4</xmp:RatingPercent>") == nil, "a percentage isn't stars")
+    expect(rating("<xmp:Rating>-1</xmp:Rating>") == nil && rating("<xmp:Rating>99</xmp:Rating>") == nil && rating("<xmp:Rating></xmp:Rating>") == nil && rating("<xmp:Rating/>") == nil, "a reject, nonsense and nothing aren't stars")
+    expect(rating("<xmp:Rating") == nil && rating("<xmp:Rating>") == nil && rating("<a xmp:Rating=") == nil && rating("") == nil, "a packet that is cut off")
+    var rated = fields
+    rated.stars = 3
+    for bytes in [tiffBytes(rated), jpegBytes(rated), cr3Bytes(rated), rafBytes(rated)] {
+        for cut in stride(from: 0, to: bytes.count, by: 7) { _ = MetadataReader.read(MemoryBytes(Array(bytes[..<cut]))) }
+    }
+
     expect(PhotoMeta(make: "Canon", model: "Canon EOS R6").camera == "Canon EOS R6", "camera: maker already in the model")
     expect(PhotoMeta(make: "RICOH IMAGING COMPANY, LTD.", model: "RICOH GR III").camera == "RICOH GR III", "camera: Ricoh")
     expect(PhotoMeta(make: "FUJIFILM", model: "X-T3").camera == "FUJIFILM X-T3", "camera: maker added")
@@ -243,6 +265,22 @@ if let samples = ProcessInfo.processInfo.environment["HFIMPORT_SAMPLES"], isDire
         let m = MetadataReader.read(path: path)
         expect(m.camera == k.camera, "\(k.file) camera: \(String(describing: m.camera))")
         expect(m.original?.exif == k.taken, "\(k.file) taken: \(String(describing: m.original?.exif))")
+        // Their cameras wrote "no stars" (0); the others say nothing about them.
+        if ["R6.CR3", "R.CR3", "5DSR.CR2", "1DX.CR2", "Z6.NEF", "A7M3.ARW", "GH5.RW2"].contains(k.file) {
+            expect(m.rating == 0, "\(k.file) stars: \(String(describing: m.rating))")
+            // The same file as its camera writes it when the photo is rated: one digit differs.
+            let zero = Array("<xmp:Rating>0<".utf8)
+            var bytes = Array(FileManager.default.contents(atPath: path)!.prefix(1 << 20))
+            if let at = bytes.indices.dropLast(zero.count).first(where: { bytes[$0] == zero[0] && bytes[$0..<$0 + zero.count].elementsEqual(zero) }) {
+                bytes[at + zero.count - 2] = 0x34
+                let there = MetadataReader.read(MemoryBytes(bytes))
+                expect(there.rating == 4 && there.original == m.original, "\(k.file) with 4 stars: \(String(describing: there.rating))")
+            } else {
+                expect(false, "\(k.file) has its stars where they were")
+            }
+        } else {
+            expect(m.rating == nil, "\(k.file) stars: \(String(describing: m.rating))")
+        }
     }
     print("  \(seen) real files read")
     let rules = FolderRules()
@@ -506,8 +544,10 @@ func makeCard(_ s: Scratch) {
     var r6late = r6
     r6late.original = "2026:12:06 00:10:00"
     let gr = ExifFields(make: "RICOH IMAGING COMPANY, LTD.", model: "RICOH GR III", modified: "2026:12:05 09:00:00", original: "2026:12:05 09:00:00")
-    s.write("DCIM/100CANON/IMG_0001.CR3", cr3Bytes(r6, padding: 5000))
-    s.write("DCIM/100CANON/IMG_0001.JPG", jpegBytes(r6, padding: 3000))
+    var rated = r6
+    rated.stars = 3
+    s.write("DCIM/100CANON/IMG_0001.CR3", cr3Bytes(rated, padding: 5000))
+    s.write("DCIM/100CANON/IMG_0001.JPG", jpegBytes(rated, padding: 3000))
     s.write("DCIM/100CANON/IMG_0002.CR3", cr3Bytes(r6b, padding: 5000))
     s.write("DCIM/100CANON/IMG_0003.CR3", cr3Bytes(r6late, padding: 5000))
     s.write("DCIM/100CANON/MVI_0004.MP4", filler(2000))
@@ -1951,6 +1991,61 @@ do {
     let sp = joinPath(state.path, "settings.json")
     try! settings.save(to: sp)
     expect(!Settings.load(from: sp).copySidecars, "and can be turned off")
+}
+
+// MARK: Favorites in Immich, from the stars given in the camera
+
+section("favorites from stars")
+do {
+    let card = Scratch("card")
+    func shot(_ n: Int, _ stars: Int?) -> ExifFields {
+        ExifFields(make: "Canon", model: "Canon EOS R6", original: "2026:12:05 10:00:0\(n)", stars: stars)
+    }
+    for n in 0...5 {
+        card.write("DCIM/100CANON/IMG_000\(n).CR3", cr3Bytes(shot(n, n)))
+        card.write("DCIM/100CANON/IMG_000\(n).JPG", jpegBytes(shot(n, n)))
+    }
+    card.write("DCIM/100CANON/IMG_0006.CR3", cr3Bytes(shot(6, 4)))
+    card.write("DCIM/100CANON/IMG_0006.jpg", jpegBytes(shot(6, 0)))  // only the RAW file has them
+    card.write("DCIM/100CANON/IMG_0007.CR3", cr3Bytes(shot(7, 5)))
+    card.write("DCIM/100CANON/IMG_0007.JPG", jpegBytes(shot(7, 2)))  // its own come first
+    card.write("DCIM/100CANON/IMG_0008.JPG", jpegBytes(shot(8, 3)))  // no RAW file
+    card.write("DCIM/101CANON/IMG_0005.JPG", jpegBytes(shot(9, nil)))  // another folder's IMG_0005 is another photo
+    let (_, items) = try! scanSource(root: card.path, rules: FolderRules(), now: fixedNow, zone: utc)
+    func favorites(_ least: Int?) -> [String] {
+        items.filter { $0.isFavorite(from: least) }.map { splitName($0.file.name).stem.suffix(1) + ($0.file.kind == .raw ? " RAW" : "") }.sorted()
+    }
+    expect(favorites(nil) == [], "turned off: none")
+    expect(favorites(1) == ["1", "2", "3", "4", "5", "6", "7", "8"], "1 star and up: \(favorites(1))")
+    expect(favorites(2) == ["2", "3", "4", "5", "6", "7", "8"], "2 stars and up: \(favorites(2))")
+    expect(favorites(3) == ["3", "4", "5", "6", "8"], "3 stars and up: \(favorites(3))")
+    expect(favorites(4) == ["4", "5", "6"], "4 stars and up: \(favorites(4))")
+    expect(favorites(5) == ["5"], "5 stars only: \(favorites(5))")
+    expect(favorites(0) == favorites(1), "a picture without stars never is one")
+
+    // Held pictures keep their stars, the RAW file's included, until they are delivered.
+    let state = Scratch("state")
+    let ledger = Ledger(path: joinPath(state.path, "imported.jsonl"))
+    _ = importCard(card.path, library: nil, ledger: ledger, hold: joinPath(state.path, "hold")) { options, _ in options.holdAlways = true }
+    let waiting = deliveryItems(ledger: Ledger(path: ledger.path), zone: utc)
+    let there = waiting.filter { $0.isFavorite(from: 4) }.map { $0.file.name }.sorted()
+    expect(waiting.count == 18 && there == ["IMG_0004.JPG", "IMG_0005.JPG", "IMG_0006.jpg"], "held, then delivered: \(there)")
+    // One held by a version that didn't note them: its own are read again.
+    var before = ledger.held.first { $0.name == "IMG_0004.JPG" }!
+    before.stars = nil
+    try! ledger.put(before)
+    expect(deliveryItems(ledger: Ledger(path: ledger.path), zone: utc).first { $0.file.name == "IMG_0004.JPG" }?.stars == 4, "held by an older version")
+
+    var s = Settings()
+    expect(!s.favoriteFromStars && s.favoriteStars == 1 && s.favoritesFrom == nil && s.engineOptions(home: "/Users/adam").favoritesFrom == nil, "off by default")
+    s.favoriteFromStars = true
+    s.favoriteStars = 3
+    let path = joinPath(state.path, "settings.json")
+    try! s.save(to: path)
+    expect(Settings.load(from: path) == s && s.engineOptions(home: "/Users/adam").favoritesFrom == 3, "saved, loaded, and given to the engine")
+    state.write("odd.json", Array(#"{"favoriteFromStars":true,"favoriteStars":9}"#.utf8))
+    expect(Settings.load(from: joinPath(state.path, "odd.json")).favoritesFrom == 5, "never more than 5")
+    expect(starsAndUp(1) == "1 star and up" && starsAndUp(2) == "2 stars and up" && starsAndUp(5) == "5 stars", "in words")
 }
 
 // MARK: Reaching the share

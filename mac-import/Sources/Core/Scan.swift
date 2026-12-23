@@ -36,6 +36,15 @@ struct Item {
     var held: LedgerRecord? = nil
     /// A RAW file's sidecars (.xmp, .dop) beside it, which go where it goes (see Sidecars.swift).
     var sidecars: [SourceFile] = []
+    /// The stars it was given in the camera. For a picture shot together with a RAW file:
+    /// its own, or the RAW file's when it has none.
+    var stars: Int? = nil
+
+    /// Whether it becomes a favorite in Immich when that takes at least this many stars (nil: never).
+    func isFavorite(from least: Int?) -> Bool {
+        guard route == .immich, let least = least, let stars = stars else { return false }
+        return stars >= max(least, 1)
+    }
 }
 
 struct SourceListing {
@@ -150,9 +159,27 @@ func scanSource(
         }
         var item = Item(file: f, meta: meta, filed: filed, route: route, key: ledgerKey(name: f.name, size: f.size, filed: filed))
         item.sidecars = carsOf[f.path] ?? []
+        item.stars = meta.rating
         items.append(item)
     }
+    shareStars(&items)
     return (listing, items)
+}
+
+/// IMG_0001.CR3 and IMG_0001.JPG in one folder are one shot: a picture without stars of
+/// its own takes its RAW file's.
+private func shareStars(_ items: inout [Item]) {
+    func shot(_ f: SourceFile) -> String {
+        joinPath((f.path as NSString).deletingLastPathComponent, splitName(f.name).stem.lowercased())
+    }
+    var ofRAW: [String: Int] = [:]
+    for item in items where item.file.kind == .raw {
+        if let stars = item.stars, stars > 0 { ofRAW[shot(item.file)] = max(stars, ofRAW[shot(item.file)] ?? 0) }
+    }
+    guard !ofRAW.isEmpty else { return }
+    for i in items.indices where items[i].file.kind == .picture && (items[i].stars ?? 0) == 0 {
+        if let stars = ofRAW[shot(items[i].file)] { items[i].stars = stars }
+    }
 }
 
 /// What a card holds for an import, looked at quickly: what decides whether inserting

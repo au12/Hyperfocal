@@ -324,9 +324,11 @@ final class ImmichClient {
     }
 
     /// Uploads one file. Returns Immich's id for it and whether Immich already had it.
+    /// `favorite`: it is a favorite from the start (which takes no more than the permission
+    /// to upload; changing it later would).
     /// `watch` hears how much of it has been sent, about ten times a second.
     func upload(
-        name: String, data: Data, sha1: String, created: Date, modified: Date, watch: ((Int64) -> HTTPWatch)? = nil
+        name: String, data: Data, sha1: String, created: Date, modified: Date, favorite: Bool = false, watch: ((Int64) -> HTTPWatch)? = nil
     ) throws -> (asset: String, duplicate: Bool) {
         // Immich before 4.0 requires the two device fields; 4.0 dropped them and ignores them.
         func attempt(deviceFields: Bool) throws -> HTTPResponse {
@@ -338,6 +340,7 @@ final class ImmichClient {
             }
             fields.append(("fileCreatedAt", ImmichClient.stamped(created)))
             fields.append(("fileModifiedAt", ImmichClient.stamped(modified)))
+            if favorite { fields.append(("isFavorite", "true")) }
             var r = request("POST", "assets")
             r.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
             r.setValue(sha1, forHTTPHeaderField: "x-immich-checksum")

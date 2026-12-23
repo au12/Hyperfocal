@@ -349,7 +349,7 @@ struct FileTable: View {
                 }
                 Section {
                     ForEach(rows) { row in
-                        FileRowView(row: row)
+                        FileRowView(row: row, favoritesFrom: model.settings.favoritesFrom)
                     }
                 } header: {
                     FileTableHeader(count: rows.count)
@@ -485,16 +485,18 @@ struct FileStatus {
 
     private static let goneBefore = "It was imported and verified before, and is no longer where it was put. It is left alone."
 
-    static func of(_ row: FileRow) -> FileStatus {
+    /// `favoritesFrom`: the fewest stars that make a picture a favorite in Immich, when that is on.
+    static func of(_ row: FileRow, favoritesFrom: Int?) -> FileStatus {
         if let r = row.result {
             switch r.outcome {
             case .imported:
                 return FileStatus(symbol: "checkmark.circle.fill", tone: .good, text: "Imported", place: r.detail + sidecarNote(row.item))
             case .uploaded:
+                let place = r.favorite ? favoritePlace(row.item) : "Immich"
                 if r.verified {
-                    return FileStatus(symbol: "checkmark.circle.fill", tone: .good, text: "Uploaded", place: "Immich")
+                    return FileStatus(symbol: "checkmark.circle.fill", tone: .good, text: "Uploaded", place: place)
                 }
-                return FileStatus(symbol: "checkmark.circle", tone: .warn, text: "Uploaded, not confirmed", place: "Immich", help: r.detail)
+                return FileStatus(symbol: "checkmark.circle", tone: .warn, text: "Uploaded, not confirmed", place: place, help: r.detail)
             case .present:
                 return FileStatus(symbol: "checkmark.circle", tone: .quiet, text: "Already there", place: r.detail)
             case .rejected:
@@ -517,7 +519,7 @@ struct FileStatus {
         case .unchecked(let dest):
             return FileStatus(symbol: "circle.dashed", tone: .fresh, text: "New (library not checked)", place: dest)
         case .upload:
-            return FileStatus(symbol: "circle", tone: .fresh, text: "New", place: "Immich")
+            return FileStatus(symbol: "circle", tone: .fresh, text: "New", place: row.item.isFavorite(from: favoritesFrom) ? favoritePlace(row.item) : "Immich")
         case .present(let path):
             return FileStatus(symbol: "checkmark.circle", tone: .quiet, text: "Already there", place: path)
         case .rejected(let path):
@@ -539,8 +541,14 @@ private func sidecarNote(_ item: Item) -> String {
     return " + " + item.sidecars.map { "." + splitName($0.name).ext.lowercased() }.joined(separator: ", ")
 }
 
+/// "Immich, favorite ★★★": a picture that is a favorite there for its stars.
+private func favoritePlace(_ item: Item) -> String {
+    "Immich, favorite " + String(repeating: "★", count: min(max(item.stars ?? 0, 0), 5))
+}
+
 struct FileRowView: View {
     let row: FileRow
+    let favoritesFrom: Int?
     @State private var hovering = false
 
     private var taken: String {
@@ -555,7 +563,7 @@ struct FileRowView: View {
     }
 
     var body: some View {
-        let status = FileStatus.of(row)
+        let status = FileStatus.of(row, favoritesFrom: favoritesFrom)
         HStack(spacing: 10) {
             Image(systemName: status.symbol)
                 .font(.system(size: 12, weight: .medium))
@@ -645,11 +653,19 @@ struct PreviewView: View {
         return "\(plural(o.work, "photo")) to import from \(model.sourceName)"
     }
 
+    /// Pictures that will be favorites in Immich. (Counted here, so a change in Settings shows at once.)
+    private var favorites: Int {
+        guard let least = model.settings.favoritesFrom, model.overview.toImmich > 0 else { return 0 }
+        return model.rows.filter { $0.planned == .upload && $0.item.isFavorite(from: least) }.count
+    }
+
     private var chips: [ChipInfo] {
         let o = model.overview
+        let favorites = self.favorites
         var out: [ChipInfo] = []
         if o.toLibrary > 0 { out.append(ChipInfo(id: "library", text: "\(o.toLibrary) RAW to the library", symbol: "folder", tint: Theme.text)) }
         if o.toImmich > 0 { out.append(ChipInfo(id: "immich", text: "\(plural(o.toImmich, "picture")) to Immich", symbol: "photo", tint: Theme.text)) }
+        if favorites > 0 { out.append(ChipInfo(id: "favorites", text: plural(favorites, "favorite"), symbol: "heart", tint: Theme.text)) }
         if o.bytes > 0 { out.append(ChipInfo(id: "bytes", text: formatBytes(o.bytes))) }
         if o.already > 0 { out.append(ChipInfo(id: "already", text: "\(o.already) already imported", symbol: "checkmark")) }
         if o.rejected > 0 { out.append(ChipInfo(id: "rejected", text: "\(o.rejected) rejected in Hyperfocal", symbol: "xmark")) }
@@ -817,7 +833,7 @@ struct FinishedView: View {
             out.append(SummaryLine(symbol: "doc.badge.gearshape", color: Theme.positive, text: "\(plural(s.sidecars, "sidecar")) (.xmp, .dop) copied with \(s.sidecars == 1 ? "its photo" : "their photos")"))
         }
         if s.count(.uploaded) > 0 {
-            out.append(SummaryLine(symbol: "checkmark.circle.fill", color: Theme.positive, text: "\(plural(s.count(.uploaded), "picture")) uploaded to Immich"))
+            out.append(SummaryLine(symbol: "checkmark.circle.fill", color: Theme.positive, text: "\(plural(s.count(.uploaded), "picture")) uploaded to Immich\(s.favorites > 0 ? ", \(s.favorites) as \(s.favorites == 1 ? "a favorite" : "favorites")" : "")"))
         }
         if s.count(.held) > 0 {
             out.append(SummaryLine(symbol: "tray.full", color: Theme.info, text: "\(plural(s.count(.held), "photo")) held on this Mac, to be sent when the server can be reached"))

@@ -85,7 +85,8 @@ Settings opens the first time you open the app (later: **⌘,**).
    address and password: it then checks each copy on the server, so RAW photos cross
    the network once instead of twice (see [How fast it goes](#how-fast-it-goes)), and
    looks for the new photos as soon as an import is done. **Test** says whether your
-   Hyperfocal can check copies.
+   Hyperfocal can check copies. **Favorites in Immich** is here too (see
+   [Favorites from the camera's stars](#favorites-from-the-cameras-stars)).
 4. **General.** Whether the app opens when a card goes in, whether it starts importing
    without asking, and what happens afterwards.
 
@@ -181,6 +182,24 @@ on (Settings → Folders; it is on by default):
   editor adds while they wait, and deliver them with the photo.
 - Deleting from the card takes the sidecars that were copied along with their photos;
   a sidecar without a photo stays.
+
+### Favorites from the camera's stars
+
+Rate photos in the camera, and their JPEGs arrive in Immich as favorites. Turn on **Mark
+pictures rated in the camera as favorites** (Settings → Immich & Hyperfocal; it is off by
+default) and choose the fewest stars that count: **1 star and up** takes every rated
+picture, **3 stars and up** those with 3, 4 or 5, and **5 stars** only those with five.
+
+- The stars are read from the photo itself, where Canon, Nikon, Sony and Panasonic
+  cameras write them (`xmp:Rating`).
+- A JPEG shot together with a RAW photo (`IMG_0001.JPG` beside `IMG_0001.CR3`) takes the
+  RAW's stars when it has none of its own. A JPEG without a RAW photo goes by its own.
+- The preview says which pictures will be favorites, and the summary how many are.
+- It applies to pictures as they are uploaded. What is already in Immich isn't changed,
+  so rate before you import: a picture rated after it was imported is skipped as already
+  there.
+- Held pictures keep their stars, and the setting at the time of delivery decides.
+- The API key needs nothing more than `asset.upload`.
 
 ### Which date files a photo
 
@@ -329,6 +348,7 @@ APP=/Applications/Hyperfocal\ Import.app/Contents/MacOS/HyperfocalImport
 "$APP" --import /Volumes/EOS_DIGITAL --copies 1 --uploads 1   # one file at a time, to compare speeds
 "$APP" --import /Volumes/EOS_DIGITAL --read-back              # read every copy back, even if Hyperfocal could check it
 "$APP" --import /Volumes/EOS_DIGITAL --no-sidecars            # leave .xmp and .dop sidecars behind
+"$APP" --import /Volumes/EOS_DIGITAL --favorites 3            # favorites in Immich from 3 stars up (0: none)
 "$APP" --deliver                          # send what is held on this Mac
 "$APP" --library-check                    # mount the library as set up, try writing to it, and how fast
 "$APP" --immich-check                     # try Immich's address and API key, as the Test button does

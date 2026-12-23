@@ -46,7 +46,7 @@ URL="http://127.0.0.1:$(head -1 "$T/port")"
 
 settings() { # autoImport askDelete [library folder] [more JSON, starting with a comma]
   cat > "$STATE/settings.json" <<JSON
-{"libraryPath": "${3:-$T/Photo/Library}", "immichURL": "$URL", "hyperfocalURL": "$URL", "autoImport": $1, "askDelete": $2, "ejectWhenDone": ${EJECT:-false}, "holdFolder": "$T/hold"${4:-}}
+{"libraryPath": "${3:-$T/Photo/Library}", "immichURL": "$URL", "hyperfocalURL": "$URL", "autoImport": $1, "askDelete": $2, "ejectWhenDone": ${EJECT:-false}, "holdFolder": "$T/hold", "favoriteFromStars": true, "favoriteStars": 3${4:-}}
 JSON
 }
 launch() { open "$APP" --env HFIMPORT_IMMICH_KEY=secret --env HFIMPORT_NO_KEYCHAIN=1 --args "$@"; }
@@ -94,6 +94,9 @@ done
 uploaded=$(curl -fsS "$URL/__state" | python3 -c 'import json,sys; s=json.load(sys.stdin); print(len(s["assets"]), s["calls"]["rescan"])')
 echo "Immich assets and rescans: $uploaded"
 [[ "$uploaded" == "2 1" ]] || { echo "::error::The window's import should upload 2 pictures and ask Hyperfocal once, got: $uploaded"; FAILED=1; }
+favorites=$(curl -fsS "$URL/__state" | python3 -c 'import json,sys; s=json.load(sys.stdin); print(*[a["name"] for a in s["assets"] if a["fields"].get("isFavorite") == "true"])')
+echo "Favorites in Immich: $favorites"
+[[ "$favorites" == "IMG_0001.JPG" ]] || { echo "::error::The window's import should make IMG_0001.JPG (three stars) a favorite, got: $favorites"; FAILED=1; }
 checked=$(curl -fsS "$URL/__state" | python3 -c 'import json,sys; s=json.load(sys.stdin); print(len([c for c in s["checksums"] if c[1] == 200]))')
 echo "Copies Hyperfocal checked (and the look for the library): $checked"
 [[ "$checked" == "5" ]] || { echo "::error::The window's import should have Hyperfocal check its 4 copies, got: $checked"; FAILED=1; }

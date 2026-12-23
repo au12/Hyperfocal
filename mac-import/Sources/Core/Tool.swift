@@ -40,6 +40,7 @@ let toolHelp = """
                            Where the library is inside Hyperfocal's photo folder, when Hyperfocal looks at a folder above it.
       --read-back          Read every copy back over the network, even when Hyperfocal could check it on the server.
       --no-sidecars        Leave RAW photos' sidecars (.xmp, .dop) behind instead of copying them with their photos.
+      --favorites STARS    Pictures rated in the camera with at least this many stars (1 to 5) become favorites in Immich. 0: none do.
       --hold               Import to this Mac and deliver later.
       --hold-if-unreachable, --hold-if-slow
       --hold-folder FOLDER Where held photos wait.
@@ -76,7 +77,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
     var flags: Set<String> = []
     let valued: Set<String> = [
         "--library", "--immich", "--immich-key", "--hyperfocal", "--hyperfocal-password", "--hold-folder", "--state", "--slow-rate", "--slow-after",
-        "--slow-left", "--now", "--zone", "--copies", "--uploads", "--reconnect", "--asleep-file", "--hyperfocal-folder",
+        "--slow-left", "--now", "--zone", "--copies", "--uploads", "--reconnect", "--asleep-file", "--hyperfocal-folder", "--favorites",
     ]
     let plain: Set<String> = ["--hold", "--hold-if-unreachable", "--hold-if-slow", "--include-gone", "--delete", "--read-back", "--no-sidecars"]
     while !args.isEmpty {
@@ -129,6 +130,14 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
     if let f = options["--hold-folder"] { settings.holdFolder = f }
     if flags.contains("--hold") { settings.holdAlways = true }
     if flags.contains("--no-sidecars") { settings.copySidecars = false }
+    if let v = options["--favorites"] {
+        guard let stars = Int(v), (0...5).contains(stars) else {
+            out("--favorites needs a number of stars from 1 to 5, or 0 for none.")
+            return 2
+        }
+        settings.favoriteFromStars = stars > 0
+        settings.favoriteStars = max(stars, 1)
+    }
     let zone = options["--zone"].flatMap { TimeZone(identifier: $0) } ?? .current
     let now = options["--now"].flatMap { Double($0) }.map { Date(timeIntervalSince1970: $0) } ?? Date()
     let ledger = Ledger(path: ledgerPath(state))
@@ -194,7 +203,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
         for (k, v) in summary.counts { counts[k.rawValue] = v }
         var object: [String: Any] = [
             "results": zip(items, summary.results).map { item, r in
-                ["rel": item.file.rel, "name": item.file.name, "outcome": r.outcome.rawValue, "detail": r.detail, "verified": r.verified] as [String: Any]
+                ["rel": item.file.rel, "name": item.file.name, "outcome": r.outcome.rawValue, "detail": r.detail, "verified": r.verified, "favorite": r.favorite] as [String: Any]
             },
             "counts": counts,
             "folders": Dictionary(uniqueKeysWithValues: summary.folders.map { ($0.folder, $0.count) }),
@@ -207,6 +216,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
         object["checkedOnServer"] = summary.checkedOnServer
         object["readBack"] = summary.readBack
         object["sidecars"] = summary.sidecars
+        object["favorites"] = summary.favorites
         if let p = summary.rescanProblem { object["rescanProblem"] = p }
         for (k, v) in extra { object[k] = v }
         return jsonString(object)
@@ -240,7 +250,8 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
                 return [
                     "rel": item.file.rel, "name": item.file.name, "kind": item.file.kind.rawValue, "size": item.file.size, "camera": item.meta.camera ?? "",
                     "filed": item.filed.time.exif, "filedBy": item.filed.source.rawValue, "folder": folder, "plan": what, "detail": detail,
-                    "sidecars": item.sidecars.map { $0.name },
+                    "sidecars": item.sidecars.map { $0.name }, "stars": item.stars ?? 0,
+                    "favorite": p == .upload && item.isFavorite(from: settings.favoritesFrom),
                 ]
             }
             var object: [String: Any] = ["source": scan.listing.root, "scanned": scan.listing.scanned, "files": files, "counts": counts]

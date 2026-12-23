@@ -148,6 +148,7 @@ One Mac app with two jobs. The full guide is in [mac-import/README.md](mac-impor
 Put a card in. RAW photos are filed in the library by the date they were taken (`2026/1205`, or per camera, such as `2026/GRIII/12`). JPEGs go to Immich, and videos stay on the card.
 
 - It shows where every file will go first, proves each copy against the card, never replaces a file, and never brings back a photo you rejected.
+- It can mark JPEGs as favorites in Immich by the stars you gave them in the camera, from as many stars as you choose.
 - It remounts the library's share if it has dropped. If the server is slow or away, it can hold the import on the laptop and deliver it later.
 - Afterwards it asks whether to clear the imported photos off the card (default No), and tells Hyperfocal to look for them.
 

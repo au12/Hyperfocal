@@ -720,6 +720,44 @@ assert '2026/1206/IMG_0003.CR3.dop' in lib and '2026/1206/IMG_0003.xmp' in lib a
 "
 echo "::endgroup::"
 
+echo "::group::pictures rated in the camera become favorites in Immich"
+# (On the card IMG_0001 has three stars, and R0000001 has none.)
+for version in 3 4 4-strict; do
+  new_world
+  start_server --immich-version "$version"
+  tool --plan "$T/card" --library "$LIB" --immich "$URL" --favorites 3
+  check "assert {f['name']: f['favorite'] for f in o['files'] if f['plan'] == 'upload'} == {'IMG_0001.JPG': True, 'R0000001.JPG': False}, o['files']"
+  tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --favorites 3
+  check "
+assert rc == 0 and counts == {'imported': 4, 'uploaded': 2, 'ignored': 2} and o['favorites'] == 1, ('$version', counts, o)
+assert {a['name']: a['fields'].get('isFavorite') for a in immich['assets']} == {'IMG_0001.JPG': 'true', 'R0000001.JPG': None}, immich['assets']
+assert by('DCIM/100CANON/IMG_0001.JPG', 'favorite') is True and by('DCIM/100RICOH/R0000001.JPG', 'favorite') is False
+assert any('1 picture uploaded as a favorite in Immich (3 stars and up)' in l for l in o['log']), o['log']
+"
+  stop_server
+done
+echo "— four stars asked for, or none: no favorites"
+for least in 4 0; do
+  new_world
+  start_server
+  tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --favorites "$least"
+  check "assert rc == 0 and o['favorites'] == 0 and len(immich['assets']) == 2 and not any('isFavorite' in a['fields'] for a in immich['assets']), immich['assets']"
+  stop_server
+done
+echo "— the setting made in the app; held first, then delivered"
+new_world
+start_server
+mkdir -p "$T/state"
+echo '{"favoriteFromStars": true, "favoriteStars": 2}' > "$T/state/settings.json"
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --hold
+check "assert rc == 0 and counts['held'] == 6 and immich['assets'] == [], counts"
+tool --deliver --library "$LIB" --immich "$URL" --immich-key secret
+check "assert rc == 0 and o['favorites'] == 1 and [a['name'] for a in immich['assets'] if a['fields'].get('isFavorite') == 'true'] == ['IMG_0001.JPG'], (o, immich['assets'])"
+stop_server
+tool --plan "$T/card" --favorites 6
+check "assert rc == 2 and '1 to 5' in o, o"
+echo "::endgroup::"
+
 echo "::group::settings made in the app apply to the command line"
 new_world
 start_server

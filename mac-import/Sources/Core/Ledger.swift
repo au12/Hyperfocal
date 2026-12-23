@@ -33,6 +33,9 @@ struct LedgerRecord: Codable, Equatable {
     var filedBy: String?
     /// The original file's modification time (kept for a held picture's upload).
     var modified: Double?
+    /// A held picture's stars, which may be its RAW file's: they decide when it is
+    /// delivered whether it becomes a favorite in Immich.
+    var stars: Int? = nil
 
     static let library = "library"
     static let immich = "immich"

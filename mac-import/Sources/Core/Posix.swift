@@ -239,3 +239,8 @@ func formatDuration(_ seconds: Double) -> String {
 func plural(_ n: Int, _ one: String, _ many: String? = nil) -> String {
     n == 1 ? "1 \(one)" : "\(n) \(many ?? one + "s")"
 }
+
+/// "1 star and up", "3 stars and up", "5 stars": the photos that many stars take in.
+func starsAndUp(_ least: Int) -> String {
+    least >= 5 ? "5 stars" : "\(plural(max(least, 1), "star")) and up"
+}

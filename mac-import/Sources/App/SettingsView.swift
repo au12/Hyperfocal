@@ -289,6 +289,16 @@ struct ServerSettings: View {
                 Hint("Make the key in Immich under Account Settings → API Keys. It only needs the permission asset.upload. It is kept in your keychain.")
                 TestRow(model: model, name: "immich", enabled: !model.settings.immichURL.trimmed.isEmpty) { model.testImmich() }
             }
+            Section("Favorites in Immich") {
+                Toggle("Mark pictures rated in the camera as favorites", isOn: $model.settings.favoriteFromStars)
+                Picker("Rated", selection: $model.settings.favoriteStars) {
+                    ForEach(1...5, id: \.self) { stars in
+                        Text(String(repeating: "★", count: stars) + "  " + starsAndUp(stars)).tag(stars)
+                    }
+                }
+                .disabled(!model.settings.favoriteFromStars)
+                Hint("Goes by the stars you gave a photo in the camera. A JPEG shot together with a RAW photo takes the RAW's stars when it has none of its own. Applies to pictures as they are uploaded; what is already in Immich isn't changed.")
+            }
             Section("Hyperfocal") {
                 TextField("Address", text: $model.settings.hyperfocalURL, prompt: Text("http://10.0.10.5:8080"))
                 SecureField("Password", text: $model.hyperfocalPassword, prompt: Text("only if Hyperfocal has one"))
