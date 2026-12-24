@@ -99,6 +99,11 @@ head -c 3000 /dev/urandom > "$MOUNT/DCIM/100CANON/NODATE.CR2"
 touch -t 202311141000 "$MOUNT/DCIM/100CANON/NODATE.CR2"
 if command -v SetFile >/dev/null 2>&1; then SetFile -d "11/14/2023 10:00:00" "$MOUNT/DCIM/100CANON/NODATE.CR2" || true; fi
 ls -lU "$MOUNT/DCIM/100CANON" || true
+# Protected in the camera: the card's own read-only mark, seen again after mounting it anew.
+chflags uchg "$MOUNT/DCIM/100RICOH/R0000001.DNG" "$MOUNT/DCIM/100RICOH/R0000001.JPG"
+hdiutil detach "$MOUNT" >/dev/null
+MOUNT=$(hdiutil attach "$T/card.dmg" | awk -F'\t' '/\/Volumes\//{print $NF}' | tail -1)
+ls -lO "$MOUNT/DCIM/100RICOH"
 
 set +e; OUT=$("$BIN" --volumes); RC=$?; set -e
 check "
@@ -120,8 +125,9 @@ python3 Tests/mock_servers.py --port 0 --store "$T/immich" > "$T/port" &
 SERVER_PID=$!
 for _ in $(seq 100); do [[ -s "$T/port" ]] && break; sleep 0.1; done
 URL="http://127.0.0.1:$(head -1 "$T/port")"
-tool --import "$MOUNT" --library "$LIB" --immich "$URL" --immich-key secret --delete
+tool --import "$MOUNT" --library "$LIB" --immich "$URL" --immich-key secret --favorite-protected --delete
 check "
+assert o['favorites'] == 1 and [a['name'] for a in immich['assets'] if a['fields'].get('isFavorite') == 'true'] == ['R0000001.JPG'], (o, immich)
 assert rc == 0 and o['counts'] == {'imported': 5, 'uploaded': 2, 'ignored': 2}, o['counts']
 assert o['deleted'] == 7 and o['notDeleted'] == [], o
 left = [p for p in tree('$MOUNT') if not any(part.startswith('.') for part in p.split('/'))]

@@ -36,6 +36,8 @@ struct LedgerRecord: Codable, Equatable {
     /// A held picture's stars, which may be its RAW file's: they decide when it is
     /// delivered whether it becomes a favorite in Immich.
     var stars: Int? = nil
+    /// The same for a held picture that was protected in the camera.
+    var protected: Bool? = nil
 
     static let library = "library"
     static let immich = "immich"

@@ -754,6 +754,19 @@ check "assert rc == 0 and counts['held'] == 6 and immich['assets'] == [], counts
 tool --deliver --library "$LIB" --immich "$URL" --immich-key secret
 check "assert rc == 0 and o['favorites'] == 1 and [a['name'] for a in immich['assets'] if a['fields'].get('isFavorite') == 'true'] == ['IMG_0001.JPG'], (o, immich['assets'])"
 stop_server
+echo "— protected in the camera, a GR III's pair and an R6's picture with too few stars; and the card can still be cleared"
+lock() { if [[ "$(uname)" == Darwin ]]; then chflags uchg "$@"; else chmod a-w "$@"; fi; }
+new_world
+start_server
+lock "$T/card/DCIM/100RICOH/R0000001.DNG" "$T/card/DCIM/100RICOH/R0000001.JPG" "$T/card/DCIM/100CANON/IMG_0001.JPG"
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --favorites 5 --favorite-protected --delete
+check "
+assert rc == 0 and o['favorites'] == 2 and sorted(a['name'] for a in immich['assets'] if a['fields'].get('isFavorite') == 'true') == ['IMG_0001.JPG', 'R0000001.JPG'], (o, immich['assets'])
+assert any('(5 stars, or protected in the camera)' in l for l in o['log']), o['log']
+assert o['deleted'] == 6 and o['notDeleted'] == [], o
+"
+stop_server
+new_world
 tool --plan "$T/card" --favorites 6
 check "assert rc == 2 and '1 to 5' in o, o"
 echo "::endgroup::"

@@ -51,6 +51,9 @@ struct FileStat {
     var created: Date?
     /// Modification time to the nanosecond, to tell whether a file changed.
     var mtimeNanos: Int64
+    /// Whether it is locked, which is how macOS shows a card's read-only mark: what
+    /// cameras set on a photo that is protected in the camera.
+    var locked = false
 }
 
 /// lstat: a symbolic link is reported as a link, never followed.
@@ -62,15 +65,31 @@ func fileStat(_ path: String) -> FileStat? {
     let msec = Int64(st.st_mtimespec.tv_sec)
     let mnsec = Int64(st.st_mtimespec.tv_nsec)
     let bsec = Int64(st.st_birthtimespec.tv_sec)
+    let locked = st.st_flags & UInt32(UF_IMMUTABLE) != 0
     let created: Date? = bsec > 0 ? Date(timeIntervalSince1970: Double(bsec) + Double(st.st_birthtimespec.tv_nsec) / 1e9) : nil
     #else
     let msec = Int64(st.st_mtim.tv_sec)
     let mnsec = Int64(st.st_mtim.tv_nsec)
     let created: Date? = nil
+    let locked = st.st_mode & 0o222 == 0  // how Linux shows the same mark
     #endif
     return FileStat(
         size: Int64(st.st_size), isDirectory: type == S_IFDIR, isFile: type == S_IFREG, isLink: type == S_IFLNK,
-        modified: Date(timeIntervalSince1970: Double(msec) + Double(mnsec) / 1e9), created: created, mtimeNanos: msec * 1_000_000_000 + mnsec)
+        modified: Date(timeIntervalSince1970: Double(msec) + Double(mnsec) / 1e9), created: created, mtimeNanos: msec * 1_000_000_000 + mnsec,
+        locked: locked)
+}
+
+/// Locks or unlocks a file (see `FileStat.locked`). False when that can't be done.
+@discardableResult
+func setLocked(_ path: String, _ locked: Bool) -> Bool {
+    var st = stat()
+    guard lstat(path, &st) == 0 else { return false }
+    #if canImport(Darwin)
+    let flag = UInt32(UF_IMMUTABLE)
+    return chflags(path, locked ? st.st_flags | flag : st.st_flags & ~flag) == 0
+    #else
+    return chmod(path, locked ? st.st_mode & 0o555 : st.st_mode | 0o200) == 0
+    #endif
 }
 
 func isDirectory(_ path: String) -> Bool {

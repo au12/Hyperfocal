@@ -26,6 +26,8 @@ struct Settings: Codable, Equatable {
     /// least this many stars (1 to 5).
     var favoriteFromStars = false
     var favoriteStars = 1
+    /// And when it was protected in the camera, whatever its stars.
+    var favoriteProtected = false
 
     /// Always import to this Mac first and deliver to the server later.
     var holdAlways = false
@@ -72,6 +74,7 @@ struct Settings: Codable, Equatable {
         immichURL = get(.immichURL, immichURL)
         hyperfocalURL = get(.hyperfocalURL, hyperfocalURL)
         favoriteFromStars = get(.favoriteFromStars, favoriteFromStars)
+        favoriteProtected = get(.favoriteProtected, favoriteProtected)
         favoriteStars = min(max(get(.favoriteStars, favoriteStars), 1), 5)
         holdAlways = get(.holdAlways, holdAlways)
         offerHold = get(.offerHold, offerHold)
@@ -87,8 +90,10 @@ struct Settings: Codable, Equatable {
         autoImport = get(.autoImport, autoImport)
     }
 
-    /// The fewest stars that make a picture a favorite in Immich; nil when that is turned off.
-    var favoritesFrom: Int? { favoriteFromStars ? min(max(favoriteStars, 1), 5) : nil }
+    /// What makes a picture a favorite in Immich.
+    var favorites: FavoriteRule {
+        FavoriteRule(stars: favoriteFromStars ? min(max(favoriteStars, 1), 5) : nil, protected: favoriteProtected)
+    }
 
     /// Whether the library is on a share this app should mount.
     var usesShare: Bool { !server.trimmed.isEmpty && !share.trimmed.isEmpty }
@@ -162,7 +167,7 @@ struct Settings: Codable, Equatable {
         o.holdAlways = holdAlways
         o.offerHold = offerHold
         o.immichExpected = !immichURL.trimmed.isEmpty
-        o.favoritesFrom = favoritesFrom
+        o.favorites = favorites
         o.slowBytesPerSecond = max(slowMBPerSecond, 0) * 1_000_000
         o.slowMinSecondsLeft = max(slowMinutesLeft, 0) * 60
         o.slowAfterSeconds = max(slowAfterSeconds, 0)

@@ -41,6 +41,7 @@ let toolHelp = """
       --read-back          Read every copy back over the network, even when Hyperfocal could check it on the server.
       --no-sidecars        Leave RAW photos' sidecars (.xmp, .dop) behind instead of copying them with their photos.
       --favorites STARS    Pictures rated in the camera with at least this many stars (1 to 5) become favorites in Immich. 0: none do.
+      --favorite-protected Pictures protected in the camera become favorites in Immich.
       --hold               Import to this Mac and deliver later.
       --hold-if-unreachable, --hold-if-slow
       --hold-folder FOLDER Where held photos wait.
@@ -79,7 +80,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
         "--library", "--immich", "--immich-key", "--hyperfocal", "--hyperfocal-password", "--hold-folder", "--state", "--slow-rate", "--slow-after",
         "--slow-left", "--now", "--zone", "--copies", "--uploads", "--reconnect", "--asleep-file", "--hyperfocal-folder", "--favorites",
     ]
-    let plain: Set<String> = ["--hold", "--hold-if-unreachable", "--hold-if-slow", "--include-gone", "--delete", "--read-back", "--no-sidecars"]
+    let plain: Set<String> = ["--hold", "--hold-if-unreachable", "--hold-if-slow", "--include-gone", "--delete", "--read-back", "--no-sidecars", "--favorite-protected"]
     while !args.isEmpty {
         let a = args.removeFirst()
         switch a {
@@ -130,6 +131,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
     if let f = options["--hold-folder"] { settings.holdFolder = f }
     if flags.contains("--hold") { settings.holdAlways = true }
     if flags.contains("--no-sidecars") { settings.copySidecars = false }
+    if flags.contains("--favorite-protected") { settings.favoriteProtected = true }
     if let v = options["--favorites"] {
         guard let stars = Int(v), (0...5).contains(stars) else {
             out("--favorites needs a number of stars from 1 to 5, or 0 for none.")
@@ -250,8 +252,8 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
                 return [
                     "rel": item.file.rel, "name": item.file.name, "kind": item.file.kind.rawValue, "size": item.file.size, "camera": item.meta.camera ?? "",
                     "filed": item.filed.time.exif, "filedBy": item.filed.source.rawValue, "folder": folder, "plan": what, "detail": detail,
-                    "sidecars": item.sidecars.map { $0.name }, "stars": item.stars ?? 0,
-                    "favorite": p == .upload && item.isFavorite(from: settings.favoritesFrom),
+                    "sidecars": item.sidecars.map { $0.name }, "stars": item.stars ?? 0, "protected": item.protected,
+                    "favorite": p == .upload && item.isFavorite(by: settings.favorites),
                 ]
             }
             var object: [String: Any] = ["source": scan.listing.root, "scanned": scan.listing.scanned, "files": files, "counts": counts]

@@ -14,6 +14,8 @@ struct SourceFile: Equatable {
     let modified: Date
     let mtimeNanos: Int64
     let kind: FileKind
+    /// Locked on the card: protected in the camera.
+    var locked = false
 }
 
 enum Route: Equatable {
@@ -39,11 +41,30 @@ struct Item {
     /// The stars it was given in the camera. For a picture shot together with a RAW file:
     /// its own, or the RAW file's when it has none.
     var stars: Int? = nil
+    /// Protected in the camera, by itself or through its RAW file.
+    var protected = false
 
-    /// Whether it becomes a favorite in Immich when that takes at least this many stars (nil: never).
-    func isFavorite(from least: Int?) -> Bool {
-        guard route == .immich, let least = least, let stars = stars else { return false }
+    /// Whether it becomes a favorite in Immich.
+    func isFavorite(by rule: FavoriteRule) -> Bool {
+        guard route == .immich else { return false }
+        if rule.protected && protected { return true }
+        guard let least = rule.stars, let stars = stars else { return false }
         return stars >= max(least, 1)
+    }
+}
+
+/// What makes a picture a favorite in Immich.
+struct FavoriteRule: Equatable {
+    /// At least this many stars given in the camera; nil: stars don't count.
+    var stars: Int? = nil
+    /// Being protected in the camera, whatever its stars.
+    var protected = false
+
+    var isOn: Bool { stars != nil || protected }
+
+    /// "3 stars and up, or protected in the camera"
+    var words: String {
+        ((stars.map { [starsAndUp($0)] } ?? []) + (protected ? ["protected in the camera"] : [])).joined(separator: ", or ")
     }
 }
 
@@ -95,7 +116,7 @@ func listSource(root: String, isCancelled: () -> Bool = { false }) throws -> Sou
                 files.append(
                     SourceFile(
                         path: path, rel: childRel, name: name, size: st.size, created: st.created, modified: st.modified,
-                        mtimeNanos: st.mtimeNanos, kind: fileKind(name: name)))
+                        mtimeNanos: st.mtimeNanos, kind: fileKind(name: name), locked: st.locked))
             }
         }
     }
@@ -162,15 +183,24 @@ func scanSource(
         item.stars = meta.rating
         items.append(item)
     }
-    shareStars(&items)
+    shareMarks(&items)
     return (listing, items)
 }
 
 /// IMG_0001.CR3 and IMG_0001.JPG in one folder are one shot: a picture without stars of
-/// its own takes its RAW file's.
-private func shareStars(_ items: inout [Item]) {
+/// its own takes its RAW file's, and protecting either protects both.
+private func shareMarks(_ items: inout [Item]) {
     func shot(_ f: SourceFile) -> String {
         joinPath((f.path as NSString).deletingLastPathComponent, splitName(f.name).stem.lowercased())
+    }
+    var locked = Set<String>()
+    for item in items where item.file.kind == .raw || item.file.kind == .picture {
+        if item.file.locked { locked.insert(shot(item.file)) }
+    }
+    if !locked.isEmpty {
+        for i in items.indices where items[i].file.kind == .raw || items[i].file.kind == .picture {
+            items[i].protected = locked.contains(shot(items[i].file))
+        }
     }
     var ofRAW: [String: Int] = [:]
     for item in items where item.file.kind == .raw {
@@ -251,10 +281,13 @@ func deleteFromCard(_ files: [SourceFile]) -> (deleted: Int, failed: [(name: Str
             failed.append((f.name, "it changed since it was imported"))
             continue
         }
+        // A photo protected in the camera is locked, and can't be deleted until it isn't.
+        if st.locked { setLocked(f.path, false) }
         do {
             try FileManager.default.removeItem(atPath: f.path)
             deleted += 1
         } catch {
+            if st.locked { setLocked(f.path, true) }
             failed.append((f.name, error.localizedDescription))
         }
     }

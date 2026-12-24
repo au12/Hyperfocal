@@ -201,6 +201,14 @@ picture, **3 stars and up** those with 3, 4 or 5, and **5 stars** only those wit
 - Held pictures keep their stars, and the setting at the time of delivery decides.
 - The API key needs nothing more than `asset.upload`.
 
+**By protecting them instead**: turn on **Mark pictures protected in the camera as
+favorites** (off by default) and protect the photos you want in playback. It works with any
+camera, and is the way to do it with one that has no star ratings, like the Ricoh GR III.
+Protecting the RAW or the JPEG counts for both. With both switches on, either makes a favorite.
+Protecting marks the files on the card as locked, so it only works from the card, not from
+photos sent through a phone. If you have the app delete imported files from the card, the protected
+ones go too, once they are proven to have arrived.
+
 ### Which date files a photo
 
 1. The EXIF capture time, exactly as the camera's clock wrote it. It is never shifted to
@@ -349,6 +357,7 @@ APP=/Applications/Hyperfocal\ Import.app/Contents/MacOS/HyperfocalImport
 "$APP" --import /Volumes/EOS_DIGITAL --read-back              # read every copy back, even if Hyperfocal could check it
 "$APP" --import /Volumes/EOS_DIGITAL --no-sidecars            # leave .xmp and .dop sidecars behind
 "$APP" --import /Volumes/EOS_DIGITAL --favorites 3            # favorites in Immich from 3 stars up (0: none)
+"$APP" --import /Volumes/RICOH_GR --favorite-protected         # those protected in the camera
 "$APP" --deliver                          # send what is held on this Mac
 "$APP" --library-check                    # mount the library as set up, try writing to it, and how fast
 "$APP" --immich-check                     # try Immich's address and API key, as the Test button does

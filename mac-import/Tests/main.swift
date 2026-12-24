@@ -2013,7 +2013,7 @@ do {
     card.write("DCIM/101CANON/IMG_0005.JPG", jpegBytes(shot(9, nil)))  // another folder's IMG_0005 is another photo
     let (_, items) = try! scanSource(root: card.path, rules: FolderRules(), now: fixedNow, zone: utc)
     func favorites(_ least: Int?) -> [String] {
-        items.filter { $0.isFavorite(from: least) }.map { splitName($0.file.name).stem.suffix(1) + ($0.file.kind == .raw ? " RAW" : "") }.sorted()
+        items.filter { $0.isFavorite(by: FavoriteRule(stars: least)) }.map { splitName($0.file.name).stem.suffix(1) + ($0.file.kind == .raw ? " RAW" : "") }.sorted()
     }
     expect(favorites(nil) == [], "turned off: none")
     expect(favorites(1) == ["1", "2", "3", "4", "5", "6", "7", "8"], "1 star and up: \(favorites(1))")
@@ -2028,7 +2028,7 @@ do {
     let ledger = Ledger(path: joinPath(state.path, "imported.jsonl"))
     _ = importCard(card.path, library: nil, ledger: ledger, hold: joinPath(state.path, "hold")) { options, _ in options.holdAlways = true }
     let waiting = deliveryItems(ledger: Ledger(path: ledger.path), zone: utc)
-    let there = waiting.filter { $0.isFavorite(from: 4) }.map { $0.file.name }.sorted()
+    let there = waiting.filter { $0.isFavorite(by: FavoriteRule(stars: 4)) }.map { $0.file.name }.sorted()
     expect(waiting.count == 18 && there == ["IMG_0004.JPG", "IMG_0005.JPG", "IMG_0006.jpg"], "held, then delivered: \(there)")
     // One held by a version that didn't note them: its own are read again.
     var before = ledger.held.first { $0.name == "IMG_0004.JPG" }!
@@ -2037,15 +2037,57 @@ do {
     expect(deliveryItems(ledger: Ledger(path: ledger.path), zone: utc).first { $0.file.name == "IMG_0004.JPG" }?.stars == 4, "held by an older version")
 
     var s = Settings()
-    expect(!s.favoriteFromStars && s.favoriteStars == 1 && s.favoritesFrom == nil && s.engineOptions(home: "/Users/adam").favoritesFrom == nil, "off by default")
+    expect(!s.favoriteFromStars && s.favoriteStars == 1 && !s.favoriteProtected && !s.favorites.isOn && !s.engineOptions(home: "/Users/adam").favorites.isOn, "off by default")
     s.favoriteFromStars = true
     s.favoriteStars = 3
+    s.favoriteProtected = true
     let path = joinPath(state.path, "settings.json")
     try! s.save(to: path)
-    expect(Settings.load(from: path) == s && s.engineOptions(home: "/Users/adam").favoritesFrom == 3, "saved, loaded, and given to the engine")
+    expect(Settings.load(from: path) == s && s.engineOptions(home: "/Users/adam").favorites == FavoriteRule(stars: 3, protected: true), "saved, loaded, and given to the engine")
     state.write("odd.json", Array(#"{"favoriteFromStars":true,"favoriteStars":9}"#.utf8))
-    expect(Settings.load(from: joinPath(state.path, "odd.json")).favoritesFrom == 5, "never more than 5")
+    expect(Settings.load(from: joinPath(state.path, "odd.json")).favorites == FavoriteRule(stars: 5), "never more than 5")
     expect(starsAndUp(1) == "1 star and up" && starsAndUp(2) == "2 stars and up" && starsAndUp(5) == "5 stars", "in words")
+}
+
+section("favorites from protected photos")
+do {
+    let card = Scratch("card")
+    func gr(_ n: Int) -> ExifFields { ExifFields(make: "RICOH IMAGING COMPANY, LTD.", model: "RICOH GR III", original: "2026:12:23 16:59:0\(n)") }
+    func r6(_ n: Int, _ stars: Int) -> ExifFields { ExifFields(make: "Canon", model: "Canon EOS R6", original: "2026:12:23 17:00:0\(n)", stars: stars) }
+    for n in 1...4 {
+        card.write("DCIM/100RICOH/R000000\(n).DNG", tiffBytes(gr(n)))
+        card.write("DCIM/100RICOH/R000000\(n).JPG", jpegBytes(gr(n)))
+    }
+    for (n, stars) in [(5, 0), (6, 3)] {
+        card.write("DCIM/101CANON/IMG_000\(n).CR3", cr3Bytes(r6(n, stars)))
+        card.write("DCIM/101CANON/IMG_000\(n).JPG", jpegBytes(r6(n, stars)))
+    }
+    let locked = [
+        "100RICOH/R0000001.DNG", "100RICOH/R0000001.JPG",  // both, as the GR III does it
+        "100RICOH/R0000002.JPG", "100RICOH/R0000003.DNG",  // or only one of the two
+        "101CANON/IMG_0005.CR3", "101CANON/IMG_0005.JPG",  // a Canon, without stars
+    ]
+    for f in locked { expect(setLocked(joinPath(card.path, "DCIM/" + f), true) && fileStat(joinPath(card.path, "DCIM/" + f))!.locked, "locked: \(f)") }
+    expect(!fileStat(joinPath(card.path, "DCIM/100RICOH/R0000004.JPG"))!.locked, "the others aren't")
+    let (_, items) = try! scanSource(root: card.path, rules: FolderRules(), now: fixedNow, zone: utc)
+    func favorites(_ rule: FavoriteRule) -> [String] { items.filter { $0.isFavorite(by: rule) }.map { $0.file.name }.sorted() }
+    let protected = ["IMG_0005.JPG", "R0000001.JPG", "R0000002.JPG", "R0000003.JPG"]
+    expect(favorites(FavoriteRule()) == [] && favorites(FavoriteRule(stars: 1)) == ["IMG_0006.JPG"], "turned off, protection doesn't count")
+    expect(favorites(FavoriteRule(protected: true)) == protected, "protected: \(favorites(FavoriteRule(protected: true)))")
+    expect(favorites(FavoriteRule(stars: 3, protected: true)) == ["IMG_0005.JPG", "IMG_0006.JPG", "R0000001.JPG", "R0000002.JPG", "R0000003.JPG"], "both ways at once")
+    expect(FavoriteRule(stars: 3, protected: true).words == "3 stars and up, or protected in the camera" && FavoriteRule(protected: true).words == "protected in the camera", "in words")
+
+    // Held, it is remembered: the copy on this Mac isn't locked.
+    let state = Scratch("state")
+    let ledger = Ledger(path: joinPath(state.path, "imported.jsonl"))
+    _ = importCard(card.path, library: nil, ledger: ledger, hold: joinPath(state.path, "hold")) { options, _ in options.holdAlways = true }
+    let waiting = deliveryItems(ledger: Ledger(path: ledger.path), zone: utc)
+    expect(waiting.count == 12 && waiting.allSatisfy { !fileStat($0.file.path)!.locked }, "held copies aren't locked")
+    expect(waiting.filter { $0.isFavorite(by: FavoriteRule(protected: true)) }.map { $0.file.name }.sorted() == protected, "held, then delivered")
+
+    // Clearing the card takes the protected ones along.
+    let d = deleteFromCard(items.map { $0.file })
+    expect(d.deleted == 12 && d.failed.isEmpty && card.tree() == [], "protected photos are deleted: \(d)")
 }
 
 // MARK: Reaching the share

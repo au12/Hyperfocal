@@ -298,6 +298,8 @@ struct ServerSettings: View {
                 }
                 .disabled(!model.settings.favoriteFromStars)
                 Hint("Goes by the stars you gave a photo in the camera. A JPEG shot together with a RAW photo takes the RAW's stars when it has none of its own. Applies to pictures as they are uploaded; what is already in Immich isn't changed.")
+                Toggle("Mark pictures protected in the camera as favorites", isOn: $model.settings.favoriteProtected)
+                Hint("Works with any camera, and is the way to do it with one that has no star ratings, like the GR III. Protecting the RAW or the JPEG counts for both. With both switches on, either makes a favorite.")
             }
             Section("Hyperfocal") {
                 TextField("Address", text: $model.settings.hyperfocalURL, prompt: Text("http://10.0.10.5:8080"))

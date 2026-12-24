@@ -42,7 +42,7 @@ struct ItemResult: Equatable {
     var detail: String
     /// Proven to be where it belongs, so it may be deleted from the card.
     var verified: Bool
-    /// Uploaded to Immich as a favorite, for its stars.
+    /// Uploaded to Immich as a favorite, for its stars or for being protected.
     var favorite = false
 }
 
@@ -111,8 +111,8 @@ struct EngineOptions {
     /// Whether pictures are meant to go to Immich at all. False (no Immich address set):
     /// they are left on the card instead of counting as failures.
     var immichExpected = true
-    /// Pictures with at least this many stars become favorites in Immich. Nil: none do.
-    var favoritesFrom: Int? = nil
+    /// Which pictures become favorites in Immich. None do unless this says so.
+    var favorites = FavoriteRule()
     /// Below this the server counts as slow…
     var slowBytesPerSecond = 5_000_000.0
     /// …once this much time has gone into talking to it…
@@ -177,7 +177,7 @@ struct ImportSummary {
     /// The card's sidecars whose photo and copy are proven to be in the library: they may
     /// be deleted from the card with it.
     var deletableSidecars: [SourceFile] = []
-    /// Pictures uploaded to Immich as favorites, for their stars.
+    /// Pictures uploaded to Immich as favorites.
     var favorites = 0
 
     func count(_ o: Outcome) -> Int { counts[o] ?? 0 }
@@ -438,8 +438,8 @@ final class ImportEngine {
         }
         let speeds = speedReport()
         let favorites = results.filter { $0?.favorite == true }.count
-        if favorites > 0, let least = options.favoritesFrom {
-            hooks.log("\(plural(favorites, "picture")) uploaded as \(favorites == 1 ? "a favorite" : "favorites") in Immich (\(starsAndUp(least))).")
+        if favorites > 0 {
+            hooks.log("\(plural(favorites, "picture")) uploaded as \(favorites == 1 ? "a favorite" : "favorites") in Immich (\(options.favorites.words)).")
         }
         if sidecarsCopied > 0 { hooks.log("\(plural(sidecarsCopied, "sidecar")) (.xmp, .dop) copied with \(sidecarsCopied == 1 ? "its photo" : "their photos").") }
 
@@ -1207,7 +1207,10 @@ final class ImportEngine {
             try makeDirectories(dir)
             var r = record(item, kind: kind, state: LedgerRecord.held)
             if kind == LedgerRecord.library { r.dest = joinPath(folder, item.file.name) }
-            if kind == LedgerRecord.immich { r.stars = item.stars }
+            if kind == LedgerRecord.immich {
+                r.stars = item.stars
+                r.protected = item.protected
+            }
             let (stem, ext) = splitName(item.file.name)
             for n in 1..<10_000 {
                 let name = n == 1 ? item.file.name : (ext.isEmpty ? "\(stem)-\(n)" : "\(stem)-\(n).\(ext)")
@@ -1447,7 +1450,7 @@ final class ImportEngine {
         defer { serverClock.leave() }
         let up = try immich.upload(
             name: item.file.name, data: data, sha1: sha1, created: date(item.filed.time, in: options.zone), modified: item.file.modified,
-            favorite: item.isFavorite(from: options.favoritesFrom)
+            favorite: item.isFavorite(by: options.favorites)
         ) { sent in
             self.locked {
                 self.noticeSleep()
@@ -1545,7 +1548,7 @@ final class ImportEngine {
         locked {
             for u in batch {
                 let item = items[u.index]
-                let favorite = item.isFavorite(from: options.favoritesFrom)
+                let favorite = item.isFavorite(by: options.favorites)
                 guard let found = found else {
                     finish(u.index, ItemResult(outcome: .uploaded, detail: "Immich (not confirmed: \(problem))", verified: false, favorite: favorite))
                     continue
@@ -1597,7 +1600,10 @@ func deliveryItems(ledger: Ledger, zone: TimeZone = .current, sidecars: Bool = f
             modified: r.modified.map { Date(timeIntervalSince1970: $0) } ?? st.modified, mtimeNanos: st.mtimeNanos, kind: r.kind == LedgerRecord.library ? .raw : .picture)
         var item = Item(file: file, meta: PhotoMeta(), filed: filed, route: route, key: r.key, held: r)
         // (Held by a version that didn't note the stars: the picture's own.)
-        if file.kind == .picture { item.stars = r.stars ?? MetadataReader.read(path: path).rating }
+        if file.kind == .picture {
+            item.stars = r.stars ?? MetadataReader.read(path: path).rating
+            item.protected = r.protected ?? false
+        }
         if sidecars && file.kind == .raw { item.sidecars = sidecarsBeside(path) }
         out.append(item)
     }

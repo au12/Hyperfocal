@@ -334,8 +334,8 @@ private enum FileColumns {
 struct FileTable: View {
     let destinations: [Destination]
     let rows: [FileRow]
-    /// The fewest stars that make a picture a favorite in Immich, when that is on.
-    let favoritesFrom: Int?
+    /// What makes a picture a favorite in Immich.
+    let favorites: FavoriteRule
     var reveal: ((String) -> Void)? = nil
 
     var body: some View {
@@ -351,7 +351,7 @@ struct FileTable: View {
                 }
                 Section {
                     ForEach(rows) { row in
-                        FileRowView(row: row, favoritesFrom: favoritesFrom)
+                        FileRowView(row: row, favorites: favorites)
                     }
                 } header: {
                     FileTableHeader(count: rows.count)
@@ -487,14 +487,14 @@ struct FileStatus {
 
     private static let goneBefore = "It was imported and verified before, and is no longer where it was put. It is left alone."
 
-    /// `favoritesFrom`: the fewest stars that make a picture a favorite in Immich, when that is on.
-    static func of(_ row: FileRow, favoritesFrom: Int?) -> FileStatus {
+    /// `favorites`: what makes a picture a favorite in Immich.
+    static func of(_ row: FileRow, favorites: FavoriteRule) -> FileStatus {
         if let r = row.result {
             switch r.outcome {
             case .imported:
                 return FileStatus(symbol: "checkmark.circle.fill", tone: .good, text: "Imported", place: r.detail + sidecarNote(row.item))
             case .uploaded:
-                let place = r.favorite ? favoritePlace(row.item) : "Immich"
+                let place = r.favorite ? favoritePlace(row.item, favorites) : "Immich"
                 if r.verified {
                     return FileStatus(symbol: "checkmark.circle.fill", tone: .good, text: "Uploaded", place: place)
                 }
@@ -521,7 +521,7 @@ struct FileStatus {
         case .unchecked(let dest):
             return FileStatus(symbol: "circle.dashed", tone: .fresh, text: "New (library not checked)", place: dest)
         case .upload:
-            return FileStatus(symbol: "circle", tone: .fresh, text: "New", place: row.item.isFavorite(from: favoritesFrom) ? favoritePlace(row.item) : "Immich")
+            return FileStatus(symbol: "circle", tone: .fresh, text: "New", place: row.item.isFavorite(by: favorites) ? favoritePlace(row.item, favorites) : "Immich")
         case .present(let path):
             return FileStatus(symbol: "checkmark.circle", tone: .quiet, text: "Already there", place: path)
         case .rejected(let path):
@@ -543,14 +543,16 @@ private func sidecarNote(_ item: Item) -> String {
     return " + " + item.sidecars.map { "." + splitName($0.name).ext.lowercased() }.joined(separator: ", ")
 }
 
-/// "Immich, favorite ★★★": a picture that is a favorite there for its stars.
-private func favoritePlace(_ item: Item) -> String {
-    "Immich, favorite " + String(repeating: "★", count: min(max(item.stars ?? 0, 0), 5))
+/// "Immich, favorite ★★★": a picture that is a favorite there for its stars; or
+/// "Immich, favorite (protected)".
+private func favoritePlace(_ item: Item, _ rule: FavoriteRule) -> String {
+    if item.protected && !item.isFavorite(by: FavoriteRule(stars: rule.stars)) { return "Immich, favorite (protected)" }
+    return "Immich, favorite " + String(repeating: "★", count: min(max(item.stars ?? 0, 0), 5))
 }
 
 struct FileRowView: View {
     let row: FileRow
-    let favoritesFrom: Int?
+    let favorites: FavoriteRule
     @State private var hovering = false
 
     private var taken: String {
@@ -565,7 +567,7 @@ struct FileRowView: View {
     }
 
     var body: some View {
-        let status = FileStatus.of(row, favoritesFrom: favoritesFrom)
+        let status = FileStatus.of(row, favorites: favorites)
         HStack(spacing: 10) {
             Image(systemName: status.symbol)
                 .font(.system(size: 12, weight: .medium))
@@ -657,8 +659,9 @@ struct PreviewView: View {
 
     /// Pictures that will be favorites in Immich. (Counted here, so a change in Settings shows at once.)
     private var favorites: Int {
-        guard let least = model.settings.favoritesFrom, model.overview.toImmich > 0 else { return 0 }
-        return model.rows.filter { $0.planned == .upload && $0.item.isFavorite(from: least) }.count
+        let rule = model.settings.favorites
+        guard rule.isOn, model.overview.toImmich > 0 else { return 0 }
+        return model.rows.filter { $0.planned == .upload && $0.item.isFavorite(by: rule) }.count
     }
 
     private var chips: [ChipInfo] {
@@ -740,7 +743,7 @@ struct PreviewView: View {
             .padding(.top, 18)
             .padding(.bottom, 16)
             Hairline()
-            FileTable(destinations: model.overview.destinations, rows: model.rows, favoritesFrom: model.settings.favoritesFrom, reveal: reveal)
+            FileTable(destinations: model.overview.destinations, rows: model.rows, favorites: model.settings.favorites, reveal: reveal)
         }
     }
 }
@@ -790,7 +793,7 @@ struct ImportingView: View {
         VStack(spacing: 0) {
             ProgressPanel(state: model.progress) { model.stopImport() }
             Hairline()
-            FileTable(destinations: [], rows: model.rows, favoritesFrom: model.settings.favoritesFrom)
+            FileTable(destinations: [], rows: model.rows, favorites: model.settings.favorites)
         }
     }
 }
@@ -948,7 +951,7 @@ struct FinishedView: View {
             VStack(alignment: .leading, spacing: 0) {
                 report(s)
                 Hairline()
-                FileTable(destinations: [], rows: model.rows, favoritesFrom: model.settings.favoritesFrom)
+                FileTable(destinations: [], rows: model.rows, favorites: model.settings.favorites)
             }
         } else {
             EmptyState(model: model)
