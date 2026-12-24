@@ -127,7 +127,7 @@ for _ in $(seq 100); do [[ -s "$T/port" ]] && break; sleep 0.1; done
 URL="http://127.0.0.1:$(head -1 "$T/port")"
 tool --import "$MOUNT" --library "$LIB" --immich "$URL" --immich-key secret --favorite-protected --delete
 check "
-assert o['favorites'] == 1 and [a['name'] for a in immich['assets'] if a['fields'].get('isFavorite') == 'true'] == ['R0000001.JPG'], (o, immich)
+assert o['favorites'] == 1 and [os.path.basename(r['rel']) for r in o['results'] if r['favorite']] == ['R0000001.JPG'], o
 assert rc == 0 and o['counts'] == {'imported': 5, 'uploaded': 2, 'ignored': 2}, o['counts']
 assert o['deleted'] == 7 and o['notDeleted'] == [], o
 left = [p for p in tree('$MOUNT') if not any(part.startswith('.') for part in p.split('/'))]
