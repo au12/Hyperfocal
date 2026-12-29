@@ -149,7 +149,7 @@ Put a card in. RAW photos are filed in the library by the date they were taken (
 
 - It shows where every file will go first, proves each copy against the card, never replaces a file, and never brings back a photo you rejected.
 - It can mark JPEGs as favorites in Immich by the stars you gave them in the camera, from as many stars as you choose, or by protecting them, for cameras without stars like the GR III.
-- It remounts the library's share if it has dropped. If the server is slow or away, it can hold the import on the laptop and deliver it later.
+- It remounts the library's share if it has dropped. JPEGs go first. If the server is slow or away, it can hold the RAW photos, or everything, on the laptop and send them later.
 - Afterwards it asks whether to clear the imported photos off the card (default No), and tells Hyperfocal to look for them.
 
 ![Hyperfocal Import: the preview of a card](docs/screenshots/import-preview.png)

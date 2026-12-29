@@ -73,7 +73,7 @@ shot 1-preview 8
 quit
 
 echo "→ the settings"
-for pane in 0 1 2 3 4; do
+for pane in 0 1 2 3 4 5 6 7; do
   launch --settings "$pane"
   shot "2-settings-$pane" 5
   quit
@@ -103,6 +103,33 @@ echo "Copies Hyperfocal checked (and the look for the library): $checked"
 grep -q "Hyperfocal checks each copy where it lies" "$HOME/Library/Logs/Hyperfocal Import/import.log" || { echo "::error::The log doesn't say that Hyperfocal checked the copies"; FAILED=1; }
 [[ $(find "$T/card" -type f | wc -l | tr -d ' ') == 12 ]] || { echo "::error::The card was changed without being asked"; FAILED=1; }
 
+echo "→ only the RAW files held: the finished import, and the held photos"
+HELD_LIB="$T/Photo/Held"
+mkdir -p "$HELD_LIB"
+mv "$STATE/imported.jsonl" "$T/imported.keep"
+settings true false "$HELD_LIB" ', "holdByDefault": "raw", "sendHeldByItself": false'
+launch --card "$T/card"
+shot 3b-raw-held 10
+quit
+[[ $(find "$T/hold/2026" -type f ! -name '.*' | wc -l | tr -d ' ') == 4 ]] || { echo "::error::Hold RAW should hold the 4 RAW files"; FAILED=1; }
+[[ ! -e "$T/hold/Immich" ]] || { echo "::error::Hold RAW held JPEGs too"; FAILED=1; }
+[[ -z "$(find "$HELD_LIB" -type f)" ]] || { echo "::error::Hold RAW put files in the library"; FAILED=1; }
+settings false false "$HELD_LIB" ', "sendHeldByItself": false'
+launch --card "$T/card"
+shot 3c-held-bar 8
+quit
+launch --held
+shot 3d-held-page 6
+quit
+echo "→ held photos sent by themselves, with their page on show"
+settings false false "$HELD_LIB"
+launch --held
+shot 3e-held-sent 18
+quit
+[[ $(find "$HELD_LIB" -type f ! -name '.*' | wc -l | tr -d ' ') == 4 && ! -e "$T/hold/2026" ]] || { echo "::error::The held RAW files weren't sent to the library"; ls -R "$HELD_LIB" "$T/hold"; FAILED=1; }
+rm -rf "${T:?}/hold"
+mv "$T/imported.keep" "$STATE/imported.jsonl"
+
 echo "→ the same card again, nothing asked"
 settings false false
 launch --card "$T/card"
@@ -127,6 +154,12 @@ echo "→ a server that counts as slow: the offer to hold"
 settings true true "$T/Photo/Library" ', "slowMBPerSecond": 1000000000, "slowMinutesLeft": 0, "slowAfterSeconds": 0'
 launch --card "$T/big"
 shot 7-slow 8
+quit
+
+echo "→ the same while JPEGs are still going up: hold the RAW files, or everything"
+build/core-tests --make-picture-card "$T/pictures" 16 4000000
+launch --card "$T/pictures"
+shot 7b-slow-pictures 8
 quit
 
 echo "→ a card and a library that are volumes: the preview, the question, and the card ejected"

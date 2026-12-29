@@ -42,8 +42,10 @@ let toolHelp = """
       --no-sidecars        Leave RAW photos' sidecars (.xmp, .dop) behind instead of copying them with their photos.
       --favorites STARS    Pictures rated in the camera with at least this many stars (1 to 5) become favorites in Immich. 0: none do.
       --favorite-protected Pictures protected in the camera become favorites in Immich.
-      --hold               Import to this Mac and deliver later.
-      --hold-if-unreachable, --hold-if-slow
+      --hold               Hold everything on this Mac, to deliver later.
+      --hold-raw           Upload the pictures now, and hold the RAW photos on this Mac.
+      --hold-if-unreachable, --hold-if-slow, --hold-raw-if-slow
+                           Hold what is left (or only the RAW photos) when a server can't be reached, or is slow.
       --hold-folder FOLDER Where held photos wait.
       --copies N, --uploads N
                            How many RAW files are copied, and pictures uploaded, at once (1 to 8).
@@ -80,7 +82,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
         "--library", "--immich", "--immich-key", "--hyperfocal", "--hyperfocal-password", "--hold-folder", "--state", "--slow-rate", "--slow-after",
         "--slow-left", "--now", "--zone", "--copies", "--uploads", "--reconnect", "--asleep-file", "--hyperfocal-folder", "--favorites",
     ]
-    let plain: Set<String> = ["--hold", "--hold-if-unreachable", "--hold-if-slow", "--include-gone", "--delete", "--read-back", "--no-sidecars", "--favorite-protected"]
+    let plain: Set<String> = ["--hold", "--hold-raw", "--hold-if-unreachable", "--hold-if-slow", "--hold-raw-if-slow", "--include-gone", "--delete", "--read-back", "--no-sidecars", "--favorite-protected"]
     while !args.isEmpty {
         let a = args.removeFirst()
         switch a {
@@ -129,7 +131,8 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
     if let u = options["--immich"] { settings.immichURL = u }
     if let u = options["--hyperfocal"] { settings.hyperfocalURL = u }
     if let f = options["--hold-folder"] { settings.holdFolder = f }
-    if flags.contains("--hold") { settings.holdAlways = true }
+    if flags.contains("--hold-raw") { settings.holdByDefault = .raw }
+    if flags.contains("--hold") { settings.holdByDefault = .all }
     if flags.contains("--no-sidecars") { settings.copySidecars = false }
     if flags.contains("--favorite-protected") { settings.favoriteProtected = true }
     if let v = options["--favorites"] {
@@ -166,7 +169,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
 
     func engineOptions() -> EngineOptions {
         var o = settings.engineOptions(home: platform.home)
-        o.offerHold = flags.contains("--hold-if-unreachable") || flags.contains("--hold-if-slow")
+        o.offerHold = !flags.isDisjoint(with: ["--hold-if-unreachable", "--hold-if-slow", "--hold-raw-if-slow"])
         o.includeGone = flags.contains("--include-gone")
         o.zone = zone
         if let v = options["--slow-rate"].flatMap({ Double($0) }) { o.slowBytesPerSecond = v }
@@ -195,8 +198,9 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
     func hooks() -> EngineHooks {
         var h = EngineHooks(library: library)
         h.log = { logLines.append($0) }
-        h.slowServer = { _, _ in flags.contains("--hold-if-slow") }
-        h.unreachable = { _, _, canHold in canHold && flags.contains("--hold-if-unreachable") ? .hold : .stop }
+        h.slowServer = { _ in flags.contains("--hold-if-slow") ? .all : (flags.contains("--hold-raw-if-slow") ? .raw : .none) }
+        // (Without Immich the RAW photos still go to the library.)
+        h.unreachable = { what, _, canHold in canHold && flags.contains("--hold-if-unreachable") ? .hold : (what == theImmich ? .skip : .stop) }
         return h
     }
 
@@ -236,7 +240,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
         if command == "--plan" {
             var root: String? = nil
             var libraryNote = ""
-            if !settings.holdAlways {
+            if settings.holdByDefault == .none {
                 do { root = try library() } catch { libraryNote = "\(error)" }
             }
             let plan = planImport(
@@ -274,7 +278,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
             extra["notDeleted"] = d.failed.map { ["name": $0.name, "why": $0.why] }
         }
         out(report(scan.items, summary, extra: extra))
-        return summary.stopped || summary.count(.failed) > 0 ? 1 : 0
+        return summary.stopped || summary.problem != nil || summary.count(.failed) > 0 ? 1 : 0
 
     case "--immich-check":
         // What the app's Test button for Immich does.
@@ -324,11 +328,11 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
     default:  // --deliver
         let items = deliveryItems(ledger: ledger, zone: zone, sidecars: settings.copySidecars) { logLines.append($0) }
         var o = engineOptions()
-        o.holdAlways = false
+        o.hold = .none
         o.offerHold = false
         let engine = ImportEngine(items: items, options: o, ledger: ledger, immich: makeImmich(), hyperfocal: makeHyperfocal(), hooks: hooks())
         let summary = engine.run()
         out(report(items, summary, extra: ["stillHeld": ledger.held.count]))
-        return summary.stopped || summary.count(.failed) > 0 ? 1 : 0
+        return summary.stopped || summary.problem != nil || summary.count(.failed) > 0 ? 1 : 0
     }
 }

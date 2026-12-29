@@ -29,8 +29,11 @@ struct Settings: Codable, Equatable {
     /// And when it was protected in the camera, whatever its stars.
     var favoriteProtected = false
 
-    /// Always import to this Mac first and deliver to the server later.
-    var holdAlways = false
+    /// What a card's import does by itself: send everything, hold the RAW photos on this
+    /// Mac, or hold everything. (The preview has a button for each.)
+    var holdByDefault = HoldMode.none
+    /// Send held photos when the server can be reached, without being told to.
+    var sendHeldByItself = true
     /// Offer that for one import when the server is slow or can't be reached.
     var offerHold = true
     /// Where held photos wait. Empty: ~/Pictures/Hyperfocal Import.
@@ -76,7 +79,14 @@ struct Settings: Codable, Equatable {
         favoriteFromStars = get(.favoriteFromStars, favoriteFromStars)
         favoriteProtected = get(.favoriteProtected, favoriteProtected)
         favoriteStars = min(max(get(.favoriteStars, favoriteStars), 1), 5)
-        holdAlways = get(.holdAlways, holdAlways)
+        holdByDefault = get(.holdByDefault, holdByDefault)
+        sendHeldByItself = get(.sendHeldByItself, sendHeldByItself)
+        // Until 1.1.38 this was a switch, "Always import to this Mac first".
+        if !c.contains(.holdByDefault), let old = try? decoder.container(keyedBy: OldKeys.self),
+            (try? old.decodeIfPresent(Bool.self, forKey: .holdAlways)) == true
+        {
+            holdByDefault = .all
+        }
         offerHold = get(.offerHold, offerHold)
         holdFolder = get(.holdFolder, holdFolder)
         slowMBPerSecond = get(.slowMBPerSecond, slowMBPerSecond)
@@ -88,6 +98,10 @@ struct Settings: Codable, Equatable {
         askDelete = get(.askDelete, askDelete)
         ejectWhenDone = get(.ejectWhenDone, ejectWhenDone)
         autoImport = get(.autoImport, autoImport)
+    }
+
+    private enum OldKeys: String, CodingKey {
+        case holdAlways
     }
 
     /// What makes a picture a favorite in Immich.
@@ -164,7 +178,7 @@ struct Settings: Codable, Equatable {
     func engineOptions(home: String) -> EngineOptions {
         var o = EngineOptions(holdFolder: resolvedHoldFolder(home: home))
         o.rejectFolder = rejectFolder
-        o.holdAlways = holdAlways
+        o.hold = holdByDefault
         o.offerHold = offerHold
         o.immichExpected = !immichURL.trimmed.isEmpty
         o.favorites = favorites

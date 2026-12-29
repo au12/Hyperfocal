@@ -80,15 +80,19 @@ Settings opens the first time you open the app (later: **⌘,**).
    folder of its own (`GR III` → `{YYYY}/GRIII/{MM}`; it also matches a GR IIIx). A camera
    matches when its name, as the photo records it, contains the text; capitals don't
    matter.
-3. **Immich & Hyperfocal.** Immich's address and an API key (Immich → Account Settings →
-   API Keys; it only needs the permission `asset.upload`). Optionally Hyperfocal's
-   address and password: it then checks each copy on the server, so RAW photos cross
-   the network once instead of twice (see [How fast it goes](#how-fast-it-goes)), and
-   looks for the new photos as soon as an import is done. **Test** says whether your
-   Hyperfocal can check copies. **Favorites in Immich** is here too (see
+3. **Immich.** Its address and an API key (Immich → Account Settings → API Keys; it only
+   needs the permission `asset.upload`). **Favorites** are here too (see
    [Favorites from the camera's stars](#favorites-from-the-cameras-stars)).
-4. **General.** Whether the app opens when a card goes in, whether it starts importing
+4. **Hyperfocal** (optional). Its address and password: it then checks each copy on the
+   server, so RAW photos cross the network once instead of twice (see
+   [How fast it goes](#how-fast-it-goes)), and looks for the new photos as soon as an
+   import is done. **Test** says whether your Hyperfocal can check copies.
+5. **Cards.** Whether the app opens when a card goes in, whether it starts importing
    without asking, and what happens afterwards.
+6. **Holding.** What a card's import usually does, when holding is offered, and when held
+   photos are sent (see [Holding photos on this Mac](#holding-photos-on-this-mac)).
+
+![The settings: Holding](../docs/screenshots/import-settings.png)
 
 (**Open in** lists what Hyperfocal's Open in may use; see [below](#open-in-your-editor).)
 
@@ -96,9 +100,19 @@ Settings opens the first time you open the app (later: **⌘,**).
 
 Insert a card. The window lists where every file on it would go before anything is
 copied: each library folder with its count, what goes to Immich, what is already
-imported, and what stays on the card. **Import** does it; the bar shows the latest file,
-how many are moving at once, the speed and the time left. **Stop** stops at once: what is
-finished stays, and the files in hand are dropped, never left half-copied.
+imported, and what stays on the card. Three buttons say what happens next:
+
+- **Import** uploads the JPEGs to Immich first, then copies the RAW photos to the library.
+- **Hold RAW** uploads the JPEGs now and keeps the RAW photos on this Mac, to send later.
+- **Hold All** keeps everything on this Mac, to send later.
+
+They are always there, whatever **Settings → Holding** says; that setting only decides
+which one is highlighted (and used when a card imports by itself).
+
+While it runs, the window shows both steps, JPEGs and RAW, with how many of each are done,
+the speed and the time left. **Stop** stops at once: what is finished stays, and the files
+in hand are dropped, never left half-copied. If Immich can't be reached, the RAW photos can
+still be imported without it.
 
 When it is done:
 
@@ -121,7 +135,7 @@ file on its disk, and while Immich files a picture; with a few in hand it stays 
 What sets the pace then is the slowest of the card, the network and the server.
 
 - **Pictures** cross the network once.
-- **RAW photos** cross it once when Hyperfocal's address is set (Settings → Immich &
+- **RAW photos** cross it once when Hyperfocal's address is set (Settings →
   Hyperfocal), and twice when it isn't. A copy only counts once it is proven to be what
   came off the card. Hyperfocal sits next to the library, so it can prove that where
   the copy lies; without it the app has to read every copy back over the network, and
@@ -142,13 +156,12 @@ in a row it stops asking for the rest of that import.
   library, asks Hyperfocal whether it sees it, and takes it away again. The log says
   which way the copies are being proven, and **Test** under Hyperfocal's address says so
   beforehand.
-- To have every copy read back regardless: turn off **Let Hyperfocal check each copy on
-  the server**.
+- To have every copy read back regardless: turn off **Check copies on the server** (Settings → Hyperfocal).
 
 When an import is done, the summary says how fast each part went, and the log (**Show
 Log**) says more: how fast the card was read, how fast the server took the copies and
 stored them, and how they were checked. How many files move at once is in **Settings →
-General** (1 to 8 each).
+Advanced** (1 to 8 each).
 
 ### When this Mac sleeps or the network drops
 
@@ -169,8 +182,8 @@ puts it to sleep, and then nothing moves.
 ### Sidecars
 
 Edit a folder of photos on your Mac (in DxO PhotoLab, Lightroom, Capture One…) and then
-import it: the edits come along. With **Copy sidecars (.xmp, .dop) with their photos**
-on (Settings → Folders; it is on by default):
+import it: the edits come along. With **Copy sidecars** on
+(Settings → Folders; it is on by default):
 
 - `IMG_0001.CR3.dop`, `IMG_0001.CR3.xmp` and `IMG_0001.xmp` beside a RAW photo go into
   the library beside its copy, checked like the photo.
@@ -185,9 +198,8 @@ on (Settings → Folders; it is on by default):
 
 ### Favorites from the camera's stars
 
-Rate photos in the camera, and their JPEGs arrive in Immich as favorites. Turn on **Mark
-pictures rated in the camera as favorites** (Settings → Immich & Hyperfocal; it is off by
-default) and choose the fewest stars that count: **1 star and up** takes every rated
+Rate photos in the camera, and their JPEGs arrive in Immich as favorites. Turn on **Photos
+rated in the camera** (Settings → Immich; it is off by default) and choose the fewest stars that count: **1 star and up** takes every rated
 picture, **3 stars and up** those with 3, 4 or 5, and **5 stars** only those with five.
 
 - The stars are read from the photo itself, where Canon, Nikon, Sony and Panasonic
@@ -201,8 +213,8 @@ picture, **3 stars and up** those with 3, 4 or 5, and **5 stars** only those wit
 - Held pictures keep their stars, and the setting at the time of delivery decides.
 - The API key needs nothing more than `asset.upload`.
 
-**By protecting them instead**: turn on **Mark pictures protected in the camera as
-favorites** (off by default) and protect the photos you want in playback. It works with any
+**By protecting them instead**: turn on **Photos protected in the camera**
+(off by default) and protect the photos you want in playback. It works with any
 camera, and is the way to do it with one that has no star ratings, like the Ricoh GR III.
 Protecting the RAW or the JPEG counts for both. With both switches on, either makes a favorite.
 Protecting marks the files on the card as locked, so it only works from the card, not from
@@ -240,24 +252,40 @@ The preview marks every photo that isn't filed by its EXIF date.
 - **Delete from the card unasked**, or delete anything that isn't proven to be on the
   server.
 
-### When the server is slow or away
+### Holding photos on this Mac
 
-Off by default: **Always import to this Mac first** (Settings → General).
+Holding is for when the server is slow or out of reach: the photos are copied to this Mac
+and checked now, so the card is free, and sent to the server later.
 
-On by default: when the server can't be reached (after it has been tried again for a
-while, see above), or photos are reaching it at under 5 MB a second with more than five
-minutes to go (both numbers are settings), the app **offers to hold the rest of that
-import on this Mac**. Unanswered for two minutes, it
-carries on as it was. Held photos are copied and checked like any other into
-`~/Pictures/Hyperfocal Import`, laid out as they will be in the library, and delivered
-to the server when it can be reached again while the app is open (or with **Deliver
-Now**). The app doesn't push held photos over a metered connection or right back at a
-link it just found slow. Held photos can't be deleted from the card until they are on
-the server.
+- **You choose it** with **Hold RAW** or **Hold All** on the import page. **Settings →
+  Holding → Usual import** makes one of them the usual way.
+- **It is offered** when photos reach the server at under 5 MB a second with more than five
+  minutes to go (both are settings): *Hold RAW* keeps uploading the JPEGs and holds only the
+  RAW photos, *Hold All* holds everything that is left. Unanswered for two minutes, the
+  import carries on as it was. It is also offered when a server can't be reached, after it
+  has been tried again for a while (see above).
+
+**While photos are held**, a bar under the card picker says how many, of which kind, and when
+they will be sent. **Review** opens their page: every held photo, where it will go, and
+
+- **Send All Now**, JPEGs first, with the same progress as an import and a summary after;
+- **Send JPEGs Only**, which leaves the RAW photos held;
+- **Show in Finder**.
+
+**They are also sent by themselves** when the server can be reached and the app is open;
+**Settings → Holding → Send them automatically** turns that off. The app doesn't do this over a
+metered network. Photos held because the server was slow, or because you asked for it that
+once, wait until the Mac is on another network or the app is opened again. A card that goes in
+while photos are being sent goes first, and sending carries on afterwards.
+
+![The photos held on this Mac, and where they will go](../docs/screenshots/import-held.png)
+
+Held photos are in `~/Pictures/Hyperfocal Import`, laid out as they will be in the library.
+They can't be deleted from the card until they are on the server.
 
 ### Opening when a card goes in
 
-**Settings → General → Open Hyperfocal Import** adds a small background item that macOS
+**Settings → Cards → Open Hyperfocal Import** adds a small background item that macOS
 starts whenever a disk is connected. It opens the app only for a camera card (a real card
 or drive with a `DCIM` folder, which includes a camera that mounts as a drive) that has
 just gone in and holds at least one photo not yet imported: RAW files, and JPEG/HEIF when
@@ -358,6 +386,7 @@ APP=/Applications/Hyperfocal\ Import.app/Contents/MacOS/HyperfocalImport
 "$APP" --import /Volumes/EOS_DIGITAL --no-sidecars            # leave .xmp and .dop sidecars behind
 "$APP" --import /Volumes/EOS_DIGITAL --favorites 3            # favorites in Immich from 3 stars up (0: none)
 "$APP" --import /Volumes/RICOH_GR --favorite-protected         # those protected in the camera
+"$APP" --import /Volumes/EOS_DIGITAL --hold-raw                # JPEGs to Immich now, RAW held on this Mac (--hold: everything)
 "$APP" --deliver                          # send what is held on this Mac
 "$APP" --library-check                    # mount the library as set up, try writing to it, and how fast
 "$APP" --immich-check                     # try Immich's address and API key, as the Test button does
@@ -394,7 +423,7 @@ record of them stay.
 
 | | |
 |---|---|
-| `Sources/Core` | Foundation only: reading dates and cameras, filing rules, the verified copy, duplicates, holding and delivering, Immich and Hyperfocal, the command line; and Open in's links, path checks and picking an app by name (`OpenIn.swift`) |
+| `Sources/Core` | Foundation only: reading dates and cameras, filing rules, the verified copy, duplicates, holding and sending, Immich and Hyperfocal, the command line; and Open in's links, path checks and picking an app by name (`OpenIn.swift`) |
 | `Sources/App` | the Mac parts: the window and its look (`Theme.swift`, after the web app's), mounting the share (NetFS), cards, the keychain, the background item, and taking links (`Links.swift`) |
 | `test.sh` | unit tests of the core (`Tests/main.swift`, `Tests/OpenInTests.swift`); runs on a Mac and on Linux |
 | `build.sh` | builds `build/Hyperfocal Import.app`, universal, ad-hoc signed |

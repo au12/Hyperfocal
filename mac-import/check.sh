@@ -359,7 +359,7 @@ picture_card 3 400000
 start_server --break-answers 1000
 tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --uploads 1
 check "
-assert rc == 1 and o['stopped'] and 'Immich' in o['problem'], o
+assert rc == 1 and not o['stopped'] and 'Immich' in o['problem'], o
 assert immich['calls']['upload'] == 4 and len(immich['assets']) == 0, ('four tries at the first picture, then the question', immich['calls'])
 assert counts == {'imported': 1, 'skipped': 3}, counts
 "
@@ -630,6 +630,43 @@ check "assert rc == 0 and o['ok'] and o['checksCopies'] is False and \"doesn't c
 stop_server
 echo "::endgroup::"
 
+echo "::group::JPEGs go first, and only the RAW files held"
+new_world
+start_server
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret
+check "
+assert rc == 0 and counts == {'imported': 4, 'uploaded': 2, 'ignored': 2}, counts
+said = [line.split()[0] for line in o['log'] if line.startswith(('uploaded ', 'imported '))]
+assert said == ['uploaded'] * 2 + ['imported'] * 4, said
+"
+stop_server
+new_world
+start_server
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --hold-raw
+check "
+assert rc == 0 and counts == {'held': 4, 'uploaded': 2, 'ignored': 2} and lib == [] and hold == $RAW_FILES, (counts, lib, hold)
+assert all(r['verified'] == (r['outcome'] == 'uploaded') for r in o['results']), 'only what is in Immich may be deleted from the card'
+"
+tool --deliver --library "$LIB" --immich "$URL" --immich-key secret
+check "assert rc == 0 and counts == {'imported': 4} and hold == [] and lib == $RAW_FILES, (counts, hold, lib)"
+stop_server
+# Slow while the pictures go up: the RAW file is held, and every picture still goes to Immich.
+picture_card 6 4000000
+start_server --upload-delay 0.2
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --hold-raw-if-slow --slow-rate 1e15 --slow-after 0 --slow-left 0 --uploads 2
+check "
+assert rc == 0 and counts == {'held': 1, 'uploaded': 6} and lib == [] and len(immich['assets']) == 6, (counts, lib, o['log'])
+"
+stop_server
+picture_card 6 4000000
+start_server --upload-delay 0.2
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --hold-if-slow --slow-rate 1e15 --slow-after 0 --slow-left 0 --uploads 2
+check "
+assert rc == 0 and counts['held'] >= 2 and counts['held'] + counts['uploaded'] == 7 and lib == [], (counts, lib)
+"
+stop_server
+echo "::endgroup::"
+
 echo "::group::servers that can't be reached: stop, or hold on this Mac and deliver later"
 new_world
 tool --import "$T/card" --library "$T/Photo/Missing" --immich "http://127.0.0.1:9" --immich-key secret
@@ -639,7 +676,7 @@ assert counts == {'skipped': 6, 'ignored': 2} and lib == [] and hold == [], (cou
 "
 tool --import "$T/card" --library "$LIB" --immich "http://127.0.0.1:9" --immich-key secret
 check "
-assert rc == 1 and o['stopped'] and 'Immich' in o['problem'], o
+assert rc == 1 and not o['stopped'] and 'Immich' in o['problem'], o
 assert counts == {'imported': 4, 'skipped': 2, 'ignored': 2}, counts   # the RAW files still went
 "
 new_world

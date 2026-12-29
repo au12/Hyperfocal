@@ -26,7 +26,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     private var quitRequests: DispatchSourceSignal?
     private var giveUpWaiting = false
 
-    init(card: String?, settingsPane: Int? = nil) {
+    /// Show the held photos on launch (the same).
+    private let showsHeld: Bool
+
+    init(card: String?, settingsPane: Int? = nil, showsHeld: Bool = false) {
+        self.showsHeld = showsHeld
         self.card = card
         self.settingsPane = settingsPane
         super.init()
@@ -48,7 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         Allowed.adoptOpenerApprovals()
         OpenIn.claimLinks()
 
-        if card != nil || settingsPane != nil {
+        if card != nil || settingsPane != nil || showsHeld {
             showMainWindow()
             return
         }
@@ -156,6 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             NSApp.activate(ignoringOtherApps: true)
         }
         model.start(card: card)
+        if showsHeld { model.showHeld() }
         if settingsPane != nil || !model.settings.hasLibrary {
             showSettings()
         }
@@ -246,7 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     @objc func showSettings() {
         guard let model = model else { return }
         if settingsWindow == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 640), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: SettingsView.size.width, height: SettingsView.size.height), styleMask: [.titled, .closable], backing: .buffered, defer: false)
             w.title = "Hyperfocal Import Settings"
             w.titlebarAppearsTransparent = true
             w.titlebarSeparatorStyle = .none
@@ -265,8 +270,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
 
     @objc private func chooseFolder() { model?.chooseFolder() }
     @objc private func readAgain() { model?.readAgain() }
-    @objc private func deliverHeld() { model?.deliver(manual: true) }
-    @objc private func showHeld() { model?.revealHeld() }
+    @objc private func sendHeld() { model?.sendHeld() }
+    @objc private func showHeld() { model?.showHeld() }
+    @objc private func revealHeld() { model?.revealHeld() }
     @objc private func showLog() { model?.openLog() }
 
     /// The same as the button left of the version in the window's status bar.
@@ -322,8 +328,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
                 item("Choose Folder…", #selector(chooseFolder), "o", mine: true),
                 item("Read Card Again", #selector(readAgain), "r", mine: true),
                 .separator(),
-                item("Deliver Held Photos", #selector(deliverHeld), "d", mine: true),
-                item("Show Held Photos", #selector(showHeld), mine: true),
+                item("Show Held Photos", #selector(showHeld), "d", mine: true, modifiers: [.command, .shift]),
+                item("Send Held Photos", #selector(sendHeld), "d", mine: true),
+                item("Show Held Photos in Finder", #selector(revealHeld), mine: true),
                 .separator(),
                 item("Show Log", #selector(showLog), "l", mine: true, modifiers: [.command, .shift]),
                 .separator(),

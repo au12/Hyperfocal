@@ -9,9 +9,16 @@ struct MainView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TopLine(model: model, progress: model.progress)
+            if model.delivering {
+                TopLine(active: true, progress: model.delivery)
+            } else {
+                TopLine(active: model.phase == .importing, progress: model.progress)
+            }
             SourceBar(model: model)
             Hairline()
+            if !model.showingHeld {
+                HeldBar(model: model, progress: model.delivery)
+            }
             if let problem = model.problem {
                 ProblemBanner(text: problem) { model.problem = nil }
             }
@@ -26,12 +33,16 @@ struct MainView: View {
     }
 
     @ViewBuilder private var content: some View {
-        switch model.phase {
-        case .empty: EmptyState(model: model)
-        case .reading: ReadingView(model: model)
-        case .ready: PreviewView(model: model)
-        case .importing: ImportingView(model: model)
-        case .finished: FinishedView(model: model)
+        if model.showingHeld {
+            HeldView(model: model)
+        } else {
+            switch model.phase {
+            case .empty: EmptyState(model: model)
+            case .reading: ReadingView(model: model)
+            case .ready: PreviewView(model: model)
+            case .importing: ImportingView(model: model)
+            case .finished: FinishedView(model: model)
+            }
         }
     }
 }
@@ -40,13 +51,13 @@ struct MainView: View {
 
 /// Under the title bar: a hairline, or while importing the progress in the lens's colours.
 struct TopLine: View {
-    @ObservedObject var model: AppModel
+    let active: Bool
     @ObservedObject var progress: ProgressState
 
     private var fraction: CGFloat { CGFloat(min(max(progress.value?.fraction ?? 0, 0), 1)) }
 
     var body: some View {
-        if model.phase == .importing {
+        if active {
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
                     Rectangle().fill(Theme.border)
@@ -159,10 +170,6 @@ struct StatusBar: View {
     var body: some View {
         HStack(spacing: 12) {
             library
-            if model.heldCount > 0 || model.deliveryNote != nil {
-                Rectangle().fill(Theme.borderStrong).frame(width: 1, height: 14)
-                held
-            }
             Spacer(minLength: 8)
             UpdateButton(updater: .shared, model: model)
             Text("Version \(appVersion)").font(.system(size: 11)).foregroundColor(Theme.text3)
@@ -180,26 +187,6 @@ struct StatusBar: View {
             StatusItem(color: Theme.positive, title: "Library", text: path)
         } else {
             StatusItem(color: Theme.text3, title: "Library", text: "\(model.settings.expectedLibraryPath)  ·  connected when needed")
-        }
-    }
-
-    @ViewBuilder private var held: some View {
-        HStack(spacing: 8) {
-            if model.heldCount > 0 {
-                Image(systemName: "tray.full").foregroundColor(Theme.info)
-                Text("\(model.heldCount) held on this Mac").foregroundColor(Theme.text2)
-                if model.delivering {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Button("Deliver Now") { model.deliver(manual: true) }
-                        .hf(.secondary, .small)
-                        .disabled(model.phase == .importing || model.phase == .reading)
-                    Button("Show") { model.revealHeld() }.hf(.ghost, .small)
-                }
-            }
-            if let note = model.deliveryNote {
-                Text(note).foregroundColor(Theme.text3).lineLimit(1).truncationMode(.tail).help(note)
-            }
         }
     }
 }
@@ -338,7 +325,11 @@ struct FileTable: View {
     let favorites: FavoriteRule
     var reveal: ((String) -> Void)? = nil
 
+    /// (Held photos don't say which camera took them.)
+    private var cameras: Bool { rows.contains { $0.item.meta.camera != nil } }
+
     var body: some View {
+        let cameras = self.cameras
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                 if !destinations.isEmpty {
@@ -351,10 +342,10 @@ struct FileTable: View {
                 }
                 Section {
                     ForEach(rows) { row in
-                        FileRowView(row: row, favorites: favorites)
+                        FileRowView(row: row, favorites: favorites, showsCamera: cameras)
                     }
                 } header: {
-                    FileTableHeader(count: rows.count)
+                    FileTableHeader(count: rows.count, showsCamera: cameras)
                 }
             }
             .padding(.bottom, 12)
@@ -364,6 +355,7 @@ struct FileTable: View {
 
 private struct FileTableHeader: View {
     let count: Int
+    let showsCamera: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -371,7 +363,9 @@ private struct FileTableHeader: View {
                 Color.clear.frame(width: 18, height: 1)
                 SectionLabel(plural(count, "file")).frame(width: FileColumns.name, alignment: .leading)
                 SectionLabel("Taken").frame(width: FileColumns.taken, alignment: .leading)
-                SectionLabel("Camera").frame(width: FileColumns.camera, alignment: .leading)
+                if showsCamera {
+                    SectionLabel("Camera").frame(width: FileColumns.camera, alignment: .leading)
+                }
                 SectionLabel("Goes to").frame(maxWidth: .infinity, alignment: .leading)
                 SectionLabel("Status").frame(width: FileColumns.status, alignment: .trailing)
             }
@@ -512,8 +506,14 @@ struct FileStatus {
             case .failed:
                 return FileStatus(symbol: "exclamationmark.triangle.fill", tone: .bad, text: "Failed", place: r.detail, help: r.detail)
             case .skipped:
-                return FileStatus(symbol: "pause.circle", tone: .quiet, text: "Not reached", place: "")
+                return row.item.held != nil
+                    ? FileStatus(symbol: "tray.full", tone: .held, text: "Still held", place: placeOfHeld(row, favorites))
+                    : FileStatus(symbol: "pause.circle", tone: .quiet, text: "Not sent", place: r.detail)
             }
+        }
+        if row.item.held != nil {
+            let library = row.item.file.kind == .raw
+            return FileStatus(symbol: "tray.full", tone: .held, text: library ? "RAW, held here" : "JPEG, held here", place: placeOfHeld(row, favorites))
         }
         switch row.planned {
         case .copy(let dest):
@@ -537,6 +537,12 @@ struct FileStatus {
     }
 }
 
+/// Where a held photo will go when it is sent.
+private func placeOfHeld(_ row: FileRow, _ favorites: FavoriteRule) -> String {
+    if case .copy(let dest) = row.planned { return dest + sidecarNote(row.item) }
+    return row.item.isFavorite(by: favorites) ? favoritePlace(row.item, favorites) : "Immich"
+}
+
 /// " + .dop, .xmp" after a photo's place: the sidecars that go with it.
 private func sidecarNote(_ item: Item) -> String {
     guard !item.sidecars.isEmpty else { return "" }
@@ -553,6 +559,7 @@ private func favoritePlace(_ item: Item, _ rule: FavoriteRule) -> String {
 struct FileRowView: View {
     let row: FileRow
     let favorites: FavoriteRule
+    let showsCamera: Bool
     @State private var hovering = false
 
     private var taken: String {
@@ -583,10 +590,12 @@ struct FileRowView: View {
                 .foregroundColor(Theme.text2)
                 .lineLimit(1)
                 .frame(width: FileColumns.taken, alignment: .leading)
-            Text(row.item.meta.camera ?? "")
-                .foregroundColor(Theme.text2)
-                .lineLimit(1)
-                .frame(width: FileColumns.camera, alignment: .leading)
+            if showsCamera {
+                Text(row.item.meta.camera ?? "")
+                    .foregroundColor(Theme.text2)
+                    .lineLimit(1)
+                    .frame(width: FileColumns.camera, alignment: .leading)
+            }
             Text(status.place)
                 .monospacedDigit()
                 .foregroundColor(status.placeColor)
@@ -668,8 +677,8 @@ struct PreviewView: View {
         let o = model.overview
         let favorites = self.favorites
         var out: [ChipInfo] = []
-        if o.toLibrary > 0 { out.append(ChipInfo(id: "library", text: "\(o.toLibrary) RAW to the library", symbol: "folder", tint: Theme.text)) }
-        if o.toImmich > 0 { out.append(ChipInfo(id: "immich", text: "\(plural(o.toImmich, "picture")) to Immich", symbol: "photo", tint: Theme.text)) }
+        if o.toImmich > 0 { out.append(ChipInfo(id: "immich", text: "\(plural(o.toImmich, "JPEG")) for Immich", symbol: "photo", tint: Theme.text)) }
+        if o.toLibrary > 0 { out.append(ChipInfo(id: "library", text: "\(o.toLibrary) RAW for the library", symbol: "folder", tint: Theme.text)) }
         if favorites > 0 { out.append(ChipInfo(id: "favorites", text: plural(favorites, "favorite"), symbol: "heart", tint: Theme.text)) }
         if o.bytes > 0 { out.append(ChipInfo(id: "bytes", text: formatBytes(o.bytes))) }
         if o.already > 0 { out.append(ChipInfo(id: "already", text: "\(o.already) already imported", symbol: "checkmark")) }
@@ -677,10 +686,6 @@ struct PreviewView: View {
         if o.held > 0 { out.append(ChipInfo(id: "held", text: "\(o.held) held on this Mac", symbol: "tray.full", tint: Theme.info)) }
         if o.videos > 0 { out.append(ChipInfo(id: "videos", text: "\(plural(o.videos, "video")) left alone", symbol: "video")) }
         return out
-    }
-
-    private var importTitle: String {
-        model.overview.work > 0 ? "Import \(plural(model.overview.work, "Photo"))" : "Import"
     }
 
     private var goneText: String {
@@ -697,9 +702,16 @@ struct PreviewView: View {
 
     @ViewBuilder private var summary: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(headline).font(.system(size: 20, weight: .semibold)).lineLimit(2)
+            HStack(alignment: .center, spacing: 16) {
+                Text(headline).font(.system(size: 20, weight: .semibold)).lineLimit(2)
+                Spacer(minLength: 12)
+                actions
+            }
             if !chips.isEmpty {
                 ChipRow(chips: chips)
+            }
+            if model.overview.work > 0 {
+                Notice(text: explanation)
             }
             if model.overview.gone > 0 || model.includeGone {
                 Toggle(
@@ -720,25 +732,45 @@ struct PreviewView: View {
         }
     }
 
-    @ViewBuilder private var action: some View {
-        VStack(alignment: .trailing, spacing: 8) {
-            Button(importTitle) { model.startImport() }
-                .hf(.primary, .large)
-                .keyboardShortcut(.defaultAction)
-                .disabled(!model.canImport)
-            if let blocker = model.blocker, !blocker.isEmpty {
-                Text(blocker).font(.system(size: 12)).foregroundColor(Theme.text3)
-            }
+    /// One button: always does what it says, whatever the setting for new cards. The one
+    /// that setting names is highlighted, and is what Return presses.
+    @ViewBuilder private func button(_ mode: HoldMode, _ title: String, _ help: String) -> some View {
+        let chosen = model.settings.holdByDefault == mode
+        let base = Button(title) { model.startImport(mode) }
+            .hf(chosen ? .primary : .secondary, .large)
+            .disabled(!model.canImport(mode))
+            .help(help)
+        if chosen {
+            base.keyboardShortcut(.defaultAction)
+        } else {
+            base
         }
+    }
+
+    @ViewBuilder private var actions: some View {
+        HStack(spacing: 8) {
+            button(.raw, "Hold RAW", "Uploads the JPEGs to Immich now, and keeps the RAW photos on this Mac to send later")
+            button(.all, "Hold All", "Keeps everything on this Mac, to send to the server later")
+            button(
+                .none, model.overview.work > 0 ? "Import \(plural(model.overview.work, "Photo"))" : "Import",
+                "Uploads the JPEGs to Immich, then copies the RAW photos to the library")
+        }
+        .fixedSize()
+    }
+
+    /// What the three buttons do, in a line; or why importing can't start.
+    private var explanation: String {
+        if let blocker = model.blocker(.none), !blocker.isEmpty, model.overview.work > 0 { return blocker }
+        let o = model.overview
+        if o.toLibrary > 0 && o.toImmich > 0 {
+            return "Import sends the JPEGs first, then the RAW photos. Hold RAW sends only the JPEGs now and keeps the RAW photos on this Mac for later. Hold All keeps everything for later."
+        }
+        return "Hold keeps the photos on this Mac, checked, to send to the server later."
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 16) {
-                summary
-                Spacer(minLength: 12)
-                action
-            }
+            summary
             .padding(.horizontal, 20)
             .padding(.top, 18)
             .padding(.bottom, 16)
@@ -750,6 +782,56 @@ struct PreviewView: View {
 
 // MARK: Importing
 
+/// One kind of file, and how far it is: "JPEGs to Immich, 34 of 120".
+private struct StageTile: View {
+    enum State {
+        case waiting
+        case active
+        case done
+    }
+
+    let symbol: String
+    let title: String
+    let count: StageCount
+    let state: State
+
+    private var note: String {
+        switch state {
+        case .waiting: return "Next"
+        case .active: return count.held ? "Holding" : "Now"
+        case .done: return "Done"
+        }
+    }
+
+    private var tint: Color {
+        switch state {
+        case .waiting: return Theme.text3
+        case .active: return count.held ? Theme.info : Theme.accent
+        case .done: return Theme.positive
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            IconTile(symbol: state == .done ? "checkmark" : symbol, tint: tint, size: 32)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13, weight: .medium)).foregroundColor(state == .waiting ? Theme.text2 : Theme.text)
+                Text("\(count.done) of \(count.total)").font(.system(size: 12)).monospacedDigit().foregroundColor(Theme.text2)
+            }
+            Spacer(minLength: 8)
+            Text(note).font(.system(size: 12, weight: .semibold)).foregroundColor(tint)
+        }
+        .lineLimit(1)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity)
+        .frame(height: 56)
+        .background(state == .active ? Theme.surface2 : Color.clear)
+        .card(radius: Theme.radius)
+    }
+}
+
+/// The progress of an import, or of sending held photos: what is happening, how far it
+/// is, and what comes next.
 struct ProgressPanel: View {
     @ObservedObject var state: ProgressState
     let stop: () -> Void
@@ -757,29 +839,56 @@ struct ProgressPanel: View {
     private var title: String {
         if state.stopping { return "Stopping…" }
         guard let p = state.value else { return "Getting ready…" }
-        return p.name.isEmpty ? p.activity + "…" : "\(p.activity) \(p.name)"
+        if p.name.isEmpty { return p.activity + "…" }
+        switch p.stage {
+        case .pictures: return p.pictures.held ? "Holding the JPEGs on this Mac" : "Uploading the JPEGs to Immich"
+        case .raws: return p.raws.held ? "Holding the RAW photos on this Mac" : "Copying the RAW photos to the library"
+        case .finishing: return "Finishing…"
+        }
     }
 
     private var detail: String {
         guard let p = state.value else { return " " }
-        var parts: [String] = p.count > 0 ? ["\(p.index) of \(p.count)"] : []
-        if p.atOnce > 1 { parts.append("\(p.atOnce) at a time") }
-        if let rate = p.bytesPerSecond, rate > 0 { parts.append(String(format: "%.1f MB/s", rate / 1e6)) }
+        var parts: [String] = []
         if let left = p.secondsLeft { parts.append(formatDuration(left) + " left") }
-        if p.holding { parts.append("holding on this Mac") }
+        if let rate = p.bytesPerSecond, rate > 0 { parts.append(String(format: "%.1f MB/s", rate / 1e6)) }
+        if p.atOnce > 1 { parts.append("\(p.atOnce) at a time") }
+        if !p.name.isEmpty { parts.append(p.activity == "Checking the copy of" ? "checking \(p.name)" : p.name) }
         return parts.isEmpty ? " " : parts.joined(separator: "  ·  ")
     }
 
+    private func tileState(_ stage: ImportStage, _ now: ImportStage) -> StageTile.State {
+        if now == stage { return .active }
+        return stage == .raws && now == .pictures ? .waiting : .done
+    }
+
     var body: some View {
-        HStack(alignment: .center, spacing: 18) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(title).font(.system(size: 17, weight: .semibold)).lineLimit(1).truncationMode(.middle)
-                SpectrumBar(fraction: state.value?.fraction ?? 0)
-                Text(detail).font(.system(size: 12)).monospacedDigit().foregroundColor(Theme.text2)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.system(size: 20, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                    Text(detail).font(.system(size: 12)).monospacedDigit().foregroundColor(Theme.text2).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer(minLength: 12)
+                Button("Stop") { stop() }
+                    .hf()
+                    .disabled(state.stopping)
             }
-            Button("Stop") { stop() }
-                .hf()
-                .disabled(state.stopping)
+            SpectrumBar(fraction: state.value?.fraction ?? 0)
+            if let p = state.value, p.pictures.total + p.raws.total > 0 {
+                HStack(spacing: 10) {
+                    if p.pictures.total > 0 {
+                        StageTile(
+                            symbol: "photo", title: p.pictures.held ? "JPEGs, held on this Mac" : "JPEGs to Immich", count: p.pictures,
+                            state: tileState(.pictures, p.stage))
+                    }
+                    if p.raws.total > 0 {
+                        StageTile(
+                            symbol: "folder", title: p.raws.held ? "RAW, held on this Mac" : "RAW to the library", count: p.raws,
+                            state: tileState(.raws, p.stage))
+                    }
+                }
+            }
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 18)
@@ -827,8 +936,21 @@ private struct Headline {
 struct FinishedView: View {
     @ObservedObject var model: AppModel
 
+    /// "12 JPEGs and 40 RAW photos": what is held.
+    private func heldWords(_ s: ImportSummary) -> String {
+        var pictures = 0
+        var raws = 0
+        for (row, r) in zip(model.rows, s.results) where r.outcome == .held {
+            if row.item.file.kind == .raw { raws += 1 } else { pictures += 1 }
+        }
+        return heldKinds(pictures: pictures, raws: raws)
+    }
+
     private func lines(_ s: ImportSummary) -> [SummaryLine] {
         var out: [SummaryLine] = []
+        if s.count(.uploaded) > 0 {
+            out.append(SummaryLine(symbol: "checkmark.circle.fill", color: Theme.positive, text: "\(plural(s.count(.uploaded), "JPEG")) uploaded to Immich\(s.favorites > 0 ? ", \(s.favorites) as \(s.favorites == 1 ? "a favorite" : "favorites")" : "")"))
+        }
         let imported = s.count(.imported)
         if imported > 0 {
             let folders = s.folders.map { "\($0.folder) (\($0.count))" }.joined(separator: ", ")
@@ -837,11 +959,8 @@ struct FinishedView: View {
         if s.sidecars > 0 {
             out.append(SummaryLine(symbol: "doc.badge.gearshape", color: Theme.positive, text: "\(plural(s.sidecars, "sidecar")) (.xmp, .dop) copied with \(s.sidecars == 1 ? "its photo" : "their photos")"))
         }
-        if s.count(.uploaded) > 0 {
-            out.append(SummaryLine(symbol: "checkmark.circle.fill", color: Theme.positive, text: "\(plural(s.count(.uploaded), "picture")) uploaded to Immich\(s.favorites > 0 ? ", \(s.favorites) as \(s.favorites == 1 ? "a favorite" : "favorites")" : "")"))
-        }
         if s.count(.held) > 0 {
-            out.append(SummaryLine(symbol: "tray.full", color: Theme.info, text: "\(plural(s.count(.held), "photo")) held on this Mac, to be sent when the server can be reached"))
+            out.append(SummaryLine(symbol: "tray.full", color: Theme.info, text: "\(heldWords(s)) held on this Mac. \(model.heldPlan)"))
         }
         if s.count(.present) > 0 {
             out.append(SummaryLine(symbol: "checkmark.circle", color: Theme.text3, text: "\(s.count(.present)) already there"))
@@ -856,7 +975,7 @@ struct FinishedView: View {
             out.append(SummaryLine(symbol: "minus.circle", color: Theme.text3, text: "\(plural(s.count(.ignored), "video or other file", "videos and other files")) left on the card"))
         }
         if s.count(.skipped) > 0 {
-            out.append(SummaryLine(symbol: "pause.circle", color: Theme.critical, text: "\(s.count(.skipped)) not reached"))
+            out.append(SummaryLine(symbol: "pause.circle", color: Theme.critical, text: "\(plural(s.count(.skipped), "photo")) not sent, and still on the card"))
         }
         if let speeds = s.speeds {
             out.append(SummaryLine(symbol: "speedometer", color: Theme.text3, text: speeds))
@@ -881,11 +1000,13 @@ struct FinishedView: View {
         if s.count(.failed) > 0 {
             return Headline(title: "Finished with \(plural(s.count(.failed), "problem"))", symbol: "exclamationmark.triangle.fill", color: Theme.critical)
         }
+        if s.problem != nil { return Headline(title: "Finished, without the JPEGs", symbol: "exclamationmark.triangle.fill", color: Theme.critical) }
         let did = s.count(.imported) + s.count(.uploaded) + s.count(.held)
         if did == 0 { return Headline(title: "Nothing new to import", symbol: "checkmark.circle.fill", color: Theme.text2) }
         if s.count(.held) > 0 && s.count(.imported) + s.count(.uploaded) == 0 {
             return Headline(title: "Held on this Mac", symbol: "tray.full.fill", color: Theme.info)
         }
+        if s.count(.held) > 0 { return Headline(title: "Import complete, with photos held", symbol: "checkmark.circle.fill", color: Theme.positive) }
         return Headline(title: "Import complete", symbol: "checkmark.circle.fill", color: Theme.positive)
     }
 
@@ -907,6 +1028,9 @@ struct FinishedView: View {
             Button("Done") { model.done() }
                 .hf(.primary)
                 .keyboardShortcut(.defaultAction)
+            if s.count(.held) > 0 {
+                Button("Show Held Photos") { model.showHeld() }.hf()
+            }
             if model.deleted == nil && !s.deletable.isEmpty && !model.ejected {
                 Button("Delete from Card…") { model.offerDelete() }.hf(.danger)
             }

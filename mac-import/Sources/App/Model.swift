@@ -104,6 +104,42 @@ final class ProgressState: ObservableObject {
     @Published var stopping = false
 }
 
+/// Results come in from several threads, many a second: they are handed to the window a
+/// few times a second instead.
+final class ResultBuffer {
+    private var pending: [(Int, ItemResult)] = []
+    private var scheduled = false
+    private let lock = NSLock()
+    /// Called on the main thread.
+    var apply: ([(Int, ItemResult)]) -> Void = { _ in }
+
+    func add(_ i: Int, _ r: ItemResult) {
+        lock.lock()
+        pending.append((i, r))
+        let schedule = !scheduled
+        scheduled = true
+        lock.unlock()
+        if schedule {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.flush() }
+        }
+    }
+
+    func flush() {
+        lock.lock()
+        let batch = pending
+        pending = []
+        scheduled = false
+        lock.unlock()
+        if !batch.isEmpty { apply(batch) }
+    }
+}
+
+/// A delivery of held photos that a card interrupted: it goes on afterwards.
+struct PausedDelivery {
+    var manual: Bool
+    var onlyPictures: Bool
+}
+
 final class AppModel: ObservableObject {
     // Set up once
     @Published var settings: Settings {
@@ -141,10 +177,22 @@ final class AppModel: ObservableObject {
     @Published var includeGone = false
     let progress = ProgressState()
 
-    // Waiting on this Mac
+    // Held on this Mac
     @Published var heldCount = 0
+    /// The held photos, and where they will go; while they are being sent, how each came out.
+    @Published var heldRows: [FileRow] = []
+    @Published var heldOverview = Overview()
+    /// The window shows the held photos in place of the card.
+    @Published var showingHeld = false
     @Published var delivering = false
+    let delivery = ProgressState()
+    /// How sending them came out, until Done is pressed.
+    @Published var deliverySummary: ImportSummary? = nil
+    /// Why the last try didn't send them all.
+    @Published var deliveryProblem: String? = nil
+    /// "44 held photos were sent": after a delivery nobody was watching.
     @Published var deliveryNote: String? = nil
+    @Published var pausedDelivery: PausedDelivery? = nil
 
     weak var window: NSWindow?
     /// Opens the settings window (set by the app delegate).
@@ -160,12 +208,17 @@ final class AppModel: ObservableObject {
     private var saveItem: DispatchWorkItem?
     private var savedSecrets: (String, String)
     private var immichInFlight: ImmichClient?
-    private var pendingResults: [(Int, ItemResult)] = []
-    private let pendingLock = NSLock()
-    private var flushScheduled = false
+    private let cardResults = ResultBuffer()
+    private let heldResults = ResultBuffer()
+    private let stopDelivery = Flag()
+    private var deliveryImmich: ImmichClient?
+    /// What the running import was asked to hold, and whether it held more because a
+    /// server was slow or away.
+    private var importMode = HoldMode.none
+    private let heldForServer = Flag()
     private let monitor = NWPathMonitor()
-    private var networkIsMetered = false
-    private var waitForNetworkChange = false
+    @Published private var networkIsMetered = false
+    @Published private var waitForNetworkChange = false
     private var deliveryTimer: Timer?
     private var observers: [NSObjectProtocol] = []
     /// While photos are moving this Mac doesn't go to sleep by itself (closing the lid
@@ -186,6 +239,20 @@ final class AppModel: ObservableObject {
         savedSecrets = (key, password)
         openOnInsert = InsertAgent.isInstalled
         heldCount = ledger.held.count
+        cardResults.apply = { [weak self] batch in
+            guard let self = self else { return }
+            self.rows = AppModel.applying(batch, to: self.rows)
+        }
+        heldResults.apply = { [weak self] batch in
+            guard let self = self else { return }
+            self.heldRows = AppModel.applying(batch, to: self.heldRows)
+        }
+    }
+
+    private static func applying(_ batch: [(Int, ItemResult)], to rows: [FileRow]) -> [FileRow] {
+        var copy = rows
+        for (i, r) in batch where i < copy.count { copy[i].result = r }
+        return copy
     }
 
     // MARK: Starting up
@@ -193,6 +260,7 @@ final class AppModel: ObservableObject {
     func start(card: String?) {
         Log.shared.write("Hyperfocal Import \(appVersion) started.")
         InsertAgent.refresh()
+        refreshHeld()
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
             observers.append(
@@ -480,6 +548,7 @@ final class AppModel: ObservableObject {
         guard phase != .importing else { return }
         let run = generation.next()
         source = path
+        if showingHeld { closeHeld() }
         summary = nil
         deleted = nil
         notDeleted = 0
@@ -518,7 +587,7 @@ final class AppModel: ObservableObject {
                     }, isCancelled: { run != self.generation.current })
                 var root: String? = nil
                 var note: String? = nil
-                if !settings.holdAlways {
+                if settings.holdByDefault == .none {
                     DispatchQueue.main.async {
                         if run == self.generation.current { self.readNote = "Checking the library for photos already there…" }
                     }
@@ -536,7 +605,7 @@ final class AppModel: ObservableObject {
                 for (i, item) in scan.items.enumerated() {
                     rows.append(FileRow(id: i, item: item, planned: plan[i], result: nil))
                 }
-                let overview = AppModel.summarize(rows, holding: settings.holdAlways)
+                let overview = AppModel.summarize(rows)
                 Log.shared.write("Read \(path): \(scan.items.count) files, \(overview.toLibrary) for the library, \(overview.toImmich) for Immich.")
                 DispatchQueue.main.async {
                     guard run == self.generation.current else { return }
@@ -545,8 +614,10 @@ final class AppModel: ObservableObject {
                     self.libraryNote = note
                     if let root = root { self.libraryPath = root }
                     self.phase = .ready
-                    if inserted && settings.autoImport && self.canImport {
-                        self.startImport()
+                    if inserted && settings.autoImport && self.canImport(settings.holdByDefault) {
+                        self.startImport(settings.holdByDefault)
+                    } else {
+                        self.resumeDelivery()
                     }
                 }
             } catch {
@@ -554,6 +625,7 @@ final class AppModel: ObservableObject {
                     guard run == self.generation.current else { return }
                     self.phase = .empty
                     self.source = nil
+                    self.resumeDelivery()
                     if let e = error as? ImportError, e.kind == .cancelled { return }
                     self.problem = "\(error)"
                 }
@@ -565,7 +637,8 @@ final class AppModel: ObservableObject {
         if phase == .ready || phase == .finished || phase == .empty { select(source) }
     }
 
-    static func summarize(_ rows: [FileRow], holding: Bool) -> Overview {
+    /// `fresh`: what a file that is still to go is called ("12 new", "12 to send").
+    static func summarize(_ rows: [FileRow], fresh: String = "new") -> Overview {
         var o = Overview()
         var order: [String] = []
         var byID: [String: Destination] = [:]
@@ -627,11 +700,11 @@ final class AppModel: ObservableObject {
                 touch("card", .card, "Stays on the card") { $0.existing += 1 }
             }
         }
-        // Folders in order, then Immich, then what waits, then what stays.
+        // In the order it happens: Immich, then the folders in order, then what waits, then what stays.
         func rank(_ d: Destination) -> Int {
             switch d.kind {
-            case .folder: return 0
-            case .immich: return 1
+            case .immich: return 0
+            case .folder: return 1
             case .holding: return 2
             case .card: return 3
             }
@@ -644,7 +717,7 @@ final class AppModel: ObservableObject {
             var parts: [String] = []
             switch d.kind {
             case .folder, .immich:
-                if d.fresh > 0 { parts.append("\(d.fresh) new") }
+                if d.fresh > 0 { parts.append("\(d.fresh) \(fresh)") }
                 if d.existing > 0 { parts.append("\(d.existing) already there") }
             case .holding:
                 parts.append(plural(d.existing, "photo") + " waiting for the server")
@@ -663,31 +736,33 @@ final class AppModel: ObservableObject {
 
     // MARK: Importing
 
-    /// Why the import can't start, or nil when it can.
-    var blocker: String? {
+    /// Why this can't be done with the card, or nil when it can.
+    func blocker(_ mode: HoldMode) -> String? {
         if phase != .ready { return "" }
         if overview.work == 0 { return "Nothing new to import." }
-        if overview.toLibrary > 0 && !settings.hasLibrary && !settings.holdAlways {
-            return "Choose your library in Settings first."
+        switch mode {
+        case .none:
+            if overview.toLibrary > 0 && !settings.hasLibrary { return "Choose your library in Settings to import, or hold the photos for now." }
+        case .raw:
+            if overview.toLibrary == 0 { return "There are no new RAW photos to hold." }
+        case .all:
+            break
         }
         return nil
     }
 
-    var canImport: Bool { blocker == nil }
+    func canImport(_ mode: HoldMode) -> Bool { blocker(mode) == nil }
 
     /// Things worth knowing before pressing Import.
     var cautions: [String] {
         var out: [String] = []
         if overview.unsent > 0 {
             out.append("Immich isn't set up, so \(plural(overview.unsent, "picture")) \(overview.unsent == 1 ? "stays" : "stay") on the card. Add its address and an API key in Settings.")
-        } else if overview.toImmich > 0 && makeImmich() == nil && !settings.holdAlways {
+        } else if overview.toImmich > 0 && makeImmich() == nil {
             out.append("Immich has no API key yet, so \(plural(overview.toImmich, "picture")) can't be sent. Add one in Settings.")
         }
         if let note = libraryNote, overview.toLibrary > 0 {
             out.append("The library wasn't checked for photos already there: \(note) It is connected when you import.")
-        }
-        if settings.holdAlways && overview.work > 0 {
-            out.append("Photos are held on this Mac and sent to the server later (Settings → General).")
         }
         if overview.renamed > 0 {
             out.append("\(plural(overview.renamed, "photo")) share a name with a different photo already in that folder and get a name ending in -2.")
@@ -701,8 +776,10 @@ final class AppModel: ObservableObject {
         return out
     }
 
-    func startImport() {
-        guard phase == .ready, canImport, let source = source else { return }
+    /// `mode`: send everything, or hold the RAW photos or everything on this Mac, whatever
+    /// the setting for new cards says.
+    func startImport(_ mode: HoldMode) {
+        guard phase == .ready, canImport(mode), let source = source else { return }
         saveNow()
         let items = rows.map { $0.item }
         let settings = self.settings
@@ -718,6 +795,11 @@ final class AppModel: ObservableObject {
         immichInFlight = immich
         var options = settings.engineOptions(home: AppPaths.home)
         options.includeGone = includeGone
+        options.hold = mode
+        importMode = mode
+        heldForServer.set(false)
+        showingHeld = false
+        let hasRAW = overview.toLibrary > 0
         var hooks = EngineHooks(library: {
             let path = try LibraryMount.ensure(settings, allowUI: true) { Log.shared.write($0) }
             DispatchQueue.main.async { self.libraryPath = path }
@@ -728,9 +810,9 @@ final class AppModel: ObservableObject {
         hooks.log = { Log.shared.write($0) }
         hooks.isCancelled = { self.stop.isSet }
         hooks.progress = { p in DispatchQueue.main.async { self.progress.value = p } }
-        hooks.finished = { i, r in self.queueResult(i, r) }
-        hooks.slowServer = { rate, left in self.askSlow(rate, left) }
-        hooks.unreachable = { what, why, canHold in self.askUnreachable(what, why, canHold) }
+        hooks.finished = { i, r in self.cardResults.add(i, r) }
+        hooks.slowServer = { self.askSlow($0) }
+        hooks.unreachable = { what, why, canHold in self.askUnreachable(what, why, canHold: canHold, hasRAW: hasRAW) }
         hooks.withdraw = { self.withdrawQuestion() }
         if importActivity == nil {
             importActivity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated], reason: "Importing photos")
@@ -739,7 +821,7 @@ final class AppModel: ObservableObject {
         work.async {
             self.yieldDelivery.set(false)
             Log.shared.write(
-                "Importing \(source): \(items.count) files, up to \(options.parallelCopies) copies and \(options.parallelUploads) uploads at a time.")
+                "Importing \(source)\(mode == .none ? "" : mode == .raw ? ", holding the RAW photos on this Mac" : ", holding everything on this Mac"): \(items.count) files, up to \(options.parallelCopies) copies and \(options.parallelUploads) uploads at a time.")
             let engine = ImportEngine(items: items, options: options, ledger: self.ledger, immich: immich, hyperfocal: hyperfocal, hooks: hooks)
             let summary = engine.run()
             let held = self.ledger.held.count
@@ -757,33 +839,8 @@ final class AppModel: ObservableObject {
         immichInFlight?.http.cancel()
     }
 
-    private func queueResult(_ i: Int, _ r: ItemResult) {
-        pendingLock.lock()
-        pendingResults.append((i, r))
-        let schedule = !flushScheduled
-        flushScheduled = true
-        pendingLock.unlock()
-        if schedule {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.flushResults() }
-        }
-    }
-
-    private func flushResults() {
-        pendingLock.lock()
-        let batch = pendingResults
-        pendingResults = []
-        flushScheduled = false
-        pendingLock.unlock()
-        guard !batch.isEmpty else { return }
-        var copy = rows
-        for (i, r) in batch where i < copy.count {
-            copy[i].result = r
-        }
-        rows = copy
-    }
-
     private func finishImport(_ summary: ImportSummary, source: String, held: Int) {
-        flushResults()
+        cardResults.flush()
         immichInFlight = nil
         if let activity = importActivity {
             ProcessInfo.processInfo.endActivity(activity)
@@ -798,10 +855,12 @@ final class AppModel: ObservableObject {
             NSApp.terminate(nil)
             return
         }
-        if summary.count(.held) > 0 && !settings.holdAlways {
-            // Held because the server was slow or away: don't push at it again until the network changes.
+        if summary.count(.held) > 0 && (heldForServer.isSet || importMode != settings.holdByDefault) {
+            // Held because the server was slow or away, or because it was asked for this
+            // once: don't send them over the same network a few minutes later.
             waitForNetworkChange = true
         }
+        refreshHeld()
         NSApp.requestUserAttention(.informationalRequest)
         NSSound(named: NSSound.Name("Glass"))?.play()
         if settings.askDelete && !summary.deletable.isEmpty && !summary.stopped && sourceVolume?.readOnly != true {
@@ -809,6 +868,7 @@ final class AppModel: ObservableObject {
         } else {
             ejectIfWanted(summary, source: source)
         }
+        resumeDelivery()
     }
 
     // MARK: Questions
@@ -869,31 +929,53 @@ final class AppModel: ObservableObject {
         CFRunLoopWakeUp(CFRunLoopGetMain())
     }
 
-    private func askSlow(_ rate: Double, _ left: Double) -> Bool {
+    private func askSlow(_ slow: SlowServer) -> HoldMode {
+        var left: [String] = []
+        if slow.picturesLeft > 0 { left.append(plural(slow.picturesLeft, "JPEG")) }
+        if slow.rawsLeft > 0 { left.append("\(slow.rawsLeft) RAW") }
+        let choices = slow.choices
+        var text = String(
+            format: "Photos are reaching it at %.1f MB per second. Sending the remaining %@ would take %@.", slow.bytesPerSecond / 1e6,
+            left.joined(separator: " and "), formatDuration(slow.secondsLeft))
+        text += "\n\nHeld photos are copied to this Mac and checked now, and sent to the server later."
+        if choices.contains(.raw) {
+            text += slow.picturesLeft > 0 ? "\n\nHold RAW: the JPEGs still go to Immich now, and only the RAW photos wait." : " Only RAW photos are left."
+        }
+        if choices.contains(.all) { text += "\n\nHold All: everything that is left waits." }
         // Unanswered for two minutes (nobody at the Mac), the import simply carries on.
         let response = ask(timeout: 120) { alert in
             alert.messageText = "The server is slow"
-            alert.informativeText = String(
-                format: "Photos are reaching it at %.1f MB per second, so this import has %@ to go.\n\nHold the rest on this Mac instead? They are copied and checked here now, and sent to the server later, when it can be reached.",
-                rate / 1e6, formatDuration(left))
-            alert.addButton(withTitle: "Hold on This Mac")
+            alert.informativeText = text
+            for choice in choices { alert.addButton(withTitle: choice == .raw ? "Hold RAW" : "Hold All") }
             alert.addButton(withTitle: "Keep Going")
         }
-        return response == .alertFirstButtonReturn
+        let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        guard choices.indices.contains(index) else { return .none }
+        heldForServer.set(true)
+        return choices[index]
     }
 
-    private func askUnreachable(_ what: String, _ why: String, _ canHold: Bool) -> UnreachableChoice {
+    private func askUnreachable(_ what: String, _ why: String, canHold: Bool, hasRAW: Bool) -> UnreachableChoice {
+        let immich = what == theImmich
+        var choices: [(title: String, choice: UnreachableChoice)] = [("Try Again", .retry)]
+        var text = why
+        if canHold {
+            choices.append((immich ? "Hold the JPEGs" : "Hold the RAW Photos", .hold))
+            text += "\n\nHeld photos are copied to this Mac and checked now, and sent later."
+            if immich && hasRAW { text += " The RAW photos still go to the library, or are held too if it can't be reached either." }
+        }
+        if immich && hasRAW { choices.append(("Import RAW Only", .skip)) }
+        choices.append(("Stop", .stop))
         let response = ask(withdrawable: true) { alert in
             alert.alertStyle = .warning
             alert.messageText = "\(what) can't be reached"
-            alert.informativeText = canHold ? "\(why)\n\nYou can hold the photos on this Mac: they are copied and checked here now, and sent on later." : why
-            alert.addButton(withTitle: "Try Again")
-            if canHold { alert.addButton(withTitle: "Hold on This Mac") }
-            alert.addButton(withTitle: "Stop")
+            alert.informativeText = text
+            for c in choices { alert.addButton(withTitle: c.title) }
         }
-        if response == .alertFirstButtonReturn { return .retry }
-        if canHold && response == .alertSecondButtonReturn { return .hold }
-        return .stop
+        let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        guard choices.indices.contains(index) else { return .stop }
+        if choices[index].choice == .hold { heldForServer.set(true) }
+        return choices[index].choice
     }
 
     private func askDelete(_ summary: ImportSummary, source: String) {
@@ -902,7 +984,9 @@ final class AppModel: ObservableObject {
         let cars = summary.deletableSidecars.count
         var staying: [String] = []
         if overview.videos > 0 { staying.append(plural(overview.videos, "video")) }
-        let unverified = summary.results.filter { !$0.verified && $0.outcome != .ignored }.count
+        let held = summary.count(.held)
+        if held > 0 { staying.append(plural(held, "photo") + " held on this Mac") }
+        let unverified = summary.results.filter { !$0.verified && $0.outcome != .ignored && $0.outcome != .held }.count
         if unverified > 0 { staying.append(plural(unverified, "photo") + " not confirmed on the server") }
         if overview.others > 0 { staying.append(plural(overview.others, "other file")) }
         let alert = NSAlert()
@@ -932,6 +1016,7 @@ final class AppModel: ObservableObject {
                     self.deleted = result.deleted
                     self.notDeleted = result.failed.count
                     self.ejectIfWanted(summary, source: source)
+                    self.resumeDelivery()
                 }
             }
         }
@@ -950,7 +1035,7 @@ final class AppModel: ObservableObject {
     }
 
     private func ejectIfWanted(_ summary: ImportSummary, source: String) {
-        guard settings.ejectWhenDone, !summary.stopped, summary.count(.failed) == 0, volumes.contains(where: { $0.path == source }) else { return }
+        guard settings.ejectWhenDone, !summary.stopped, summary.count(.failed) == 0, summary.count(.skipped) == 0, volumes.contains(where: { $0.path == source }) else { return }
         eject()
     }
 
@@ -979,67 +1064,167 @@ final class AppModel: ObservableObject {
         }
     }
 
-    // MARK: Delivering what is held
+    // MARK: Held photos
 
-    /// Sends held photos to the server. Not `manual`: it stays quiet when the server isn't
-    /// there, and waits when the network is metered or was just found slow.
-    func deliver(manual: Bool) {
+    /// Looks up what is held and where it will go. On the work queue, so never while an
+    /// import or a delivery is changing it.
+    func refreshHeld() {
+        let sidecars = settings.copySidecars
+        work.async {
+            let rows = AppModel.heldRows(deliveryItems(ledger: self.ledger, sidecars: sidecars) { Log.shared.write($0) })
+            DispatchQueue.main.async {
+                guard !self.delivering, self.deliverySummary == nil else { return }
+                self.setHeld(rows)
+            }
+        }
+    }
+
+    private static func heldRows(_ items: [Item]) -> [FileRow] {
+        items.enumerated().map { i, item in
+            var planned = Planned.upload
+            if case .library(let folder) = item.route { planned = .copy(dest: joinPath(folder, item.file.name)) }
+            return FileRow(id: i, item: item, planned: planned, result: nil)
+        }
+    }
+
+    private func setHeld(_ rows: [FileRow]) {
+        heldRows = rows
+        heldOverview = AppModel.summarize(rows, fresh: "to send")
+        heldCount = rows.count
+    }
+
+    /// Shows the held photos in the window (not while an import runs).
+    func showHeld() {
+        guard phase != .importing else { return }
+        deliveryNote = nil
+        showingHeld = true
+        bringForward()
+    }
+
+    /// Back to the card.
+    func closeHeld() {
+        showingHeld = false
+        if !delivering && deliverySummary != nil {
+            deliverySummary = nil
+            refreshHeld()
+        }
+    }
+
+    /// When the held photos will be sent, in a sentence.
+    var heldPlan: String {
+        if pausedDelivery != nil { return "Sending is paused for the card, and carries on by itself afterwards." }
+        if !settings.sendHeldByItself { return "Waiting for you to press Send." }
+        if networkIsMetered { return "Waiting for a network that isn't metered. You can still send them now." }
+        if waitForNetworkChange { return "Sent automatically once this Mac is on another network, or when the app is next opened. Or send them now." }
+        return "Sent automatically when the server can be reached. Or send them now."
+    }
+
+    var canDeliver: Bool { heldCount > 0 && !delivering && phase != .importing && phase != .reading }
+
+    /// Send, pressed in the window: with its progress on show.
+    func sendHeld(onlyPictures: Bool = false) {
+        guard canDeliver else { return }
+        showingHeld = true
+        deliver(manual: true, onlyPictures: onlyPictures)
+    }
+
+    /// Goes on with a delivery that a card interrupted.
+    private func resumeDelivery() {
+        guard let paused = pausedDelivery, phase != .importing, phase != .reading else { return }
+        pausedDelivery = nil
+        deliver(manual: paused.manual, onlyPictures: paused.onlyPictures)
+    }
+
+    func stopDelivering() {
+        guard delivering else { return }
+        stopDelivery.set(true)
+        delivery.stopping = true
+        deliveryImmich?.http.cancel()
+    }
+
+    /// Sends held photos to the server, JPEGs first. Not `manual`: it stays quiet when the
+    /// server isn't there, and waits when the network is metered or was just found slow.
+    func deliver(manual: Bool, onlyPictures: Bool = false) {
         guard phase != .importing, phase != .reading, !delivering else { return }
         heldCount = ledger.held.count
-        guard heldCount > 0 else {
-            deliveryNote = nil
-            return
-        }
-        if !manual && (networkIsMetered || waitForNetworkChange) { return }
+        guard heldCount > 0 else { return }
+        if !manual && (!settings.sendHeldByItself || networkIsMetered || waitForNetworkChange) { return }
         if manual { waitForNetworkChange = false }
+        pausedDelivery = nil
         delivering = true
-        deliveryNote = "Reaching the server…"
+        deliverySummary = nil
+        deliveryProblem = nil
+        deliveryNote = nil
+        delivery.value = nil
+        delivery.stopping = false
+        stopDelivery.set(false)
         if deliveryActivity == nil {
-            deliveryActivity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated], reason: "Delivering held photos")
+            deliveryActivity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated], reason: "Sending held photos")
         }
         let settings = self.settings
         let immich = makeImmich()
+        deliveryImmich = immich
         let hyperfocal = makeHyperfocal()
         var options = settings.engineOptions(home: AppPaths.home)
-        options.holdAlways = false
+        options.hold = .none
         options.offerHold = false
         // A delivery that can't reach the server stops there and tries again another time.
         options.recheckSeconds = 0
-        var unreachable: String? = nil
+        var problems: [String] = []
         var hooks = EngineHooks(library: { try LibraryMount.ensure(settings, allowUI: manual) { Log.shared.write($0) } })
         hooks.log = { Log.shared.write($0) }
-        hooks.isCancelled = { self.yieldDelivery.isSet }
-        hooks.progress = { p in
-            DispatchQueue.main.async { if self.delivering { self.deliveryNote = "Delivering \(p.index) of \(p.count)…" } }
-        }
+        hooks.isCancelled = { self.yieldDelivery.isSet || self.stopDelivery.isSet }
+        hooks.progress = { p in DispatchQueue.main.async { if self.delivering { self.delivery.value = p } } }
         hooks.unreachable = { what, why, _ in
-            unreachable = "\(what) can't be reached: \(why)"
-            return .stop
+            problems.append("\(what) can't be reached: \(why)")
+            // Without Immich the RAW photos can still go to the library.
+            return what == theImmich ? .skip : .stop
         }
         work.async {
-            let items = deliveryItems(ledger: self.ledger, sidecars: settings.copySidecars) { Log.shared.write($0) }
-            Log.shared.write("Delivering \(items.count) held photos.")
-            let summary = ImportEngine(items: items, options: options, ledger: self.ledger, immich: immich, hyperfocal: hyperfocal, hooks: hooks).run()
+            let all = deliveryItems(ledger: self.ledger, sidecars: settings.copySidecars) { Log.shared.write($0) }
+            let chosen = all.indices.filter { !onlyPictures || all[$0].route == .immich }
+            hooks.finished = { i, r in self.heldResults.add(chosen[i], r) }
+            DispatchQueue.main.async { self.setHeld(AppModel.heldRows(all)) }
+            Log.shared.write("Sending \(chosen.count) held photos.")
+            let summary = ImportEngine(
+                items: chosen.map { all[$0] }, options: options, ledger: self.ledger, immich: immich, hyperfocal: hyperfocal, hooks: hooks
+            ).run()
             let left = self.ledger.held.count
             let sent = summary.count(.imported) + summary.count(.uploaded) + summary.count(.present)
-            Log.shared.write("Delivery: \(sent) delivered, \(left) still held\(unreachable.map { " (\($0))" } ?? "").")
+            Log.shared.write("Held photos: \(sent) sent, \(left) still held\(problems.isEmpty ? "" : " (\(problems.joined(separator: " ")))").")
+            let interrupted = summary.stopped && problems.isEmpty && !self.stopDelivery.isSet && left > 0
             DispatchQueue.main.async {
-                self.delivering = false
-                if let activity = self.deliveryActivity {
-                    ProcessInfo.processInfo.endActivity(activity)
-                    self.deliveryActivity = nil
-                }
-                self.heldCount = left
-                if left == 0 {
-                    self.deliveryNote = sent > 0 ? "\(plural(sent, "held photo")) delivered." : nil
-                } else if let unreachable = unreachable {
-                    self.deliveryNote = manual ? unreachable : nil
-                } else if let first = summary.failures.first {
-                    self.deliveryNote = "\(first.name): \(first.why)"
-                } else {
-                    self.deliveryNote = nil
-                }
+                self.finishDelivery(
+                    summary, sent: sent, left: left, problems: problems,
+                    paused: interrupted ? PausedDelivery(manual: manual, onlyPictures: onlyPictures) : nil)
             }
+        }
+    }
+
+    private func finishDelivery(_ summary: ImportSummary, sent: Int, left: Int, problems: [String], paused: PausedDelivery?) {
+        heldResults.flush()
+        delivering = false
+        deliveryImmich = nil
+        delivery.value = nil
+        delivery.stopping = false
+        if let activity = deliveryActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+            deliveryActivity = nil
+        }
+        heldCount = left
+        pausedDelivery = paused
+        if !problems.isEmpty {
+            deliveryProblem = problems.joined(separator: "\n")
+        } else if let first = summary.failures.first {
+            deliveryProblem = "\(first.name): \(first.why)" + (summary.failures.count > 1 ? " (and \(summary.failures.count - 1) more)" : "")
+        }
+        if showingHeld && paused == nil {
+            deliverySummary = summary
+        } else {
+            if left == 0 && sent > 0 { deliveryNote = "\(plural(sent, "held photo")) \(sent == 1 ? "was" : "were") sent to the server." }
+            refreshHeld()
+            // (The card that interrupted it may have been read already.)
+            resumeDelivery()
         }
     }
 
