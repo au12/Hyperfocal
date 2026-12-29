@@ -325,7 +325,11 @@ struct FileTable: View {
     let favorites: FavoriteRule
     var reveal: ((String) -> Void)? = nil
 
+    /// (Held photos don't say which camera took them.)
+    private var cameras: Bool { rows.contains { $0.item.meta.camera != nil } }
+
     var body: some View {
+        let cameras = self.cameras
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                 if !destinations.isEmpty {
@@ -338,10 +342,10 @@ struct FileTable: View {
                 }
                 Section {
                     ForEach(rows) { row in
-                        FileRowView(row: row, favorites: favorites)
+                        FileRowView(row: row, favorites: favorites, showsCamera: cameras)
                     }
                 } header: {
-                    FileTableHeader(count: rows.count)
+                    FileTableHeader(count: rows.count, showsCamera: cameras)
                 }
             }
             .padding(.bottom, 12)
@@ -351,6 +355,7 @@ struct FileTable: View {
 
 private struct FileTableHeader: View {
     let count: Int
+    let showsCamera: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -358,7 +363,9 @@ private struct FileTableHeader: View {
                 Color.clear.frame(width: 18, height: 1)
                 SectionLabel(plural(count, "file")).frame(width: FileColumns.name, alignment: .leading)
                 SectionLabel("Taken").frame(width: FileColumns.taken, alignment: .leading)
-                SectionLabel("Camera").frame(width: FileColumns.camera, alignment: .leading)
+                if showsCamera {
+                    SectionLabel("Camera").frame(width: FileColumns.camera, alignment: .leading)
+                }
                 SectionLabel("Goes to").frame(maxWidth: .infinity, alignment: .leading)
                 SectionLabel("Status").frame(width: FileColumns.status, alignment: .trailing)
             }
@@ -552,6 +559,7 @@ private func favoritePlace(_ item: Item, _ rule: FavoriteRule) -> String {
 struct FileRowView: View {
     let row: FileRow
     let favorites: FavoriteRule
+    let showsCamera: Bool
     @State private var hovering = false
 
     private var taken: String {
@@ -582,10 +590,12 @@ struct FileRowView: View {
                 .foregroundColor(Theme.text2)
                 .lineLimit(1)
                 .frame(width: FileColumns.taken, alignment: .leading)
-            Text(row.item.meta.camera ?? "")
-                .foregroundColor(Theme.text2)
-                .lineLimit(1)
-                .frame(width: FileColumns.camera, alignment: .leading)
+            if showsCamera {
+                Text(row.item.meta.camera ?? "")
+                    .foregroundColor(Theme.text2)
+                    .lineLimit(1)
+                    .frame(width: FileColumns.camera, alignment: .leading)
+            }
             Text(status.place)
                 .monospacedDigit()
                 .foregroundColor(status.placeColor)

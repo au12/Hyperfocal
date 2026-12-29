@@ -700,11 +700,11 @@ final class AppModel: ObservableObject {
                 touch("card", .card, "Stays on the card") { $0.existing += 1 }
             }
         }
-        // Folders in order, then Immich, then what waits, then what stays.
+        // In the order it happens: Immich, then the folders in order, then what waits, then what stays.
         func rank(_ d: Destination) -> Int {
             switch d.kind {
-            case .folder: return 0
-            case .immich: return 1
+            case .immich: return 0
+            case .folder: return 1
             case .holding: return 2
             case .card: return 3
             }
@@ -939,7 +939,7 @@ final class AppModel: ObservableObject {
             left.joined(separator: " and "), formatDuration(slow.secondsLeft))
         text += "\n\nHeld photos are copied to this Mac and checked now, and sent to the server later."
         if choices.contains(.raw) {
-            text += slow.picturesLeft > 0 ? "\n\nHold RAW: the JPEGs still go to Immich now, and only the RAW photos wait." : " The JPEGs are done; only RAW photos are left."
+            text += slow.picturesLeft > 0 ? "\n\nHold RAW: the JPEGs still go to Immich now, and only the RAW photos wait." : " Only RAW photos are left."
         }
         if choices.contains(.all) { text += "\n\nHold All: everything that is left waits." }
         // Unanswered for two minutes (nobody at the Mac), the import simply carries on.
@@ -1112,11 +1112,11 @@ final class AppModel: ObservableObject {
 
     /// When the held photos will be sent, in a sentence.
     var heldPlan: String {
-        if pausedDelivery != nil { return "Sending is paused for the card, and goes on by itself afterwards." }
-        if !settings.sendHeldByItself { return "They are sent when you say so." }
-        if networkIsMetered { return "This network is metered, so they wait for another one. You can still send them now." }
-        if waitForNetworkChange { return "They are sent once this Mac is on another network, or when the app is next opened. Or send them now." }
-        return "They are sent by themselves when the server can be reached. Or send them now."
+        if pausedDelivery != nil { return "Sending is paused for the card, and carries on by itself afterwards." }
+        if !settings.sendHeldByItself { return "Waiting for you to press Send." }
+        if networkIsMetered { return "Waiting for a network that isn't metered. You can still send them now." }
+        if waitForNetworkChange { return "Sent automatically once this Mac is on another network, or when the app is next opened. Or send them now." }
+        return "Sent automatically when the server can be reached. Or send them now."
     }
 
     var canDeliver: Bool { heldCount > 0 && !delivering && phase != .importing && phase != .reading }

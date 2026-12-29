@@ -156,6 +156,12 @@ launch --card "$T/big"
 shot 7-slow 8
 quit
 
+echo "→ the same while JPEGs are still going up: hold the RAW files, or everything"
+build/core-tests --make-picture-card "$T/pictures" 16 4000000
+launch --card "$T/pictures"
+shot 7b-slow-pictures 8
+quit
+
 echo "→ a card and a library that are volumes: the preview, the question, and the card ejected"
 : > "$STATE/imported.jsonl"   # a new library, so nothing in it was imported before
 kill "$SERVER_PID" 2>/dev/null || true

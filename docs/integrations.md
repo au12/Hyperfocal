@@ -43,7 +43,8 @@ If the editor writes XMP (DxO PhotoLab's metadata sync, for example), it shares 
 - It mounts the library's share again when it has dropped, before it reads or writes anything.
 - It shows where every file will go before copying, proves each copy against the card before it counts, never replaces a file, and doesn't bring back a photo you rejected here.
 - With Hyperfocal's address set in the app, Hyperfocal checks each copy where it lies (it hashes the file on the server and the app compares), so a RAW photo crosses the network once instead of being read back.
-- When the server is slow or away it can hold an import on the laptop and deliver it later.
+- JPEGs go to Immich first, then the RAW photos to the library.
+- When the server is slow or away it can hold the RAW photos, or everything, on the laptop and send them later.
 - When it is done it asks whether to clear the imported photos off the card (No unless you say so), and asks Hyperfocal to look for the new photos.
 
 Install: `curl -fsSL https://raw.githubusercontent.com/au12/Hyperfocal/main/mac-import/get.sh | bash`. See [mac-import/README.md](../mac-import/README.md).
