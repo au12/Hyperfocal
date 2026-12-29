@@ -1,5 +1,6 @@
-// Runs an import: RAW files into the library (or onto this Mac when the server is
-// being held), pictures to Immich, then a nudge to Hyperfocal.
+// Runs an import: pictures to Immich first, since they are small and wanted soonest, then
+// RAW files into the library, then a nudge to Hyperfocal. Either kind can be held on this
+// Mac instead, to be sent later: everything, or only the RAW files.
 //
 // Several files move at once (a few copies to the library, a few uploads to Immich),
 // because one file at a time leaves the network idle while the card is read, while the
@@ -42,6 +43,34 @@ struct ItemResult: Equatable {
     var detail: String
     /// Proven to be where it belongs, so it may be deleted from the card.
     var verified: Bool
+    /// Uploaded to Immich as a favorite, for its stars or for being protected.
+    var favorite = false
+}
+
+/// What is kept on this Mac instead of going to the server.
+enum HoldMode: String, Codable, CaseIterable {
+    /// Nothing: pictures go to Immich, RAW files to the library.
+    case none
+    /// Pictures go to Immich now; RAW files wait here.
+    case raw
+    /// Everything waits here.
+    case all
+}
+
+/// What an import is busy with. Pictures come first.
+enum ImportStage {
+    case pictures
+    case raws
+    case finishing
+}
+
+/// How far one kind of file is.
+struct StageCount: Equatable {
+    var done = 0
+    /// Files with work to do; the others (already there) aren't counted.
+    var total = 0
+    /// They are kept on this Mac instead of being sent.
+    var held = false
 }
 
 struct ImportProgress {
@@ -59,10 +88,32 @@ struct ImportProgress {
     var holding: Bool
     /// How many files are in hand at this moment.
     var atOnce: Int = 1
+    var stage: ImportStage = .raws
+    var pictures = StageCount()
+    var raws = StageCount()
+}
+
+/// The server is slow, and holding is worth offering.
+struct SlowServer {
+    var bytesPerSecond: Double
+    var secondsLeft: Double
+    /// Files that would still go to the server.
+    var picturesLeft: Int
+    var rawsLeft: Int
+
+    /// What can be held, best first. Only RAW, while pictures are still going up, is the
+    /// first choice: they are most of the bytes, and the pictures are wanted soonest.
+    var choices: [HoldMode] {
+        if rawsLeft > 0 { return picturesLeft > 0 ? [.raw, .all] : [.raw] }
+        return picturesLeft > 0 ? [.all] : []
+    }
 }
 
 enum UnreachableChoice {
+    /// Hold what was meant for this server.
     case hold
+    /// Immich only: leave the pictures on the card and carry on with the RAW files.
+    case skip
     case retry
     case stop
 }
@@ -79,8 +130,8 @@ struct EngineHooks {
     var progress: (ImportProgress) -> Void = { _ in }
     var finished: (_ index: Int, _ result: ItemResult) -> Void = { _, _ in }
     var log: (String) -> Void = { _ in }
-    /// The server is slow. True: hold the rest of this import on this Mac.
-    var slowServer: (_ bytesPerSecond: Double, _ secondsLeft: Double) -> Bool = { _, _ in false }
+    /// The server is slow: what to hold on this Mac from here on.
+    var slowServer: (SlowServer) -> HoldMode = { _ in .none }
     /// The library or Immich can't be reached.
     var unreachable: (_ what: String, _ why: String, _ canHold: Bool) -> UnreachableChoice = { _, _, _ in .stop }
     /// The server answers again while that question is still up: take the question away.
@@ -101,7 +152,7 @@ struct EngineOptions {
     var rejectFolder = "_Rejected"
     /// Where photos wait when the server is being held.
     var holdFolder: String
-    var holdAlways = false
+    var hold = HoldMode.none
     /// Whether holding may be offered when the server is slow or unreachable.
     var offerHold = true
     /// Import again what was imported before and is no longer where it was put.
@@ -109,6 +160,8 @@ struct EngineOptions {
     /// Whether pictures are meant to go to Immich at all. False (no Immich address set):
     /// they are left on the card instead of counting as failures.
     var immichExpected = true
+    /// Which pictures become favorites in Immich. None do unless this says so.
+    var favorites = FavoriteRule()
     /// Below this the server counts as slow…
     var slowBytesPerSecond = 5_000_000.0
     /// …once this much time has gone into talking to it…
@@ -168,6 +221,13 @@ struct ImportSummary {
     /// reading them back.
     var checkedOnServer = 0
     var readBack = 0
+    /// Sidecars (.xmp, .dop) copied into the library with their photos.
+    var sidecars = 0
+    /// The card's sidecars whose photo and copy are proven to be in the library: they may
+    /// be deleted from the card with it.
+    var deletableSidecars: [SourceFile] = []
+    /// Pictures uploaded to Immich as favorites.
+    var favorites = 0
 
     func count(_ o: Outcome) -> Int { counts[o] ?? 0 }
 }
@@ -194,8 +254,8 @@ private struct SpeedWindow {
     }
 }
 
-private let theLibrary = "The library"
-private let theImmich = "Immich"
+let theLibrary = "The library"
+let theImmich = "Immich"
 
 /// A server's name inside a sentence: "the library", "Immich".
 private func inSentence(_ what: String) -> String { what == theLibrary ? "the library" : what }
@@ -252,7 +312,13 @@ final class ImportEngine {
     private let holdLock = NSLock()
 
     private var results: [ItemResult?]
-    private var holding: Bool
+    private var holdRAW: Bool
+    private var holdPictures: Bool
+    /// Holding was chosen because Immich can't be reached: if the library can't be
+    /// either, the RAW files are held without asking again.
+    private var holdIfAway = false
+    /// Why the pictures were left on the card, when Immich couldn't be reached.
+    private var picturesSkipped: String?
     private var stopped = false
     private var stopReason: String?
     private var root: String?
@@ -270,6 +336,11 @@ final class ImportEngine {
     private var doing: [Int: String] = [:]
     private var position = 0
     private var workCount = 0
+    private var stage = ImportStage.pictures
+    private var pictureCount = StageCount()
+    private var rawCount = StageCount()
+    /// Files with work to do that haven't been counted as done.
+    private var toCount: Set<Int> = []
     private var lastEmit = 0.0
     /// The furthest the bar has been: it waits rather than go back when there turns out
     /// to be more to do (copies that have to be read back after all).
@@ -338,6 +409,10 @@ final class ImportEngine {
 
     private var newFolders: [String: Int] = [:]
 
+    // Sidecars: those copied into the library, by item.
+    private var carsDone: [Int: [SourceFile]] = [:]
+    private var sidecarsCopied = 0
+
     init(items: [Item], options: EngineOptions, ledger: Ledger, immich: ImmichClient?, hyperfocal: HyperfocalClient?, hooks: EngineHooks) {
         self.items = items
         self.options = options
@@ -348,7 +423,8 @@ final class ImportEngine {
         self.checker = options.checkOnServer ? hooks.checker ?? hyperfocal?.copyChecker(places: options.placesInHyperfocal) : nil
         self.results = Array(repeating: nil, count: items.count)
         self.work = Array(repeating: 0, count: items.count)
-        self.holding = options.holdAlways
+        self.holdRAW = options.hold != .none
+        self.holdPictures = options.hold == .all
         self.serverSpeed = SpeedWindow(span: max(options.slowAfterSeconds * 2, 30), minimum: options.slowAfterSeconds)
     }
 
@@ -371,43 +447,57 @@ final class ImportEngine {
             finish(i, ItemResult(outcome: .ignored, detail: "left on the card", verified: false))
         }
 
-        if !raws.isEmpty && !holding {
-            _ = acquireLibrary()
-        }
-        if !raws.isEmpty, !holding, !cancelled, let root = root, let checker = checker {
-            // Hyperfocal sits beside the library: when it can hash a copy where it lies,
-            // the copy needn't cross the network a second time to be proven.
-            if let why = checker.prepare(root) {
-                hooks.log("\(why) Each copy is read back over the network instead.")
-            } else {
-                serverChecks = true
-                hooks.log("Hyperfocal checks each copy where it lies, on the server: copies aren't read back over the network.")
-            }
-        }
         estimateWork(raws: raws, pictures: pictures)
 
-        if !raws.isEmpty && !cancelled {
-            if let problem = spaceProblem(raws) {
-                for i in raws { finish(i, ItemResult(outcome: .failed, detail: problem, verified: false)) }
-            } else {
-                let start = (monotonicSeconds(), paused)
-                each(raws, atOnce: holding ? 1 : options.parallelCopies) { self.importRAW($0) }
-                librarySeconds = (monotonicSeconds() - start.0) - (paused - start.1)
-            }
-        }
+        // Pictures first: they are small, and wanted in Immich soonest. The library isn't
+        // even connected until they are done.
         if !pictures.isEmpty && !cancelled {
             let start = (monotonicSeconds(), paused)
-            importPictures(pictures)
+            if holdPictures, let problem = spaceProblem(pictures, onThisMac: true) {
+                for i in pictures { finish(i, failed(problem)) }
+            } else {
+                importPictures(pictures)
+            }
             immichSeconds = (monotonicSeconds() - start.0) - (paused - start.1)
+            if let why = picturesSkipped {
+                for i in pictures where results[i] == nil {
+                    finish(i, ItemResult(outcome: .skipped, detail: "left on the card: \(why)", verified: false))
+                }
+            }
+        }
+        if !raws.isEmpty && !cancelled {
+            stage = .raws
+            if !holdRAW { _ = acquireLibrary() }
+            if !holdRAW, !cancelled, let root = root, let checker = checker {
+                // Hyperfocal sits beside the library: when it can hash a copy where it lies,
+                // the copy needn't cross the network a second time to be proven.
+                if let why = checker.prepare(root) {
+                    hooks.log("\(why) Each copy is read back over the network instead.")
+                } else {
+                    serverChecks = true
+                    hooks.log("Hyperfocal checks each copy where it lies, on the server: copies aren't read back over the network.")
+                }
+            }
+            if !cancelled {
+                estimateRAW(raws)
+                if let problem = spaceProblem(raws, onThisMac: holdRAW) {
+                    for i in raws { finish(i, failed(problem)) }
+                } else {
+                    let start = (monotonicSeconds(), paused)
+                    each(raws, atOnce: holdRAW ? 1 : options.parallelCopies) { self.importRAW($0) }
+                    librarySeconds = (monotonicSeconds() - start.0) - (paused - start.1)
+                }
+            }
         }
         for i in items.indices where results[i] == nil {
             finish(i, ItemResult(outcome: .skipped, detail: "not reached: the import was stopped", verified: false))
         }
 
-        hooks.progress(
-            ImportProgress(
-                activity: "Finishing", name: "", index: max(workCount, 1), count: max(workCount, 1), fraction: 1, bytesPerSecond: nil, secondsLeft: nil,
-                holding: holding, atOnce: 0))
+        stage = .finishing
+        var last = progressNow("Finishing")
+        last.index = last.count
+        last.fraction = 1
+        hooks.progress(last)
 
         var rescanProblem: String? = nil
         var rescanAsked = false
@@ -422,21 +512,31 @@ final class ImportEngine {
             }
         }
         let speeds = speedReport()
+        let favorites = results.filter { $0?.favorite == true }.count
+        if favorites > 0 {
+            hooks.log("\(plural(favorites, "picture")) uploaded as \(favorites == 1 ? "a favorite" : "favorites") in Immich (\(options.favorites.words)).")
+        }
+        if sidecarsCopied > 0 { hooks.log("\(plural(sidecarsCopied, "sidecar")) (.xmp, .dop) copied with \(sidecarsCopied == 1 ? "its photo" : "their photos").") }
 
         let final = results.map { $0 ?? ItemResult(outcome: .skipped, detail: "", verified: false) }
         var counts: [Outcome: Int] = [:]
         var deletable: [SourceFile] = []
         var failures: [(name: String, why: String)] = []
+        var deletableCars: [SourceFile] = []
         for (i, r) in final.enumerated() {
             counts[r.outcome, default: 0] += 1
-            if r.verified && items[i].held == nil { deletable.append(items[i].file) }
+            if r.verified && items[i].held == nil {
+                deletable.append(items[i].file)
+                deletableCars += carsDone[i] ?? []
+            }
             if r.outcome == .failed { failures.append((items[i].file.name, r.detail)) }
         }
         return ImportSummary(
             results: final, counts: counts, deletable: deletable, failures: failures,
             folders: newFolders.sorted { $0.key < $1.key }.map { (folder: $0.key, count: $0.value) }, bytes: transferred,
-            seconds: monotonicSeconds() - began, stopped: cancelled, rescanProblem: rescanProblem, rescanAsked: rescanAsked, problem: stopReason,
-            speeds: speeds, checkedOnServer: checkedOnServer, readBack: readBackFiles)
+            seconds: monotonicSeconds() - began, stopped: cancelled, rescanProblem: rescanProblem, rescanAsked: rescanAsked, problem: stopReason ?? picturesSkipped,
+            speeds: speeds, checkedOnServer: checkedOnServer, readBack: readBackFiles, sidecars: sidecarsCopied, deletableSidecars: deletableCars,
+            favorites: favorites)
     }
 
     /// Runs `body` for each of these files, up to `atOnce` at a time: on this thread and
@@ -469,6 +569,7 @@ final class ImportEngine {
     private func finish(_ i: Int, _ r: ItemResult) {
         results[i] = r
         workDone += work[i]
+        if r.outcome != .skipped { countDone(i) }
         drop(i)
         switch r.outcome {
         case .ignored: break
@@ -481,6 +582,21 @@ final class ImportEngine {
     /// finish, from a thread that doesn't hold the lock.
     private func settle(_ i: Int, _ r: ItemResult) {
         locked { finish(i, r) }
+    }
+
+    /// One more of its kind is done. Each file counts once.
+    private func countDone(_ i: Int) {
+        guard toCount.remove(i) != nil else { return }
+        if items[i].route == .immich { pictureCount.done += 1 } else { rawCount.done += 1 }
+    }
+
+    /// Where the import stands, for the hooks: with no file's name until one is filled in.
+    private func progressNow(_ activity: String) -> ImportProgress {
+        pictureCount.held = holdPictures
+        rawCount.held = holdRAW
+        return ImportProgress(
+            activity: activity, name: "", index: max(position, 1), count: max(workCount, 1), fraction: fraction(doneSoFar), bytesPerSecond: nil,
+            secondsLeft: nil, holding: stage == .pictures ? holdPictures : holdRAW, atOnce: 0, stage: stage, pictures: pictureCount, raws: rawCount)
     }
 
     private func begin(_ i: Int) {
@@ -522,18 +638,17 @@ final class ImportEngine {
         workSpeed.add(now, Double(done))
         var left: Double? = nil
         if let rate = workSpeed.rate, rate > 1 { left = Double(max(workTotal - done, 0)) / rate }
-        hooks.progress(
-            ImportProgress(
-                activity: doing[shown] ?? "Copying", name: items[shown].file.name, index: max(position, 1), count: max(workCount, 1),
-                fraction: fraction(done), bytesPerSecond: displaySpeed.rate, secondsLeft: left, holding: holding, atOnce: inHand.count))
+        var p = progressNow(doing[shown] ?? "Copying")
+        p.name = items[shown].file.name
+        p.bytesPerSecond = displaySpeed.rate
+        p.secondsLeft = left
+        p.atOnce = inHand.count
+        hooks.progress(p)
     }
 
     /// Says what the import is waiting for, in place of a file's name.
     private func note(_ activity: String) {
-        hooks.progress(
-            ImportProgress(
-                activity: activity, name: "", index: max(position, 1), count: max(workCount, 1), fraction: fraction(doneSoFar), bytesPerSecond: nil,
-                secondsLeft: nil, holding: holding, atOnce: 0))
+        hooks.progress(progressNow(activity))
     }
 
     /// After a wait that had nothing to do with speed, the speeds start afresh.
@@ -542,15 +657,39 @@ final class ImportEngine {
         workSpeed = SpeedWindow(span: 45, minimum: 4)
     }
 
-    /// Works out how much there is to do, so the progress bar and the time left mean something.
+    /// Works out how much there is to do, so the progress bar and the time left mean
+    /// something. For RAW files this is a first guess, from the history alone: the library
+    /// is looked at when their turn comes (estimateRAW).
     private func estimateWork(raws: [Int], pictures: [Int]) {
+        for i in pictures {
+            let item = items[i]
+            let known = item.held == nil ? ledger.record(kind: LedgerRecord.immich, key: item.key) : nil
+            if known != nil { continue }
+            // Held: copied and read back on this Mac. Uploaded: sent once. No Immich set up: nothing to do.
+            if immich == nil && !options.immichExpected { continue }
+            work[i] = holdPictures ? item.file.size * 2 : (immich == nil ? 0 : item.file.size)
+        }
+        serverChecks = checker != nil && !holdRAW
+        estimateRAW(raws)
+        serverChecks = false
+        toCount.formUnion(pictures.filter { work[$0] > 0 })
+        pictureCount.total = toCount.filter { items[$0].route == .immich }.count
+        workTotal = work.reduce(0, +)
+        workCount = work.filter { $0 > 0 }.count
+    }
+
+    /// How much there is to do for the RAW files: again, once the library is connected (or
+    /// they turned out to be held), in place of the guess made before.
+    private func estimateRAW(_ raws: [Int]) {
         // A copy is written and read back: twice its size. Checked on the server, it is
         // only written. (Held on this Mac, it is read back from this Mac's own disk.)
-        let passes: Int64 = serverChecks && !holding ? 1 : 2
+        let passes: Int64 = serverChecks && !holdRAW ? 1 : 2
         for i in raws {
             let item = items[i]
             guard case .library(let folder) = item.route else { continue }
-            if holding || index == nil {
+            let before = work[i]
+            work[i] = 0
+            if holdRAW || index == nil {
                 let known = item.held == nil ? ledger.record(kind: LedgerRecord.library, key: item.key) : nil
                 work[i] = known == nil ? item.file.size * passes : 0
             } else if let index = index {
@@ -558,27 +697,21 @@ final class ImportEngine {
                     work[i] = item.file.size * passes
                 }
             }
+            workTotal += work[i] - before
+            workCount += (work[i] > 0 ? 1 : 0) - (before > 0 ? 1 : 0)
+            if work[i] > 0 { toCount.insert(i) } else { toCount.remove(i) }
         }
+        rawCount.total = raws.filter { work[$0] > 0 }.count
         // The estimate read the folders as they are; start the import itself with a fresh look.
         if let root = root { index = LibraryIndex(root: root, rejectFolder: options.rejectFolder) }
-        for i in pictures {
-            let item = items[i]
-            let known = item.held == nil ? ledger.record(kind: LedgerRecord.immich, key: item.key) : nil
-            if known != nil { continue }
-            // Held: copied and read back on this Mac. Uploaded: sent once. No Immich set up: nothing to do.
-            if immich == nil && !options.immichExpected { continue }
-            work[i] = holding ? item.file.size * 2 : (immich == nil ? 0 : item.file.size)
-        }
-        workTotal = work.reduce(0, +)
-        workCount = work.filter { $0 > 0 }.count
     }
 
-    private func spaceProblem(_ raws: [Int]) -> String? {
-        let needed = raws.reduce(Int64(0)) { $0 + (work[$1] > 0 ? items[$1].file.size : 0) }
+    private func spaceProblem(_ indices: [Int], onThisMac: Bool) -> String? {
+        let needed = indices.reduce(Int64(0)) { $0 + (work[$1] > 0 ? items[$1].file.size : 0) }
         guard needed > 0 else { return nil }
         let target: String
         let what: String
-        if holding {
+        if onThisMac {
             do { try makeDirectories(options.holdFolder) } catch { return "\(error)" }
             target = options.holdFolder
             what = "on this Mac"
@@ -667,16 +800,19 @@ final class ImportEngine {
 
     /// Gets the library folder, asking what to do when it can't be reached. False: stop.
     private func acquireLibrary() -> Bool {
-        hooks.progress(
-            ImportProgress(
-                activity: "Connecting to the library", name: "", index: 0, count: 0, fraction: 0, bytesPerSecond: nil, secondsLeft: nil, holding: false,
-                atOnce: 0))
+        note("Connecting to the library")
         do {
-            try connectLibrary()
+            // (With Immich away and its pictures held, not worth a password window.)
+            try connectLibrary(quietly: holdIfAway)
             hooks.log("Library: \(root ?? "")")
             return true
         } catch {
             hooks.log("The library can't be reached: \(error)")
+            if holdIfAway {
+                holdRAW = true
+                hooks.log("Holding the RAW photos on this Mac as well.")
+                return true
+            }
             return ask(theLibrary, "\(error)", canHold: options.offerHold, reconnect: { try self.connectLibrary() }, quietly: quietLibrary)
         }
     }
@@ -774,7 +910,12 @@ final class ImportEngine {
                 return false
             case .some(.hold):
                 guard canHold else { continue }
-                holding = true
+                if what == theLibrary {
+                    holdRAW = true
+                } else {
+                    holdPictures = true
+                    holdIfAway = true
+                }
                 hooks.log("Holding on this Mac: \(inSentence(what)) can't be reached.")
                 return true
             case .some(.retry):
@@ -784,7 +925,11 @@ final class ImportEngine {
                 } catch {
                     reason = "\(error)"
                 }
-            case .some(.stop):
+            case .some(.skip) where what == theImmich:
+                picturesSkipped = "Immich couldn't be reached: \(reason)"
+                hooks.log("Leaving the pictures on the card: Immich can't be reached.")
+                return false
+            case .some(.stop), .some(.skip):
                 stopped = true
                 stopReason = "\(what) couldn't be reached: \(reason)"
                 return false
@@ -829,24 +974,45 @@ final class ImportEngine {
         serverSpeed.add(serverClock.seconds, Double(serverBytes))
     }
 
-    /// The server's speed and the time left, when it is slow enough to offer holding.
-    private func slowOffer() -> (rate: Double, left: Double)? {
-        guard options.offerHold, !askedSlow, !holding, serverBytes >= 8_000_000, let rate = serverSpeed.rate, rate < options.slowBytesPerSecond
-        else { return nil }
-        let done = doneSoFar
-        let overall = workSpeed.rate ?? rate
-        let left = Double(max(workTotal - done, 0)) / max(overall, 1)
-        return left > options.slowMinSecondsLeft ? (rate, left) : nil
+    /// What to say about the server when it is slow enough to offer holding. The time left
+    /// counts only what is still to go to a server, not what is held here anyway.
+    private func slowOffer() -> SlowServer? {
+        guard options.offerHold, !askedSlow, serverBytes >= 8_000_000, let rate = serverSpeed.rate, rate < options.slowBytesPerSecond else { return nil }
+        var offer = SlowServer(bytesPerSecond: rate, secondsLeft: 0, picturesLeft: 0, rawsLeft: 0)
+        var left: Int64 = 0
+        for i in items.indices where results[i] == nil && work[i] > 0 {
+            let picture = items[i].route == .immich
+            if picture ? holdPictures : holdRAW { continue }
+            left += max(work[i] - (moved[i] ?? 0), 0)
+            if picture { offer.picturesLeft += 1 } else { offer.rawsLeft += 1 }
+        }
+        offer.secondsLeft = Double(left) / max(workSpeed.rate ?? rate, 1)
+        return offer.secondsLeft > options.slowMinSecondsLeft && !offer.choices.isEmpty ? offer : nil
+    }
+
+    /// Asks, without the lock: the other files carry on while the question is up.
+    private func offerHolding(_ offer: SlowServer) {
+        let choice = hooks.slowServer(offer)
+        locked {
+            switch choice {
+            case .none: return
+            case .raw: holdRAW = true
+            case .all:
+                holdRAW = true
+                holdPictures = true
+            }
+            hooks.log(choice == .all ? "Holding the rest on this Mac." : "Holding the RAW photos on this Mac.")
+        }
     }
 
     private func serverTick(_ i: Int, _ item: Item) -> CopyTick {
         return { bytes, phase, _ in
-            var offer: (rate: Double, left: Double)? = nil
+            var offer: SlowServer? = nil
             try self.locked {
                 self.noticeSleep()
                 if self.cancelled { throw ImportError(kind: .cancelled, message: "Stopped.") }
                 // Another file's slow server, or a server that went away, turned this import to holding.
-                if self.holding { throw ImportError(kind: .switchToHold, message: "Holding the rest on this Mac.") }
+                if self.holdRAW { throw ImportError(kind: .switchToHold, message: "Holding the rest on this Mac.") }
                 switch phase {
                 case .read:
                     return
@@ -866,13 +1032,13 @@ final class ImportEngine {
                 self.emit(force: phase == .verify && bytes == 0)
                 if item.held == nil, let found = self.slowOffer() {
                     self.askedSlow = true
-                    self.hooks.log(String(format: "The server is slow: %.1f MB/s, %@ left.", found.rate / 1e6, formatDuration(found.left)))
+                    self.hooks.log(String(format: "The server is slow: %.1f MB/s, %@ left.", found.bytesPerSecond / 1e6, formatDuration(found.secondsLeft)))
                     offer = found
                 }
             }
-            // Asked without the lock: the other files carry on while the question is up.
-            if let offer = offer, self.hooks.slowServer(offer.rate, offer.left) {
-                self.locked { self.holding = true }
+            if let offer = offer {
+                self.offerHolding(offer)
+                if self.locked({ !self.holdRAW }) { return }
                 throw ImportError(kind: .switchToHold, message: "Holding the rest on this Mac.")
             }
         }
@@ -914,7 +1080,7 @@ final class ImportEngine {
     private func nextStep(_ i: Int, _ item: Item, _ folder: String) -> Step {
         noticeSleep()
         if cancelled { return .done(skipped) }
-        if holding { return .hold }
+        if holdRAW { return .hold }
         guard let index = index, let root = root else { return .done(failed("The library isn't available.")) }
         // The same photo twice on one card: the second waits to see how the first one ends.
         if keysInHand.contains(item.key) { return .wait }
@@ -985,17 +1151,20 @@ final class ImportEngine {
                         clocks: CopyClocks(
                             card: cardClock, server: serverClock, write: writeClock, store: storeClock, readBack: readBackClock, check: checkClock),
                         confirm: vouch, tick: serverTick(i, item))
+                    let cars = copySidecars(item, toDirectory: dir, copyName: name)
                     let result: ItemResult = locked {
                         release(i, item)
                         index?.noteAdded(folder: folder, name: name)
                         reached.insert(theLibrary)
+                        carsDone[i] = cars
+                        sidecarsCopied += cars.count
                         if copy.checkedOnServer { checkedOnServer += 1 } else { readBackFiles += 1 }
                         let dest = joinPath(folder, name)
                         var r = record(item, kind: LedgerRecord.library, state: LedgerRecord.imported)
                         r.dest = dest
                         r.sha256 = copy.sha256
                         do { try ledger.put(r) } catch { return failed("\(error)") }
-                        if item.held != nil { removeHeldCopy(item) }
+                        if item.held != nil { removeHeldCopy(item, sidecars: cars) }
                         newFolders[folder, default: 0] += 1
                         libraryBytes += copy.size
                         libraryFiles += 1
@@ -1148,7 +1317,10 @@ final class ImportEngine {
             r.dest = path
             r.sha256 = want
             try ledger.put(r)
-            removeHeldCopy(item)
+            let full = joinPath(root, path)
+            let cars = copySidecars(item, toDirectory: (full as NSString).deletingLastPathComponent, copyName: (full as NSString).lastPathComponent)
+            locked { sidecarsCopied += cars.count }
+            removeHeldCopy(item, sidecars: cars)
             return ItemResult(outcome: .present, detail: path, verified: true)
         } catch {
             return failed("\(error)")
@@ -1176,6 +1348,10 @@ final class ImportEngine {
             try makeDirectories(dir)
             var r = record(item, kind: kind, state: LedgerRecord.held)
             if kind == LedgerRecord.library { r.dest = joinPath(folder, item.file.name) }
+            if kind == LedgerRecord.immich {
+                r.stars = item.stars
+                r.protected = item.protected
+            }
             let (stem, ext) = splitName(item.file.name)
             for n in 1..<10_000 {
                 let name = n == 1 ? item.file.name : (ext.isEmpty ? "\(stem)-\(n)" : "\(stem)-\(n).\(ext)")
@@ -1186,6 +1362,7 @@ final class ImportEngine {
                     r.hold = path
                     r.sha256 = try hashFile(path, kind: .destination).sha256
                     try ledger.put(r)
+                    _ = copySidecars(item, toDirectory: dir, copyName: name)
                     return ItemResult(outcome: .held, detail: path, verified: false)
                 }
                 locked { start(i, "Holding") }
@@ -1195,6 +1372,7 @@ final class ImportEngine {
                 r.hold = copy.path
                 r.sha256 = copy.sha256
                 try ledger.put(r)
+                _ = copySidecars(item, toDirectory: dir, copyName: name)
                 return ItemResult(outcome: .held, detail: copy.path, verified: false)
             }
             return failed("Couldn't find a free name in \(dir).")
@@ -1205,9 +1383,34 @@ final class ImportEngine {
         }
     }
 
-    /// Removes a delivered photo's copy from the holding folder, and the folders that leaves empty.
-    private func removeHeldCopy(_ item: Item) {
+    /// Copies a photo's sidecars next to its copy, named after it (see sidecarName). A
+    /// file that is already there is left as it is. Returns the sidecars that were copied.
+    /// Never fails the photo: a sidecar that can't be copied is noted in the log.
+    private func copySidecars(_ item: Item, toDirectory dir: String, copyName: String) -> [SourceFile] {
+        guard !item.sidecars.isEmpty else { return [] }
+        let photo = (item.file.path as NSString).lastPathComponent
+        var copied: [SourceFile] = []
+        for car in item.sidecars {
+            let target = sidecarName(car.name, photo: photo, copy: copyName)
+            if fileExists(joinPath(dir, target)) {
+                locked { hooks.log("\(target) is already beside \(copyName); the sidecar \(car.name) wasn't copied over it.") }
+                continue
+            }
+            do {
+                _ = try copyVerified(source: car.path, sourceStat: sourceStat(car), toDirectory: dir, name: target) { _, _, _ in }
+                copied.append(car)
+            } catch {
+                locked { hooks.log("The sidecar \(car.name) of \(item.file.name) wasn't copied: \(error)") }
+            }
+        }
+        return copied
+    }
+
+    /// Removes a delivered photo's copy from the holding folder (with the sidecars that
+    /// went with it), and the folders that leaves empty.
+    private func removeHeldCopy(_ item: Item, sidecars: [SourceFile] = []) {
         unlink(item.file.path)
+        for car in sidecars { unlink(car.path) }
         var dir = (item.file.path as NSString).deletingLastPathComponent
         let stop = options.holdFolder
         while dir.count > stop.count, dir.hasPrefix(stop), (listDirectory(dir) ?? ["x"]).filter({ $0 != ".DS_Store" }).isEmpty {
@@ -1224,7 +1427,7 @@ final class ImportEngine {
             for i in indices {
                 if !options.immichExpected && items[i].held == nil {
                     finish(i, ItemResult(outcome: .ignored, detail: "left on the card: Immich isn't set up", verified: false))
-                } else if holding {
+                } else if holdPictures {
                     begin(i)
                     settle(i, hold(i, items[i], kind: LedgerRecord.immich, folder: "Immich"))
                 } else {
@@ -1233,13 +1436,32 @@ final class ImportEngine {
             }
             return
         }
-        each(indices, atOnce: holding ? 1 : options.parallelUploads) { self.uploadPicture($0, immich) }
+        if !holdPictures && indices.contains(where: { work[$0] > 0 }) { greet(immich) }
+        each(indices, atOnce: holdPictures ? 1 : options.parallelUploads) { self.uploadPicture($0, immich) }
         confirm(immich, locked {
             let rest = unconfirmed
             unconfirmed = []
             return rest
         })
     }
+
+    /// Finds out in a few seconds whether Immich is there at all, rather than after the
+    /// first upload has waited its time out.
+    private func greet(_ immich: ImmichClient) {
+        locked { note("Connecting to Immich") }
+        do {
+            try immich.ping(timeout: 8)
+            locked { _ = reached.insert(theImmich) }
+        } catch let e as ImportError where e.kind == .immich && e.code < 0 {
+            hooks.log("Immich can't be reached: \(e.message)")
+            _ = restoreImmich(immich, why: e.message, canHold: options.offerHold && fromCard)
+        } catch {
+            // It answers, though not to this: the uploads will tell.
+        }
+    }
+
+    /// Whether these files come off a card (and so can be held), not out of the holding folder.
+    private var fromCard: Bool { items.first?.held == nil }
 
     private func uploadPicture(_ i: Int, _ immich: ImmichClient) {
         let item = items[i]
@@ -1265,13 +1487,13 @@ final class ImportEngine {
             // nil: stopped. Otherwise what to do, and (to send) the connection and wake numbers it sets out under.
             let go: (result: ItemResult?, hold: Bool, epoch: Int, wake: Int)? = locked {
                 noticeSleep()
-                if cancelled { return nil }
+                if cancelled || picturesSkipped != nil { return nil }
                 if let refused = refused { return (failed(refused), false, 0, 0) }
-                if holding { return (nil, true, 0, 0) }
+                if holdPictures { return (nil, true, 0, 0) }
                 // After a sleep, before anything more is sent: new connections, once Immich answers.
                 if sessionWake != wakeEpoch {
                     if !restoreImmich(immich, why: "This Mac was asleep.", canHold: canHold) { return nil }
-                    if holding { return (nil, true, 0, 0) }
+                    if holdPictures { return (nil, true, 0, 0) }
                 }
                 start(i, "Uploading")
                 return (nil, false, immichEpoch, wakeEpoch)
@@ -1303,7 +1525,7 @@ final class ImportEngine {
                     settle(i, failed("Immich doesn't take this kind of file."))
                 case .uploaded(let asset, let sha1, let bytes):
                     var batch: [Unconfirmed] = []
-                    var offer: (rate: Double, left: Double)? = nil
+                    var offer: SlowServer? = nil
                     locked {
                         let before = moved[i] ?? 0
                         if bytes > before { transferred += bytes - before }
@@ -1315,6 +1537,7 @@ final class ImportEngine {
                         // Counted now; reported once Immich confirms it holds the file.
                         workDone += work[i]
                         work[i] = 0
+                        countDone(i)
                         drop(i)
                         unconfirmed.append(Unconfirmed(index: i, sha1: sha1, asset: asset))
                         if unconfirmed.count >= 40 {
@@ -1323,14 +1546,12 @@ final class ImportEngine {
                         }
                         if item.held == nil, let found = slowOffer() {
                             askedSlow = true
-                            hooks.log(String(format: "Immich is slow: %.1f MB/s, %@ left.", found.rate / 1e6, formatDuration(found.left)))
+                            hooks.log(String(format: "Immich is slow: %.1f MB/s, %@ left.", found.bytesPerSecond / 1e6, formatDuration(found.secondsLeft)))
                             offer = found
                         }
                     }
                     confirm(immich, batch)
-                    if let offer = offer, hooks.slowServer(offer.rate, offer.left) {
-                        locked { holding = true }
-                    }
+                    if let offer = offer { offerHolding(offer) }
                 }
                 return
             } catch let e as ImportError {
@@ -1340,7 +1561,7 @@ final class ImportEngine {
                     // Immich didn't answer, or the connection was cut: get it back and send this picture again.
                     let carryOn: Bool = locked {
                         noticeSleep()
-                        if cancelled { return false }
+                        if cancelled || picturesSkipped != nil { return false }
                         hooks.log("\(item.file.name): \(e.message)")
                         // A request cut off by this Mac going to sleep says nothing against Immich.
                         if wakeEpoch != go.wake { failures = 0 } else { failures += 1 }
@@ -1387,7 +1608,8 @@ final class ImportEngine {
         serverClock.enter()
         defer { serverClock.leave() }
         let up = try immich.upload(
-            name: item.file.name, data: data, sha1: sha1, created: date(item.filed.time, in: options.zone), modified: item.file.modified
+            name: item.file.name, data: data, sha1: sha1, created: date(item.filed.time, in: options.zone), modified: item.file.modified,
+            favorite: item.isFavorite(by: options.favorites)
         ) { sent in
             self.locked {
                 self.noticeSleep()
@@ -1435,7 +1657,7 @@ final class ImportEngine {
 
     /// Gets Immich back after a request failed or this Mac slept: new connections, then
     /// quiet tries for a while, then (when `mayAsk`) the question. False: not back
-    /// (stopped, or not asked). Holding may have been chosen instead: check `holding`.
+    /// (stopped, or not asked). Holding may have been chosen instead: check `holdPictures`.
     private func restoreImmich(_ immich: ImmichClient, why: String, canHold: Bool, mayAsk: Bool = true) -> Bool {
         lock.lock()
         defer { lock.unlock() }
@@ -1485,8 +1707,9 @@ final class ImportEngine {
         locked {
             for u in batch {
                 let item = items[u.index]
+                let favorite = item.isFavorite(by: options.favorites)
                 guard let found = found else {
-                    finish(u.index, ItemResult(outcome: .uploaded, detail: "Immich (not confirmed: \(problem))", verified: false))
+                    finish(u.index, ItemResult(outcome: .uploaded, detail: "Immich (not confirmed: \(problem))", verified: false, favorite: favorite))
                     continue
                 }
                 if found[String(u.index)]?.exists == true {
@@ -1496,7 +1719,7 @@ final class ImportEngine {
                     do {
                         try ledger.put(r)
                         if item.held != nil { removeHeldCopy(item) }
-                        finish(u.index, ItemResult(outcome: .uploaded, detail: "Immich", verified: true))
+                        finish(u.index, ItemResult(outcome: .uploaded, detail: "Immich", verified: true, favorite: favorite))
                     } catch {
                         finish(u.index, failed("\(error)"))
                     }
@@ -1512,7 +1735,8 @@ final class ImportEngine {
 
 /// The photos held on this Mac, as items an engine can deliver. A held copy that has
 /// disappeared is dropped from the history, so its card would import afresh.
-func deliveryItems(ledger: Ledger, zone: TimeZone = .current, log: (String) -> Void = { _ in }) -> [Item] {
+/// `sidecars`: a held RAW file's sidecars beside it are delivered with it.
+func deliveryItems(ledger: Ledger, zone: TimeZone = .current, sidecars: Bool = false, log: (String) -> Void = { _ in }) -> [Item] {
     var out: [Item] = []
     for r in ledger.held {
         guard let path = r.hold, let st = fileStat(path), st.isFile else {
@@ -1533,7 +1757,14 @@ func deliveryItems(ledger: Ledger, zone: TimeZone = .current, log: (String) -> V
         let file = SourceFile(
             path: path, rel: path, name: r.name, size: st.size, created: st.created,
             modified: r.modified.map { Date(timeIntervalSince1970: $0) } ?? st.modified, mtimeNanos: st.mtimeNanos, kind: r.kind == LedgerRecord.library ? .raw : .picture)
-        out.append(Item(file: file, meta: PhotoMeta(), filed: filed, route: route, key: r.key, held: r))
+        var item = Item(file: file, meta: PhotoMeta(), filed: filed, route: route, key: r.key, held: r)
+        // (Held by a version that didn't note the stars: the picture's own.)
+        if file.kind == .picture {
+            item.stars = r.stars ?? MetadataReader.read(path: path).rating
+            item.protected = r.protected ?? false
+        }
+        if sidecars && file.kind == .raw { item.sidecars = sidecarsBeside(path) }
+        out.append(item)
     }
     return out
 }

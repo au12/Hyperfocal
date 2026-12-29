@@ -15,14 +15,25 @@ struct Settings: Codable, Equatable {
     var libraryPath = ""
 
     var rules = FolderRules()
+    /// Copy a RAW photo's sidecars (.xmp, .dop) with it.
+    var copySidecars = true
     /// Hyperfocal's reject folder (HYPERFOCAL_REJECT_DIR).
     var rejectFolder = "_Rejected"
 
     var immichURL = ""
     var hyperfocalURL = ""
+    /// Mark a picture as a favorite in Immich when it was rated in the camera with at
+    /// least this many stars (1 to 5).
+    var favoriteFromStars = false
+    var favoriteStars = 1
+    /// And when it was protected in the camera, whatever its stars.
+    var favoriteProtected = false
 
-    /// Always import to this Mac first and deliver to the server later.
-    var holdAlways = false
+    /// What a card's import does by itself: send everything, hold the RAW photos on this
+    /// Mac, or hold everything. (The preview has a button for each.)
+    var holdByDefault = HoldMode.none
+    /// Send held photos when the server can be reached, without being told to.
+    var sendHeldByItself = true
     /// Offer that for one import when the server is slow or can't be reached.
     var offerHold = true
     /// Where held photos wait. Empty: ~/Pictures/Hyperfocal Import.
@@ -61,10 +72,21 @@ struct Settings: Codable, Equatable {
         folder = get(.folder, folder)
         libraryPath = get(.libraryPath, libraryPath)
         rules = get(.rules, rules)
+        copySidecars = get(.copySidecars, copySidecars)
         rejectFolder = get(.rejectFolder, rejectFolder)
         immichURL = get(.immichURL, immichURL)
         hyperfocalURL = get(.hyperfocalURL, hyperfocalURL)
-        holdAlways = get(.holdAlways, holdAlways)
+        favoriteFromStars = get(.favoriteFromStars, favoriteFromStars)
+        favoriteProtected = get(.favoriteProtected, favoriteProtected)
+        favoriteStars = min(max(get(.favoriteStars, favoriteStars), 1), 5)
+        holdByDefault = get(.holdByDefault, holdByDefault)
+        sendHeldByItself = get(.sendHeldByItself, sendHeldByItself)
+        // Until 1.1.38 this was a switch, "Always import to this Mac first".
+        if !c.contains(.holdByDefault), let old = try? decoder.container(keyedBy: OldKeys.self),
+            (try? old.decodeIfPresent(Bool.self, forKey: .holdAlways)) == true
+        {
+            holdByDefault = .all
+        }
         offerHold = get(.offerHold, offerHold)
         holdFolder = get(.holdFolder, holdFolder)
         slowMBPerSecond = get(.slowMBPerSecond, slowMBPerSecond)
@@ -76,6 +98,15 @@ struct Settings: Codable, Equatable {
         askDelete = get(.askDelete, askDelete)
         ejectWhenDone = get(.ejectWhenDone, ejectWhenDone)
         autoImport = get(.autoImport, autoImport)
+    }
+
+    private enum OldKeys: String, CodingKey {
+        case holdAlways
+    }
+
+    /// What makes a picture a favorite in Immich.
+    var favorites: FavoriteRule {
+        FavoriteRule(stars: favoriteFromStars ? min(max(favoriteStars, 1), 5) : nil, protected: favoriteProtected)
     }
 
     /// Whether the library is on a share this app should mount.
@@ -147,9 +178,10 @@ struct Settings: Codable, Equatable {
     func engineOptions(home: String) -> EngineOptions {
         var o = EngineOptions(holdFolder: resolvedHoldFolder(home: home))
         o.rejectFolder = rejectFolder
-        o.holdAlways = holdAlways
+        o.hold = holdByDefault
         o.offerHold = offerHold
         o.immichExpected = !immichURL.trimmed.isEmpty
+        o.favorites = favorites
         o.slowBytesPerSecond = max(slowMBPerSecond, 0) * 1_000_000
         o.slowMinSecondsLeft = max(slowMinutesLeft, 0) * 60
         o.slowAfterSeconds = max(slowAfterSeconds, 0)

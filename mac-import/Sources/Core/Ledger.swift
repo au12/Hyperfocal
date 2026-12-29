@@ -33,6 +33,11 @@ struct LedgerRecord: Codable, Equatable {
     var filedBy: String?
     /// The original file's modification time (kept for a held picture's upload).
     var modified: Double?
+    /// A held picture's stars, which may be its RAW file's: they decide when it is
+    /// delivered whether it becomes a favorite in Immich.
+    var stars: Int? = nil
+    /// The same for a held picture that was protected in the camera.
+    var protected: Bool? = nil
 
     static let library = "library"
     static let immich = "immich"
@@ -51,14 +56,16 @@ final class Ledger {
         path = ""
     }
 
-    init(path: String) {
+    /// `readOnly`: only looks (the background item that decides whether a card opens the
+    /// app does, while the app itself may be writing): never tidies the file.
+    init(path: String, readOnly: Bool = false) {
         self.path = path
-        load()
+        load(tidy: !readOnly)
     }
 
     private static func slot(_ kind: String, _ key: String) -> String { kind + "\u{1}" + key }
 
-    private func load() {
+    private func load(tidy: Bool) {
         guard let data = FileManager.default.contents(atPath: path) else { return }
         let decoder = JSONDecoder()
         for line in data.split(separator: 0x0A) where !line.isEmpty {
@@ -71,7 +78,7 @@ final class Ledger {
             }
         }
         // Superseded lines pile up over the years; rewrite when most of the file is history.
-        if lines > records.count * 2 + 200 {
+        if tidy && lines > records.count * 2 + 200 {
             try? rewrite()
         }
     }

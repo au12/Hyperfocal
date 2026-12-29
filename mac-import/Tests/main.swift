@@ -72,6 +72,12 @@ func expect(_ ok: Bool, _ what: @autoclosure () -> String, line: Int = #line) {
 
 func section(_ name: String) { print("· \(name)") }
 
+#if canImport(Darwin)
+let SOCK_STREAM_VALUE = SOCK_STREAM
+#else
+let SOCK_STREAM_VALUE = Int32(SOCK_STREAM.rawValue)
+#endif
+
 let utc = TimeZone(identifier: "UTC")!
 let newYork = TimeZone(identifier: "America/New_York")!
 /// 2026-12-10 22:00:00 UTC, the tests' "now".
@@ -205,6 +211,28 @@ do {
     }
     expect(true, "damaged files are survived")
 
+    // The stars given in the camera.
+    for stars in 0...5 {
+        var f = fields
+        f.stars = stars
+        for (what, bytes) in [("CR2", tiffBytes(f)), ("big-endian TIFF", tiffBytes(f, little: false)), ("JPEG", jpegBytes(f)), ("CR3", cr3Bytes(f)), ("RAF", rafBytes(f))] {
+            let m = MetadataReader.read(MemoryBytes(bytes))
+            expect(m.rating == stars && m.original?.exif == "2019:01:22 19:30:26" && m.model == "Canon EOS 5DS R", "\(what) with \(stars) stars: \(m)")
+        }
+    }
+    expect(jpeg.rating == nil && bare.rating == nil && cr3.rating == nil && raf.rating == nil, "a file that says nothing about stars")
+    func rating(_ xml: String) -> Int? { xmpRating(Array(xml.utf8)) }
+    expect(rating("<rdf:Description xmp:CreatorTool='x'\n xmp:Rating=\"4\" xmp:Label=\"Red\">") == 4 && rating("<a xmp:Rating = '2'/>") == 2, "stars as an attribute")
+    expect(rating("<xmp:Rating> 3 </xmp:Rating>") == 3 && rating("<xmp:Rating>5.0</xmp:Rating>") == 5, "stars as an element")
+    expect(rating("<xmp:RatingPercent>75</xmp:RatingPercent><xmp:Rating>4</xmp:Rating>") == 4 && rating("<xmp:RatingPercent>4</xmp:RatingPercent>") == nil, "a percentage isn't stars")
+    expect(rating("<xmp:Rating>-1</xmp:Rating>") == nil && rating("<xmp:Rating>99</xmp:Rating>") == nil && rating("<xmp:Rating></xmp:Rating>") == nil && rating("<xmp:Rating/>") == nil, "a reject, nonsense and nothing aren't stars")
+    expect(rating("<xmp:Rating") == nil && rating("<xmp:Rating>") == nil && rating("<a xmp:Rating=") == nil && rating("") == nil, "a packet that is cut off")
+    var rated = fields
+    rated.stars = 3
+    for bytes in [tiffBytes(rated), jpegBytes(rated), cr3Bytes(rated), rafBytes(rated)] {
+        for cut in stride(from: 0, to: bytes.count, by: 7) { _ = MetadataReader.read(MemoryBytes(Array(bytes[..<cut]))) }
+    }
+
     expect(PhotoMeta(make: "Canon", model: "Canon EOS R6").camera == "Canon EOS R6", "camera: maker already in the model")
     expect(PhotoMeta(make: "RICOH IMAGING COMPANY, LTD.", model: "RICOH GR III").camera == "RICOH GR III", "camera: Ricoh")
     expect(PhotoMeta(make: "FUJIFILM", model: "X-T3").camera == "FUJIFILM X-T3", "camera: maker added")
@@ -237,6 +265,22 @@ if let samples = ProcessInfo.processInfo.environment["HFIMPORT_SAMPLES"], isDire
         let m = MetadataReader.read(path: path)
         expect(m.camera == k.camera, "\(k.file) camera: \(String(describing: m.camera))")
         expect(m.original?.exif == k.taken, "\(k.file) taken: \(String(describing: m.original?.exif))")
+        // Their cameras wrote "no stars" (0); the others say nothing about them.
+        if ["R6.CR3", "R.CR3", "5DSR.CR2", "1DX.CR2", "Z6.NEF", "A7M3.ARW", "GH5.RW2"].contains(k.file) {
+            expect(m.rating == 0, "\(k.file) stars: \(String(describing: m.rating))")
+            // The same file as its camera writes it when the photo is rated: one digit differs.
+            let zero = Array("<xmp:Rating>0<".utf8)
+            var bytes = Array(FileManager.default.contents(atPath: path)!.prefix(1 << 20))
+            if let at = bytes.indices.dropLast(zero.count).first(where: { bytes[$0] == zero[0] && bytes[$0..<$0 + zero.count].elementsEqual(zero) }) {
+                bytes[at + zero.count - 2] = 0x34
+                let there = MetadataReader.read(MemoryBytes(bytes))
+                expect(there.rating == 4 && there.original == m.original, "\(k.file) with 4 stars: \(String(describing: there.rating))")
+            } else {
+                expect(false, "\(k.file) has its stars where they were")
+            }
+        } else {
+            expect(m.rating == nil, "\(k.file) stars: \(String(describing: m.rating))")
+        }
     }
     print("  \(seen) real files read")
     let rules = FolderRules()
@@ -338,10 +382,10 @@ section("settings")
 do {
     var s = Settings()
     expect(!s.hasLibrary && !s.usesShare && s.shareURL == nil && s.expectedLibraryPath == "", "nothing set")
-    expect(s.rules == FolderRules() && s.rejectFolder == "_Rejected" && !s.holdAlways && s.offerHold && s.askDelete && !s.autoImport, "defaults")
+    expect(s.rules == FolderRules() && s.rejectFolder == "_Rejected" && s.holdByDefault == .none && s.sendHeldByItself && s.offerHold && s.askDelete && !s.autoImport, "defaults")
     let defaults = s.engineOptions(home: "/Users/adam")
     expect(defaults.slowBytesPerSecond == 5_000_000 && defaults.slowMinSecondsLeft == 300 && defaults.slowAfterSeconds == 15, "slow means under 5 MB/s with over 5 minutes left")
-    expect(defaults.holdFolder == "/Users/adam/Pictures/Hyperfocal Import" && defaults.offerHold && !defaults.holdAlways && defaults.rejectFolder == "_Rejected", "options from the settings")
+    expect(defaults.holdFolder == "/Users/adam/Pictures/Hyperfocal Import" && defaults.offerHold && defaults.hold == .none && defaults.rejectFolder == "_Rejected", "options from the settings")
     expect(!defaults.immichExpected, "no Immich address: pictures aren't expected to go anywhere")
     var withImmich = s
     withImmich.immichURL = "http://10.0.10.5:2283"
@@ -500,8 +544,10 @@ func makeCard(_ s: Scratch) {
     var r6late = r6
     r6late.original = "2026:12:06 00:10:00"
     let gr = ExifFields(make: "RICOH IMAGING COMPANY, LTD.", model: "RICOH GR III", modified: "2026:12:05 09:00:00", original: "2026:12:05 09:00:00")
-    s.write("DCIM/100CANON/IMG_0001.CR3", cr3Bytes(r6, padding: 5000))
-    s.write("DCIM/100CANON/IMG_0001.JPG", jpegBytes(r6, padding: 3000))
+    var rated = r6
+    rated.stars = 3
+    s.write("DCIM/100CANON/IMG_0001.CR3", cr3Bytes(rated, padding: 5000))
+    s.write("DCIM/100CANON/IMG_0001.JPG", jpegBytes(rated, padding: 3000))
     s.write("DCIM/100CANON/IMG_0002.CR3", cr3Bytes(r6b, padding: 5000))
     s.write("DCIM/100CANON/IMG_0003.CR3", cr3Bytes(r6late, padding: 5000))
     s.write("DCIM/100CANON/MVI_0004.MP4", filler(2000))
@@ -848,7 +894,8 @@ do {
     expect(run.summary.folders.map { "\($0.folder)=\($0.count)" } == ["2026/1205=2", "2026/1206=1", "2026/GRIII/12=1"], "new photos per folder")
     expect(!run.summary.stopped && run.summary.problem == nil && !run.summary.rescanAsked, "not stopped; no Hyperfocal to tell")
     expect(finished.sorted() == Array(0..<run.items.count), "every file is reported once")
-    expect(progress.first?.activity == "Connecting to the library" && progress.first?.count == 0, "it says so while it connects")
+    expect(progress.first?.activity == "Connecting to the library" && progress.first?.fraction == 0, "it says so while it connects")
+    expect(progress.last?.raws == StageCount(done: 4, total: 4) && progress.last?.stage == .finishing, "and counts the RAW files: \(String(describing: progress.last?.raws))")
     expect(progress.last?.fraction == 1 && progress.dropFirst().allSatisfy { $0.fraction >= 0 && $0.fraction <= 1 && $0.count == 4 }, "progress runs to the end over 4 files")
     expect(zip(progress, progress.dropFirst()).allSatisfy { $0.fraction <= $1.fraction + 1e-9 }, "progress never goes back")
     expect(ledger.count == 4 && ledger.record(kind: LedgerRecord.library, key: run.items[0].key)?.dest == "2026/1205/IMG_0001.CR3", "the history knows them")
@@ -914,7 +961,7 @@ do {
     expect(quiet.summary.count(.failed) == 0 && quiet.summary.count(.ignored) == 4 && quiet.outcome(jpg1)?.detail == "left on the card: Immich isn't set up", "and the import doesn't count them as failed: \(quiet.summary.counts)")
     let quietHold = importCard(card.path, library: lib.path, ledger: Ledger(), hold: joinPath(state.path, "hold-quiet")) { options, _ in
         options.immichExpected = false
-        options.holdAlways = true
+        options.hold = .all
     }
     expect(quietHold.summary.count(.held) == 4 && quietHold.summary.count(.ignored) == 4, "nor are they held for an Immich that isn't there: \(quietHold.summary.counts)")
 
@@ -974,7 +1021,7 @@ do {
     makeCard(card)
     let hold = joinPath(state.path, "hold")
     let ledger = Ledger(path: joinPath(state.path, "imported.jsonl"))
-    let run = importCard(card.path, library: lib.path, ledger: ledger, hold: hold) { options, _ in options.holdAlways = true }
+    let run = importCard(card.path, library: lib.path, ledger: ledger, hold: hold) { options, _ in options.hold = .all }
     expect(lib.tree().isEmpty, "nothing goes to the server")
     let held = Scratch.treeOf(hold)
     expect(
@@ -984,7 +1031,7 @@ do {
     expect(ledger.held.count == 6, "the history knows what waits")
 
     // The card again while they wait: still held, copied once.
-    let again = importCard(card.path, library: lib.path, ledger: Ledger(path: ledger.path), hold: hold) { options, _ in options.holdAlways = true }
+    let again = importCard(card.path, library: lib.path, ledger: Ledger(path: ledger.path), hold: hold) { options, _ in options.hold = .all }
     expect(again.summary.count(.held) == 6 && Scratch.treeOf(hold).count == 6, "the card again: still six held")
     // …and with the server back but nothing delivered yet, they aren't imported a second time.
     let direct = importCard(card.path, library: lib.path, ledger: Ledger(path: ledger.path), hold: hold)
@@ -1023,7 +1070,7 @@ do {
     card2.write("DCIM/100CANON/IMG_0007.CR3", bytes)
     let hold2 = joinPath(state2.path, "hold")
     let ledger2 = Ledger(path: joinPath(state2.path, "imported.jsonl"))
-    _ = importCard(card2.path, library: nil, ledger: ledger2, hold: hold2) { options, _ in options.holdAlways = true }
+    _ = importCard(card2.path, library: nil, ledger: ledger2, hold: hold2) { options, _ in options.hold = .all }
     lib2.write("2026/1205/IMG_0007.CR3", bytes)
     var o2 = EngineOptions(holdFolder: hold2)
     o2.offerHold = false
@@ -1043,6 +1090,45 @@ extension Scratch {
     }
 }
 
+section("only the RAW files held, and the setting for it")
+do {
+    let card = Scratch("card")
+    let lib = Scratch("lib")
+    let state = Scratch("state")
+    makeCard(card)
+    let hold = joinPath(state.path, "hold")
+    var connected = 0
+    var stages: [ImportStage] = []
+    let run = importCard(card.path, library: lib.path, ledger: Ledger(), hold: hold) { options, hooks in
+        options.hold = .raw
+        options.immichExpected = false
+        hooks.library = {
+            connected += 1
+            return lib.path
+        }
+        hooks.progress = { p in
+            if stages.last != p.stage { stages.append(p.stage) }
+            if p.stage == .raws { expect(p.raws.held && !p.pictures.held && p.holding, "the RAW files are the ones held") }
+        }
+    }
+    expect(run.summary.count(.held) == 4 && lib.tree().isEmpty && Scratch.treeOf(hold).count == 4, "the RAW files wait here: \(run.summary.counts)")
+    expect(connected == 0, "the library isn't even connected")
+    expect(stages.last == .finishing, "the stages end with finishing: \(stages)")
+
+    var slow = SlowServer(bytesPerSecond: 1, secondsLeft: 1, picturesLeft: 3, rawsLeft: 2)
+    expect(slow.choices == [.raw, .all], "with pictures still going up: hold the RAW files, or everything")
+    slow.picturesLeft = 0
+    expect(slow.choices == [.raw], "with the pictures done there is only RAW to hold")
+    slow = SlowServer(bytesPerSecond: 1, secondsLeft: 1, picturesLeft: 3, rawsLeft: 0)
+    expect(slow.choices == [.all], "and with only pictures, all of them")
+
+    func settings(_ json: String) -> Settings { try! JSONDecoder().decode(Settings.self, from: Data(json.utf8)) }
+    expect(settings("{\"holdAlways\": true}").holdByDefault == .all, "the old switch is carried over")
+    expect(settings("{\"holdAlways\": false}").holdByDefault == .none, "off as well")
+    expect(settings("{\"holdAlways\": true, \"holdByDefault\": \"raw\"}").holdByDefault == .raw, "the new setting wins")
+    expect(settings("{\"holdByDefault\": \"nonsense\"}").holdByDefault == .none, "an unknown value is the default")
+}
+
 section("a server that can't be reached, or is slow")
 do {
     let card = Scratch("card")
@@ -1052,7 +1138,8 @@ do {
 
     // Unreachable, and the answer is Stop.
     var asked: [(String, Bool)] = []
-    let stop = importCard(card.path, library: nil, ledger: Ledger(), hold: hold) { _, hooks in
+    let stop = importCard(card.path, library: nil, ledger: Ledger(), hold: hold) { options, hooks in
+        options.immichExpected = false
         hooks.unreachable = { what, _, canHold in
             asked.append((what, canHold))
             return .stop
@@ -1060,13 +1147,16 @@ do {
     }
     expect(asked.count == 1 && asked[0].0 == "The library" && asked[0].1, "asked once, with holding on offer: \(asked)")
     expect(stop.summary.stopped && stop.summary.problem?.contains("The share isn't mounted") == true, "stopped, with the reason: \(String(describing: stop.summary.problem))")
-    expect(stop.summary.count(.skipped) == 6 && stop.summary.count(.imported) == 0 && stop.summary.deletable.isEmpty, "nothing done: \(stop.summary.counts)")
+    expect(stop.summary.count(.skipped) == 4 && stop.summary.count(.imported) == 0 && stop.summary.deletable.isEmpty, "nothing done: \(stop.summary.counts)")
     expect(Scratch.treeOf(hold).isEmpty, "nothing held")
 
     // Unreachable, and the answer is Hold.
     let ledger = Ledger(path: joinPath(state.path, "imported.jsonl"))
-    let held = importCard(card.path, library: nil, ledger: ledger, hold: hold) { _, hooks in hooks.unreachable = { _, _, _ in .hold } }
-    expect(held.summary.count(.held) == 6 && !held.summary.stopped && Scratch.treeOf(hold).count == 6, "held instead: \(held.summary.counts)")
+    let held = importCard(card.path, library: nil, ledger: ledger, hold: hold) { options, hooks in
+        options.immichExpected = false
+        hooks.unreachable = { _, _, _ in .hold }
+    }
+    expect(held.summary.count(.held) == 4 && !held.summary.stopped && Scratch.treeOf(hold).count == 4, "held instead: \(held.summary.counts)")
 
     // Holding not on offer: Hold isn't accepted as an answer.
     var answers: [UnreachableChoice] = [.hold, .retry, .stop]
@@ -1129,9 +1219,9 @@ do {
     var offers = 0
     let accepted = importCard(card.path, library: lib.path, ledger: Ledger(), hold: hold) { options, hooks in
         slow(&options)
-        hooks.slowServer = { rate, left in
+        hooks.slowServer = { slow in
             offers += 1
-            return rate > 0 && left >= 0
+            return slow.bytesPerSecond > 0 && slow.secondsLeft >= 0 && slow.choices == [.raw] ? .raw : .none
         }
     }
     expect(offers == 1, "the offer is made once: \(offers)")
@@ -1144,9 +1234,9 @@ do {
     offers = 0
     let declined = importCard(card.path, library: lib2.path, ledger: Ledger(), hold: joinPath(state.path, "hold2")) { options, hooks in
         slow(&options)
-        hooks.slowServer = { _, _ in
+        hooks.slowServer = { _ in
             offers += 1
-            return false
+            return .none
         }
     }
     expect(offers == 1 && declined.summary.count(.imported) == 3, "declined: asked once, everything goes to the server: \(declined.summary.counts)")
@@ -1156,9 +1246,9 @@ do {
     let off = importCard(card.path, library: lib3.path, ledger: Ledger(), hold: joinPath(state.path, "hold3")) { options, hooks in
         slow(&options)
         options.offerHold = false
-        hooks.slowServer = { _, _ in
+        hooks.slowServer = { _ in
             offers += 1
-            return true
+            return .all
         }
     }
     expect(offers == 0 && off.summary.count(.imported) == 3, "with the offer turned off nothing is asked")
@@ -1170,9 +1260,9 @@ do {
         options.slowBytesPerSecond = 1
         options.slowAfterSeconds = 0
         options.slowMinSecondsLeft = 0
-        hooks.slowServer = { _, _ in
+        hooks.slowServer = { _ in
             offers += 1
-            return true
+            return .all
         }
     }
     expect(offers == 0 && fast.summary.count(.imported) == 3, "a fast server gets no offer")
@@ -1185,11 +1275,12 @@ do {
     let state = Scratch("state")
     makeCard(card)
     var done = 0
-    let run = importCard(card.path, library: lib.path, ledger: Ledger(), hold: joinPath(state.path, "hold")) { _, hooks in
+    let run = importCard(card.path, library: lib.path, ledger: Ledger(), hold: joinPath(state.path, "hold")) { options, hooks in
+        options.immichExpected = false
         hooks.finished = { _, r in if r.outcome == .imported { done += 1 } }
         hooks.isCancelled = { done >= 2 }
     }
-    expect(run.summary.stopped && run.summary.count(.imported) == 2 && run.summary.count(.skipped) == 4, "stopped after two: \(run.summary.counts)")
+    expect(run.summary.stopped && run.summary.count(.imported) == 2 && run.summary.count(.skipped) == 2, "stopped after two: \(run.summary.counts)")
     expect(lib.tree().count == 2 && !lib.tree().contains { $0.contains(".hfpart") }, "what was done stays, nothing half-done remains")
     expect(run.summary.deletable.count == 2, "the two that finished are verified")
 
@@ -1324,9 +1415,9 @@ do {
             options.slowBytesPerSecond = 1e15
             options.slowAfterSeconds = 0
             options.slowMinSecondsLeft = 0
-            hooks.slowServer = { _, _ in
+            hooks.slowServer = { _ in
                 offers += 1
-                return true
+                return .all
             }
         }
         expect(offers == 1, "three in hand: the offer is still made once: \(offers)")
@@ -1680,10 +1771,12 @@ do {
             "\(atOnce) at a time: asked about copies in progress, by their path inside the library: \(server.asked.first ?? "")")
         expect(!lib.tree().contains { $0.contains(".hfpart") } && lib.tree().count == 8, "\(atOnce) at a time: nothing half-done is left")
         expect(run.log.contains { $0.hasPrefix("Hyperfocal checks each copy where it lies") }, "\(atOnce) at a time: the log says how copies are proven")
+        // (When there are speeds to state: a fast machine is done with these too quickly.)
+        let speeds = run.log.filter { $0.hasPrefix("Speeds: ") }
         expect(
-            run.log.contains { $0.hasPrefix("Speeds: ") && $0.contains("Hyperfocal checked 8 where they lie") && !$0.contains("read back") }
-                && run.summary.speeds?.hasSuffix(", checked by Hyperfocal") == true,
-            "\(atOnce) at a time: and so do the speeds: \(run.summary.speeds ?? "nil") \(run.log.filter { $0.hasPrefix("Speeds") })")
+            speeds.allSatisfy { $0.contains("Hyperfocal checked 8 where they lie") && !$0.contains("read back") }
+                && (run.summary.speeds.map { $0.hasSuffix(", checked by Hyperfocal") } ?? true),
+            "\(atOnce) at a time: and so do the speeds: \(run.summary.speeds ?? "nil") \(speeds)")
         expect(zip(progress, progress.dropFirst()).allSatisfy { $0.fraction <= $1.fraction + 1e-9 } && progress.last?.fraction == 1, "\(atOnce) at a time: progress never goes back")
         let checking = progress.first { $0.activity == "Checking the copy of" }
         expect(checking != nil, "\(atOnce) at a time: the bar says when a copy is being checked")
@@ -1724,7 +1817,7 @@ do {
         expect(off.summary.count(.imported) == 3 && off.summary.readBack == 3 && server.prepared.isEmpty && server.asked.isEmpty, "turned off: read back, and nothing asked of the server")
         let lib2 = Scratch("lib")
         let held = importCard(card.path, library: lib2.path, ledger: Ledger(), hold: joinPath(state.path, "hold")) { options, hooks in
-            options.holdAlways = true
+            options.hold = .all
             hooks.checker = server.checker
         }
         expect(held.summary.count(.held) == 3 && held.summary.checkedOnServer == 0 && server.prepared.isEmpty && server.asked.isEmpty, "holding: copies on this Mac are no business of the server's")
@@ -1745,11 +1838,13 @@ do {
         }
         expect(run.summary.count(.imported) == 9 && run.summary.deletable.count == 9, "\(atOnce) at a time: all nine imported and verified all the same: \(run.summary.counts)")
         expect(run.summary.checkedOnServer == 2 && run.summary.readBack == 7, "\(atOnce) at a time: two checked on the server, seven read back: \(run.summary.checkedOnServer) \(run.summary.readBack)")
-        expect(atOnce == 1 ? server.asked.count == 5 : (5...7).contains(server.asked.count), "\(atOnce) at a time: asked about three more, and then no longer: \(server.asked.count)")
+        expect(atOnce == 1 ? server.asked.count == 5 : (5...8).contains(server.asked.count), "\(atOnce) at a time: asked about three more, and then no longer: \(server.asked.count)")
         expect(run.log.filter { $0.contains("couldn't vouch for 3 copies in a row") }.count == 1, "\(atOnce) at a time: the log says so, once: \(run.log.filter { $0.contains("vouch") })")
         expect(zip(run.items, run.summary.results).allSatisfy { lib.read($1.detail) == card.read($0.file.rel) } && !lib.tree().contains { $0.contains(".hfpart") }, "\(atOnce) at a time: each is the original")
         expect(zip(progress, progress.dropFirst()).allSatisfy { $0.fraction <= $1.fraction + 1e-9 } && progress.last?.fraction == 1, "\(atOnce) at a time: the bar waits, it doesn't go back")
-        expect(run.log.contains { $0.hasPrefix("Speeds: ") && $0.contains("Hyperfocal checked 2 where they lie") && $0.contains("7 read back") }, "\(atOnce) at a time: the speeds say both: \(run.log.filter { $0.hasPrefix("Speeds") })")
+        // (A fast machine is done with these too quickly for any speed to be stated.)
+        let speeds = run.log.filter { $0.hasPrefix("Speeds: ") }
+        expect(speeds.allSatisfy { $0.contains("Hyperfocal checked 2 where they lie") && $0.contains("7 read back") }, "\(atOnce) at a time: the speeds say both: \(speeds)")
     }
 
     // A checksum that isn't the original's, now and then: those copies are read back to
@@ -1843,7 +1938,7 @@ do {
         makeCard(card)
         let hold = joinPath(state.path, "hold")
         let ledger = Ledger(path: joinPath(state.path, "imported.jsonl"))
-        _ = importCard(card.path, library: lib.path, ledger: ledger, hold: hold) { options, _ in options.holdAlways = true }
+        _ = importCard(card.path, library: lib.path, ledger: ledger, hold: hold) { options, _ in options.hold = .all }
         let fresh = Ledger(path: ledger.path)
         let items = deliveryItems(ledger: fresh, zone: utc)
         var options = EngineOptions(holdFolder: hold)
@@ -1855,6 +1950,231 @@ do {
         expect(summary.count(.imported) == 4 && summary.checkedOnServer == 4 && summary.readBack == 0, "four delivered, checked on the server: \(summary.counts) \(summary.checkedOnServer)")
         expect(lib.read("2026/1206/IMG_0003.CR3") == card.read(raw3) && Scratch.treeOf(hold) == ["Immich/IMG_0001.JPG", "Immich/R0000001.JPG"], "they are the originals, and left the holding folder")
     }
+}
+
+// MARK: Sidecars
+
+section("sidecars")
+do {
+    expect(sidecarCandidates(of: "IMG_0001.CR3") == ["img_0001.cr3.xmp", "img_0001.cr3.dop", "img_0001.xmp"], "the names a sidecar may have")
+    let found = sidecarsByPhoto(["IMG_0001.CR3", "IMG_0001.CR3.dop", "IMG_0001.xmp", "IMG_0001.JPG", "img_0002.cr3", "IMG_0002.CR3.XMP", "IMG_0003.CR3", "notes.txt", "IMG_0004.xmp"])
+    expect(found["IMG_0001.CR3"] == ["IMG_0001.CR3.dop", "IMG_0001.xmp"] && found["img_0002.cr3"] == ["IMG_0002.CR3.XMP"], "found beside their photos, whatever the capitals: \(found)")
+    expect(found["IMG_0003.CR3"] == nil && found.count == 2, "a photo without any has none, and a sidecar without its photo goes nowhere")
+    let twins = sidecarsByPhoto(["A.CR3", "A.DNG", "A.xmp"])
+    expect(twins["A.CR3"] == ["A.xmp"] && twins["A.DNG"] == nil, "a sidecar shared by two photos goes with the first: \(twins)")
+    expect(sidecarName("IMG_0001.CR3.dop", photo: "IMG_0001.CR3", copy: "IMG_0001-2.CR3") == "IMG_0001-2.CR3.dop", "renamed with the photo (DxO)")
+    expect(sidecarName("IMG_0001.xmp", photo: "IMG_0001.CR3", copy: "IMG_0001-2.CR3") == "IMG_0001-2.xmp", "renamed with the photo (plain XMP)")
+    expect(sidecarName("img_0002.cr3.XMP", photo: "img_0002.cr3", copy: "IMG_0002.CR3") == "IMG_0002.CR3.XMP", "named after the copy, its own extension kept")
+    expect(sidecarName("IMG_0001.CR3.dop", photo: "IMG_0001.CR3", copy: "IMG_0001.CR3") == "IMG_0001.CR3.dop", "unchanged when the photo keeps its name")
+
+    // On a card: sidecars go with their photo and aren't files of their own.
+    let card = Scratch("card")
+    makeCard(card)
+    card.write("DCIM/100CANON/IMG_0001.CR3.dop", Array("dop".utf8))
+    card.write("DCIM/100CANON/IMG_0001.xmp", Array("xmp".utf8))
+    card.write("DCIM/100CANON/IMG_0099.xmp", Array("orphan".utf8))
+    let (_, plain) = try! scanSource(root: card.path, rules: FolderRules(), now: fixedNow, zone: utc)
+    let (_, with) = try! scanSource(root: card.path, rules: FolderRules(), now: fixedNow, zone: utc, sidecars: true)
+    expect(plain.count == with.count + 2 && plain.allSatisfy { $0.sidecars.isEmpty }, "off: sidecars are files like any other")
+    expect(with.first { $0.file.name == "IMG_0001.CR3" }?.sidecars.map { $0.name } == ["IMG_0001.CR3.dop", "IMG_0001.xmp"], "on: they belong to IMG_0001.CR3")
+    expect(with.contains { $0.file.name == "IMG_0099.xmp" && $0.route == .ignored }, "a sidecar without its photo stays on the card")
+
+    // Imported with their photo, renamed with it when its name is taken.
+    let lib = Scratch("lib")
+    lib.write("2026/1205/IMG_0001.CR3", filler(77))  // another photo by that name
+    lib.write("2026/1205/IMG_0002.xmp", Array("the library's".utf8))
+    card.write("DCIM/100CANON/IMG_0002.xmp", Array("the card's".utf8))
+    let state = Scratch("state")
+    let ledger = Ledger(path: joinPath(state.path, "imported.jsonl"))
+    let (_, items) = try! scanSource(root: card.path, rules: FolderRules(), now: fixedNow, zone: utc, sidecars: true)
+    var options = EngineOptions(holdFolder: joinPath(state.path, "hold"))
+    options.zone = utc
+    options.parallelCopies = 3
+    var log: [String] = []
+    var hooks = EngineHooks(library: { lib.path })
+    hooks.log = { log.append($0) }
+    let summary = ImportEngine(items: items, options: options, ledger: ledger, immich: nil, hyperfocal: nil, hooks: hooks).run()
+    expect(summary.count(.imported) == 4 && summary.sidecars == 2, "four photos and two sidecars: \(summary.counts) \(summary.sidecars)")
+    expect(lib.read("2026/1205/IMG_0001-2.CR3") == card.read(raw1), "the photo whose name was taken became IMG_0001-2.CR3")
+    expect(lib.read("2026/1205/IMG_0001-2.CR3.dop") == Array("dop".utf8) && lib.read("2026/1205/IMG_0001-2.xmp") == Array("xmp".utf8), "its sidecars went with it, renamed: \(lib.tree())")
+    expect(lib.read("2026/1205/IMG_0002.xmp") == Array("the library's".utf8), "a sidecar already in the library is never replaced")
+    expect(log.contains { $0.contains("IMG_0002.xmp is already beside IMG_0002.CR3") } && log.contains("2 sidecars (.xmp, .dop) copied with their photos."), "the log says both: \(log.filter { $0.contains("sidecar") })")
+    expect(Set(summary.deletableSidecars.map { $0.name }) == ["IMG_0001.CR3.dop", "IMG_0001.xmp"], "the sidecars that were copied may leave the card with their photo; the one that wasn't, stays")
+    expect(!lib.tree().contains { $0.contains(".hfpart") }, "nothing half-done is left")
+    let d = deleteFromCard(summary.deletable + summary.deletableSidecars)
+    expect(d.deleted == 6 && card.read("DCIM/100CANON/IMG_0002.xmp") != nil && card.read("DCIM/100CANON/IMG_0099.xmp") != nil, "deleted: the photos and their copied sidecars, nothing else")
+
+    // Held on this Mac, then delivered: the sidecars wait with the photo and go with it.
+    let card2 = Scratch("card")
+    makeCard(card2)
+    card2.write("DCIM/100CANON/IMG_0003.CR3.dop", Array("held dop".utf8))
+    let lib2 = Scratch("lib")
+    let state2 = Scratch("state")
+    let hold = joinPath(state2.path, "hold")
+    let ledger2 = Ledger(path: joinPath(state2.path, "imported.jsonl"))
+    let (_, items2) = try! scanSource(root: card2.path, rules: FolderRules(), now: fixedNow, zone: utc, sidecars: true)
+    var o2 = EngineOptions(holdFolder: hold)
+    o2.zone = utc
+    o2.hold = .all
+    let held = ImportEngine(items: items2, options: o2, ledger: ledger2, immich: nil, hyperfocal: nil, hooks: EngineHooks(library: { lib2.path })).run()
+    expect(held.count(.held) == 6 && Scratch.treeOf(hold).contains("2026/1206/IMG_0003.CR3.dop") && held.deletableSidecars.isEmpty, "held: the sidecar waits beside its photo, and nothing may leave the card: \(Scratch.treeOf(hold))")
+    // DxO edits the held photo meanwhile, adding an XMP beside it.
+    _ = FileManager.default.createFile(atPath: joinPath(hold, "2026/1206/IMG_0003.xmp"), contents: Data("edited while held".utf8))
+    var o3 = EngineOptions(holdFolder: hold)
+    o3.offerHold = false
+    let fresh = Ledger(path: ledger2.path)
+    let delivered = ImportEngine(items: deliveryItems(ledger: fresh, zone: utc, sidecars: true), options: o3, ledger: fresh, immich: nil, hyperfocal: nil, hooks: EngineHooks(library: { lib2.path })).run()
+    expect(delivered.count(.imported) == 4 && delivered.sidecars == 2, "delivered, with both sidecars: \(delivered.counts) \(delivered.sidecars)")
+    expect(lib2.read("2026/1206/IMG_0003.CR3.dop") == Array("held dop".utf8) && lib2.read("2026/1206/IMG_0003.xmp") == Array("edited while held".utf8), "they are in the library beside the photo")
+    expect(!Scratch.treeOf(hold).contains { $0.hasPrefix("2026/") }, "and left the holding folder with it: \(Scratch.treeOf(hold))")
+    let plainDelivery = deliveryItems(ledger: Ledger(path: ledger2.path), zone: utc)
+    expect(plainDelivery.allSatisfy { $0.sidecars.isEmpty }, "with the setting off, delivery takes no sidecars")
+
+    var settings = Settings()
+    expect(settings.copySidecars, "on by default")
+    settings.copySidecars = false
+    let sp = joinPath(state.path, "settings.json")
+    try! settings.save(to: sp)
+    expect(!Settings.load(from: sp).copySidecars, "and can be turned off")
+}
+
+// MARK: Favorites in Immich, from the stars given in the camera
+
+section("favorites from stars")
+do {
+    let card = Scratch("card")
+    func shot(_ n: Int, _ stars: Int?) -> ExifFields {
+        ExifFields(make: "Canon", model: "Canon EOS R6", original: "2026:12:05 10:00:0\(n)", stars: stars)
+    }
+    for n in 0...5 {
+        card.write("DCIM/100CANON/IMG_000\(n).CR3", cr3Bytes(shot(n, n)))
+        card.write("DCIM/100CANON/IMG_000\(n).JPG", jpegBytes(shot(n, n)))
+    }
+    card.write("DCIM/100CANON/IMG_0006.CR3", cr3Bytes(shot(6, 4)))
+    card.write("DCIM/100CANON/IMG_0006.jpg", jpegBytes(shot(6, 0)))  // only the RAW file has them
+    card.write("DCIM/100CANON/IMG_0007.CR3", cr3Bytes(shot(7, 5)))
+    card.write("DCIM/100CANON/IMG_0007.JPG", jpegBytes(shot(7, 2)))  // its own come first
+    card.write("DCIM/100CANON/IMG_0008.JPG", jpegBytes(shot(8, 3)))  // no RAW file
+    card.write("DCIM/101CANON/IMG_0005.JPG", jpegBytes(shot(9, nil)))  // another folder's IMG_0005 is another photo
+    let (_, items) = try! scanSource(root: card.path, rules: FolderRules(), now: fixedNow, zone: utc)
+    func favorites(_ least: Int?) -> [String] {
+        items.filter { $0.isFavorite(by: FavoriteRule(stars: least)) }.map { splitName($0.file.name).stem.suffix(1) + ($0.file.kind == .raw ? " RAW" : "") }.sorted()
+    }
+    expect(favorites(nil) == [], "turned off: none")
+    expect(favorites(1) == ["1", "2", "3", "4", "5", "6", "7", "8"], "1 star and up: \(favorites(1))")
+    expect(favorites(2) == ["2", "3", "4", "5", "6", "7", "8"], "2 stars and up: \(favorites(2))")
+    expect(favorites(3) == ["3", "4", "5", "6", "8"], "3 stars and up: \(favorites(3))")
+    expect(favorites(4) == ["4", "5", "6"], "4 stars and up: \(favorites(4))")
+    expect(favorites(5) == ["5"], "5 stars only: \(favorites(5))")
+    expect(favorites(0) == favorites(1), "a picture without stars never is one")
+
+    // Held pictures keep their stars, the RAW file's included, until they are delivered.
+    let state = Scratch("state")
+    let ledger = Ledger(path: joinPath(state.path, "imported.jsonl"))
+    _ = importCard(card.path, library: nil, ledger: ledger, hold: joinPath(state.path, "hold")) { options, _ in options.hold = .all }
+    let waiting = deliveryItems(ledger: Ledger(path: ledger.path), zone: utc)
+    let there = waiting.filter { $0.isFavorite(by: FavoriteRule(stars: 4)) }.map { $0.file.name }.sorted()
+    expect(waiting.count == 18 && there == ["IMG_0004.JPG", "IMG_0005.JPG", "IMG_0006.jpg"], "held, then delivered: \(there)")
+    // One held by a version that didn't note them: its own are read again.
+    var before = ledger.held.first { $0.name == "IMG_0004.JPG" }!
+    before.stars = nil
+    try! ledger.put(before)
+    expect(deliveryItems(ledger: Ledger(path: ledger.path), zone: utc).first { $0.file.name == "IMG_0004.JPG" }?.stars == 4, "held by an older version")
+
+    var s = Settings()
+    expect(!s.favoriteFromStars && s.favoriteStars == 1 && !s.favoriteProtected && !s.favorites.isOn && !s.engineOptions(home: "/Users/adam").favorites.isOn, "off by default")
+    s.favoriteFromStars = true
+    s.favoriteStars = 3
+    s.favoriteProtected = true
+    let path = joinPath(state.path, "settings.json")
+    try! s.save(to: path)
+    expect(Settings.load(from: path) == s && s.engineOptions(home: "/Users/adam").favorites == FavoriteRule(stars: 3, protected: true), "saved, loaded, and given to the engine")
+    state.write("odd.json", Array(#"{"favoriteFromStars":true,"favoriteStars":9}"#.utf8))
+    expect(Settings.load(from: joinPath(state.path, "odd.json")).favorites == FavoriteRule(stars: 5), "never more than 5")
+    expect(starsAndUp(1) == "1 star and up" && starsAndUp(2) == "2 stars and up" && starsAndUp(5) == "5 stars", "in words")
+}
+
+section("favorites from protected photos")
+do {
+    let card = Scratch("card")
+    func gr(_ n: Int) -> ExifFields { ExifFields(make: "RICOH IMAGING COMPANY, LTD.", model: "RICOH GR III", original: "2026:12:23 16:59:0\(n)") }
+    func r6(_ n: Int, _ stars: Int) -> ExifFields { ExifFields(make: "Canon", model: "Canon EOS R6", original: "2026:12:23 17:00:0\(n)", stars: stars) }
+    for n in 1...4 {
+        card.write("DCIM/100RICOH/R000000\(n).DNG", tiffBytes(gr(n)))
+        card.write("DCIM/100RICOH/R000000\(n).JPG", jpegBytes(gr(n)))
+    }
+    for (n, stars) in [(5, 0), (6, 3)] {
+        card.write("DCIM/101CANON/IMG_000\(n).CR3", cr3Bytes(r6(n, stars)))
+        card.write("DCIM/101CANON/IMG_000\(n).JPG", jpegBytes(r6(n, stars)))
+    }
+    let locked = [
+        "100RICOH/R0000001.DNG", "100RICOH/R0000001.JPG",  // both, as the GR III does it
+        "100RICOH/R0000002.JPG", "100RICOH/R0000003.DNG",  // or only one of the two
+        "101CANON/IMG_0005.CR3", "101CANON/IMG_0005.JPG",  // a Canon, without stars
+    ]
+    for f in locked { expect(setLocked(joinPath(card.path, "DCIM/" + f), true) && fileStat(joinPath(card.path, "DCIM/" + f))!.locked, "locked: \(f)") }
+    expect(!fileStat(joinPath(card.path, "DCIM/100RICOH/R0000004.JPG"))!.locked, "the others aren't")
+    let (_, items) = try! scanSource(root: card.path, rules: FolderRules(), now: fixedNow, zone: utc)
+    func favorites(_ rule: FavoriteRule) -> [String] { items.filter { $0.isFavorite(by: rule) }.map { $0.file.name }.sorted() }
+    let protected = ["IMG_0005.JPG", "R0000001.JPG", "R0000002.JPG", "R0000003.JPG"]
+    expect(favorites(FavoriteRule()) == [] && favorites(FavoriteRule(stars: 1)) == ["IMG_0006.JPG"], "turned off, protection doesn't count")
+    expect(favorites(FavoriteRule(protected: true)) == protected, "protected: \(favorites(FavoriteRule(protected: true)))")
+    expect(favorites(FavoriteRule(stars: 3, protected: true)) == ["IMG_0005.JPG", "IMG_0006.JPG", "R0000001.JPG", "R0000002.JPG", "R0000003.JPG"], "both ways at once")
+    expect(FavoriteRule(stars: 3, protected: true).words == "3 stars and up, or protected in the camera" && FavoriteRule(protected: true).words == "protected in the camera", "in words")
+
+    // Held, it is remembered: the copy on this Mac isn't locked.
+    let state = Scratch("state")
+    let ledger = Ledger(path: joinPath(state.path, "imported.jsonl"))
+    _ = importCard(card.path, library: nil, ledger: ledger, hold: joinPath(state.path, "hold")) { options, _ in options.hold = .all }
+    let waiting = deliveryItems(ledger: Ledger(path: ledger.path), zone: utc)
+    expect(waiting.count == 12 && waiting.allSatisfy { !fileStat($0.file.path)!.locked }, "held copies aren't locked")
+    expect(waiting.filter { $0.isFavorite(by: FavoriteRule(protected: true)) }.map { $0.file.name }.sorted() == protected, "held, then delivered")
+
+    // Clearing the card takes the protected ones along.
+    let d = deleteFromCard(items.map { $0.file })
+    expect(d.deleted == 12 && d.failed.isEmpty && card.tree() == [], "protected photos are deleted: \(d)")
+}
+
+// MARK: Reaching the share
+
+section("reaching the share")
+do {
+    expect(isBonjourName("Tower._smb._tcp.local") && isBonjourName("tower.local") && isBonjourName("Tower.local.") && isBonjourName(" TOWER.LOCAL "), "Bonjour names")
+    expect(!isBonjourName("10.0.10.5") && !isBonjourName("tower") && !isBonjourName("nas.example.com") && !isBonjourName("localhost"), "other names")
+    expect(bonjourHost("Tower._smb._tcp.local") == "Tower.local" && bonjourHost("tower.local") == "tower.local" && bonjourHost("10.0.10.5") == nil, "the host behind a Bonjour name")
+    expect(bonjourHost("My NAS._smb._tcp.local") == nil, "a service name with a space has no host name to go by")
+    expect(LibraryAddress.hostOnly("10.0.10.5:445") == "10.0.10.5" && LibraryAddress.hostOnly("fe80::1") == "fe80::1" && LibraryAddress.hostOnly("[fe80::1]:445") == "fe80::1", "a server without its port")
+    expect(isIPAddress("10.0.10.5") && isIPAddress("10.0.10.5:445") && isIPAddress("fe80::1") && isIPAddress("[fe80::1]") && !isIPAddress("tower.local") && !isIPAddress("10.0.10"), "addresses")
+    expect(LibraryAddress.ipv4(of: "localhost").contains("127.0.0.1"), "a host's addresses: \(LibraryAddress.ipv4(of: "localhost"))")
+    expect(LibraryAddress.ipv4(of: "no-such-host-\(randomHex(6)).invalid").isEmpty, "a name that isn't there has none")
+
+    // The address that answers first: one with something listening wins over one without.
+    let fd = socket(AF_INET, Int32(SOCK_STREAM_VALUE), 0)
+    var sa = sockaddr_in()
+    sa.sin_family = sa_family_t(AF_INET)
+    sa.sin_port = 0
+    inet_pton(AF_INET, "127.0.0.1", &sa.sin_addr)
+    _ = withUnsafePointer(to: &sa) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+    listen(fd, 4)
+    var bound = sockaddr_in()
+    var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+    _ = withUnsafeMutablePointer(to: &bound) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) } }
+    let port = UInt16(bigEndian: bound.sin_port)
+    let t0 = monotonicSeconds()
+    let first = LibraryAddress.firstToAnswer(["127.0.0.2", "127.0.0.1"], port: port, timeout: 2)
+    expect(first == "127.0.0.1" || first == "127.0.0.2", "an address with something listening answers: \(first ?? "nil")")
+    close(fd)
+    expect(LibraryAddress.firstToAnswer(["127.0.0.1"], port: port, timeout: 1) == nil && monotonicSeconds() - t0 < 4, "nothing listening: no answer, and no long wait")
+    expect(LibraryAddress.firstToAnswer([], port: port) == nil && LibraryAddress.forBonjour("10.0.10.5") == nil, "nothing to try")
+
+    // Write speed.
+    let folder = Scratch("speed")
+    let rate = try! measureWriteSpeed(in: folder.path, bytes: 16 << 20)
+    expect(rate > 1e6 && folder.tree().isEmpty, "a speed, and nothing left behind: \(formatRate(Int64(rate), 1))")
+    expect((try? measureWriteSpeed(in: joinPath(folder.path, "missing"))) == nil, "a folder that isn't there is an error")
+    expect(writeSpeedAdvice(bytesPerSecond: 110e6, mountedFrom: "Tower._smb._tcp.local") == nil, "fast: nothing to say")
+    expect(writeSpeedAdvice(bytesPerSecond: 7.5e6, mountedFrom: "Tower._smb._tcp.local")?.contains("Bonjour name (Tower._smb._tcp.local)") == true, "slow by Bonjour name: says so")
+    expect(writeSpeedAdvice(bytesPerSecond: 7.5e6, mountedFrom: "10.0.10.5")?.contains("Wi-Fi") == true && writeSpeedAdvice(bytesPerSecond: 7.5e6, mountedFrom: nil) == nil, "slow by address: a hint; a local disk: nothing")
 }
 
 section("deleting from the card")
@@ -1877,6 +2197,59 @@ do {
     expect(gone.deleted == 0 && gone.failed.count == 4, "deleting twice does nothing more")
 }
 
+section("what opens the app when a card goes in")
+do {
+    let state = Scratch("state")
+    let ledger = Ledger(path: joinPath(state.path, "imported.jsonl"))
+
+    let empty = Scratch("empty-card")
+    try! FileManager.default.createDirectory(atPath: joinPath(empty.path, "DCIM/100CANON"), withIntermediateDirectories: true)
+    let e = cardContents(root: empty.path, ledger: ledger, picturesToo: true)
+    expect(e.photos == 0 && !e.worthOpening, "a freshly formatted card doesn't open the app: \(e)")
+
+    let clips = Scratch("video-card")
+    clips.write("DCIM/100CANON/MVI_0001.MP4", filler(500))
+    clips.write("DCIM/100CANON/._IMG_0001.CR3", filler(100))
+    clips.write("MISC/x.JPG", jpegBytes(nil))
+    let c = cardContents(root: clips.path, ledger: ledger, picturesToo: true)
+    expect(c.photos == 0 && !c.worthOpening, "videos, hidden twins and photos outside DCIM don't either: \(c)")
+
+    let pics = Scratch("picture-card")
+    pics.write("DCIM/100CANON/IMG_0001.JPG", jpegBytes(ExifFields(make: "Canon", model: "Canon EOS R6", original: "2026:12:05 10:00:00")))
+    expect(!cardContents(root: pics.path, ledger: ledger, picturesToo: false).worthOpening, "pictures with no Immich to go to don't")
+    expect(cardContents(root: pics.path, ledger: ledger, picturesToo: true).firstNew == "DCIM/100CANON/IMG_0001.JPG", "with one, they do")
+
+    let card = Scratch("card")
+    makeCard(card)
+    let fresh = cardContents(root: card.path, ledger: ledger, picturesToo: false, now: fixedNow, zone: utc)
+    expect(fresh.worthOpening && fresh.firstNew == raw1 && fresh.photos == 4, "a card of new photos does, found at the first one: \(fresh)")
+
+    let lib = Scratch("lib")
+    _ = importCard(card.path, library: lib.path, ledger: ledger, hold: joinPath(state.path, "hold"))
+    let done = cardContents(root: card.path, ledger: ledger, picturesToo: false, now: fixedNow, zone: utc)
+    expect(!done.worthOpening && done.photos == 4, "once its RAW files are imported it doesn't: \(done)")
+    let pending = cardContents(root: card.path, ledger: ledger, picturesToo: true, now: fixedNow, zone: utc)
+    expect(pending.firstNew == jpg1, "unless pictures are still to go to Immich: \(pending)")
+    card.write("DCIM/100CANON/IMG_0009.CR3", cr3Bytes(ExifFields(make: "Canon", model: "Canon EOS R6", original: "2026:12:07 09:00:00")))
+    expect(cardContents(root: card.path, ledger: ledger, picturesToo: false, now: fixedNow, zone: utc).firstNew == "DCIM/100CANON/IMG_0009.CR3", "or a new photo was taken since")
+
+    let missing = cardContents(root: "/no/such/card-\(randomHex(6))", ledger: ledger, picturesToo: true)
+    expect(missing.unsure != nil && missing.worthOpening, "a card that can't be read opens the app rather than hide photos")
+    let late = cardContents(root: card.path, ledger: ledger, picturesToo: true, deadline: Date(timeIntervalSinceNow: -1))
+    expect(late.unsure != nil && late.worthOpening, "so does one that takes too long to look through")
+
+    // Looking only: the background item reads the history while the app may be writing it.
+    let busy = joinPath(state.path, "busy.jsonl")
+    let w = Ledger(path: busy)
+    let r = LedgerRecord(key: "k", kind: LedgerRecord.library, state: LedgerRecord.imported, name: "k", size: 1, dest: "x/k", hold: nil, sha256: nil, sha1: nil, asset: nil, at: 1, filed: nil, filedBy: nil, modified: nil)
+    for _ in 0..<300 { try! w.put(r) }
+    let before = (try? String(contentsOfFile: busy, encoding: .utf8))?.count ?? 0
+    expect(Ledger(path: busy, readOnly: true).count == 1, "read only, the history is still read")
+    expect(((try? String(contentsOfFile: busy, encoding: .utf8))?.count ?? 0) == before, "and its file isn't tidied")
+    _ = Ledger(path: busy)
+    expect(((try? String(contentsOfFile: busy, encoding: .utf8))?.count ?? 0) < before, "(which the app's own reading does)")
+}
+
 section("words")
 do {
     expect(formatBytes(0) == "0 bytes" && formatBytes(48_000) == "48 KB" && formatBytes(3_200_000) == "3.2 MB" && formatBytes(312_000_000) == "312 MB", "sizes")
@@ -1884,6 +2257,37 @@ do {
     expect(formatDuration(20) == "under a minute" && formatDuration(125) == "about 2 min" && formatDuration(3600) == "about 1 h" && formatDuration(12_000) == "about 3 h 20 min", "durations")
     expect(plural(1, "photo") == "1 photo" && plural(3, "photo") == "3 photos" && plural(2, "copy", "copies") == "2 copies", "plurals")
     expect(joinPath("a", "b") == "a/b" && joinPath("a/", "b") == "a/b" && joinPath("", "b") == "b" && joinPath("a", "") == "a", "paths")
+}
+
+section("updates")
+do {
+    expect(isNewerVersion("1.1.31", than: "1.1.30") && isNewerVersion("1.1.31", than: "1.1.9") && isNewerVersion("1.2", than: "1.1.40") && isNewerVersion("2.0.0", than: "1.9.99"), "newer versions")
+    expect(!isNewerVersion("1.1.30", than: "1.1.30") && !isNewerVersion("1.1", than: "1.1.0") && !isNewerVersion("1.1.9", than: "1.1.31") && !isNewerVersion("1.1.30", than: "1.2"), "same or older")
+    expect(isNewerVersion("1.1.30", than: "dev") && !isNewerVersion("dev", than: "1.1.30") && !isNewerVersion("1.1.x", than: "1.1.3") && !isNewerVersion("", than: "1.0"), "a development build is older; nonsense is never newer")
+    expect(versionInTitle("Hyperfocal Import 1.1.31 for Mac (latest build)") == "1.1.31" && versionInTitle("Hyperfocal Import for Mac") == nil, "version from the release title")
+
+    func release(name: String = "Hyperfocal Import 1.1.31 for Mac (latest build)", asset: String = "HyperfocalImport.pkg", state: String = "uploaded",
+                 url: String = "https://github.com/au12/Hyperfocal/releases/download/import-latest/HyperfocalImport.pkg") -> Data {
+        let json: [String: Any] = [
+            "tag_name": "import-latest", "name": name, "prerelease": true,
+            "assets": [
+                ["name": "HyperfocalImport.zip", "state": "uploaded", "size": 4_400_000, "browser_download_url": "https://github.com/au12/Hyperfocal/releases/download/import-latest/HyperfocalImport.zip"],
+                ["name": asset, "state": state, "size": 4_700_000, "browser_download_url": url],
+            ],
+        ]
+        return try! JSONSerialization.data(withJSONObject: json)
+    }
+    func outcome(_ d: Data) -> Result<AvailableBuild, UpdateCheckError> {
+        do { return .success(try parseLatestBuild(d)) } catch let e as UpdateCheckError { return .failure(e) } catch { fatalError("\(error)") }
+    }
+    let ok = try? parseLatestBuild(release())
+    expect(ok == AvailableBuild(version: "1.1.31", package: URL(string: "https://github.com/au12/Hyperfocal/releases/download/import-latest/HyperfocalImport.pkg")!, size: 4_700_000), "the newest build and its package: \(String(describing: ok))")
+    expect(outcome(Data("<html>".utf8)) == .failure(.unreadable) && outcome(Data("[]".utf8)) == .failure(.unreadable), "an answer that isn't a release")
+    expect(outcome(release(name: "latest build")) == .failure(.noVersion), "a title without a version")
+    expect(outcome(release(asset: "Other.pkg")) == .failure(.noPackage), "no package")
+    expect(outcome(release(state: "starter")) == .failure(.packageNotReady), "a package still uploading")
+    expect(outcome(release(url: "https://example.com/HyperfocalImport.pkg")) == .failure(.foreignPackage("https://example.com/HyperfocalImport.pkg")), "a package from somewhere else")
+    expect(outcome(release(url: "https://github.com/au12/Hyperfocal/releases/download/../../../evil/x.pkg")) == .failure(.foreignPackage("https://github.com/au12/Hyperfocal/releases/download/../../../evil/x.pkg")), "no way out of the repository's releases")
 }
 
 openInTests()

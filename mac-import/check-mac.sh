@@ -99,6 +99,11 @@ head -c 3000 /dev/urandom > "$MOUNT/DCIM/100CANON/NODATE.CR2"
 touch -t 202311141000 "$MOUNT/DCIM/100CANON/NODATE.CR2"
 if command -v SetFile >/dev/null 2>&1; then SetFile -d "11/14/2023 10:00:00" "$MOUNT/DCIM/100CANON/NODATE.CR2" || true; fi
 ls -lU "$MOUNT/DCIM/100CANON" || true
+# Protected in the camera: the card's own read-only mark, seen again after mounting it anew.
+chflags uchg "$MOUNT/DCIM/100RICOH/R0000001.DNG" "$MOUNT/DCIM/100RICOH/R0000001.JPG"
+hdiutil detach "$MOUNT" >/dev/null
+MOUNT=$(hdiutil attach "$T/card.dmg" | awk -F'\t' '/\/Volumes\//{print $NF}' | tail -1)
+ls -lO "$MOUNT/DCIM/100RICOH"
 
 set +e; OUT=$("$BIN" --volumes); RC=$?; set -e
 check "
@@ -120,8 +125,9 @@ python3 Tests/mock_servers.py --port 0 --store "$T/immich" > "$T/port" &
 SERVER_PID=$!
 for _ in $(seq 100); do [[ -s "$T/port" ]] && break; sleep 0.1; done
 URL="http://127.0.0.1:$(head -1 "$T/port")"
-tool --import "$MOUNT" --library "$LIB" --immich "$URL" --immich-key secret --delete
+tool --import "$MOUNT" --library "$LIB" --immich "$URL" --immich-key secret --favorite-protected --delete
 check "
+assert o['favorites'] == 1 and [os.path.basename(r['rel']) for r in o['results'] if r['favorite']] == ['R0000001.JPG'], o
 assert rc == 0 and o['counts'] == {'imported': 5, 'uploaded': 2, 'ignored': 2}, o['counts']
 assert o['deleted'] == 7 and o['notDeleted'] == [], o
 left = [p for p in tree('$MOUNT') if not any(part.startswith('.') for part in p.split('/'))]
@@ -217,7 +223,11 @@ JSON
   libcheck
   check "assert rc == 0 and o['library'] == '/Volumes/$SHARE_NAME/Library' and o['writable'] and o['volume']['type'] == 'smbfs', o"
   libcheck
-  check "assert rc == 0 and o['library'] == '/Volumes/$SHARE_NAME/Library' and o['notes'] == [], ('already mounted: nothing to do', o)"
+  check "
+assert rc == 0 and o['library'] == '/Volumes/$SHARE_NAME/Library' and o['notes'] == [], ('already mounted: nothing to do', o)
+print('the share takes writes at', o.get('writeMBps'), 'MB/s', o.get('advice', ''))
+assert o.get('writeMBps', 0) > 1, o
+"
 
   tool --import "$T/src"
   check "
@@ -226,6 +236,27 @@ served = tree('$SHARE_DIR/Library')
 assert served == ['2026/1205/IMG_0001.CR3', '2026/1205/IMG_0002.CR3', '2026/1206/IMG_0003.CR3', '2026/GRIII/12/R0000001.DNG'], served
 assert open(os.path.join(T, 'src/DCIM/100CANON/IMG_0001.CR3'), 'rb').read() == open('$SHARE_DIR/Library/2026/1205/IMG_0001.CR3', 'rb').read()
 "
+
+  echo "— sidecars through the share, renamed with a photo whose name is taken"
+  rm -rf "${T:?}/cars"
+  build/core-tests --make-mixed-card "$T/cars" 2 300000 1 1000
+  echo -n "dxo" > "$T/cars/DCIM/100CANON/R6_0001.CR3.dop"
+  echo -n "xmp" > "$T/cars/DCIM/100CANON/R6_0001.xmp"
+  # (sudo: the folder was made through the share, by its guest user.)
+  sudo mkdir -p "$SHARE_DIR/Library/2026/1205"
+  echo -n "another photo" | sudo tee "$SHARE_DIR/Library/2026/1205/R6_0001.CR3" > /dev/null
+  sudo chmod 666 "$SHARE_DIR/Library/2026/1205/R6_0001.CR3"
+  tool --import "$T/cars"
+  check "
+assert rc == 0 and o['counts'].get('imported') == 2 and o['sidecars'] == 2, (o['counts'], o['sidecars'], o['log'][-6:])
+served = tree('$SHARE_DIR/Library/2026/1205')
+assert 'R6_0001-2.CR3' in served and 'R6_0001-2.CR3.dop' in served and 'R6_0001-2.xmp' in served, served
+assert open('$SHARE_DIR/Library/2026/1205/R6_0001-2.CR3.dop').read() == 'dxo' and not any('.hfpart' in p for p in served), served
+"
+  # Only these: the first import's photos stay, as the checks after this expect. Through
+  # the share, not on the server's disk: macOS keeps what it knows of a share's folders
+  # for a while, and would still see files removed behind its back.
+  rm -f "/Volumes/$SHARE_NAME/Library/2026/1205/"R6_*
 
   echo "— a full card through the share, three copies at a time"
   tool --import "$T/full" --copies 3
@@ -417,13 +448,47 @@ if [[ "${AGENT:-}" == "1" ]]; then
   hdiutil create -quiet -size 48m -fs "MS-DOS FAT32" -volname HFCARD2 "$T/card2.dmg"
   MOUNT=$(hdiutil attach "$T/card2.dmg" | awk -F'\t' '/\/Volumes\//{print $NF}' | tail -1)
   cp -R "$T/src/DCIM" "$MOUNT/"
+  # A photo no history on this runner can know, so that the card has something to import.
+  head -c 3000 /dev/urandom > "$MOUNT/DCIM/100CANON/NEW_$RANDOM$RANDOM.CR2"
+
+  # What the item decides, without it: a disk image is never a card on its own…
+  set +e; OUT=$("$BIN" --inserted --dry-run); RC=$?; set -e
+  check "
+print(o)
+mine = [d for d in o if d['path'] == '$MOUNT']
+assert rc == 0 and len(mine) == 1 and not mine[0]['opens'] and 'disk image' in mine[0]['why'], o
+"
+  set +e; OUT=$("$BIN" --volumes); RC=$?; set -e
+  check "
+mine = [v for v in o if v['path'] == '$MOUNT']
+assert rc == 0 and len(mine) == 1 and mine[0]['diskImage'] and not mine[0]['physical'] and mine[0]['device'] and mine[0]['appeared'], o
+"
+  # …counted as one (as the checks do), a card that has just gone in with a new photo opens…
+  set +e; OUT=$(HFIMPORT_DISK_IMAGES_AS_CARDS=1 "$BIN" --inserted --dry-run); RC=$?; set -e
+  check "
+print(o)
+mine = [d for d in o if d['path'] == '$MOUNT']
+assert rc == 0 and len(mine) == 1 and mine[0]['opens'] and 'not imported yet' in mine[0]['why'], o
+"
   hdiutil detach "$MOUNT" >/dev/null
   MOUNT=""
+  # …and an empty card doesn't.
+  hdiutil create -quiet -size 48m -fs "MS-DOS FAT32" -volname HFEMPTY "$T/empty.dmg"
+  EMPTY=$(hdiutil attach "$T/empty.dmg" | awk -F'\t' '/\/Volumes\//{print $NF}' | tail -1)
+  mkdir -p "$EMPTY/DCIM/100CANON"
+  set +e; OUT=$(HFIMPORT_DISK_IMAGES_AS_CARDS=1 "$BIN" --inserted --dry-run); RC=$?; set -e
+  check "
+print(o)
+mine = [d for d in o if d['path'] == '$EMPTY']
+assert rc == 0 and len(mine) == 1 and not mine[0]['opens'] and 'no photos' in mine[0]['why'], o
+"
+  hdiutil detach "$EMPTY" -force >/dev/null 2>&1 || true
 
   AGENT_ON=1
-  set +e; OUT=$(HFIMPORT_NO_KEYCHAIN=1 "$BIN" --open-on-insert on); RC=$?; set -e
+  set +e; OUT=$(HFIMPORT_NO_KEYCHAIN=1 HFIMPORT_DISK_IMAGES_AS_CARDS=1 "$BIN" --open-on-insert on); RC=$?; set -e
   echo "$OUT"
   check "assert rc == 0 and o['on'] is True and os.path.exists(o['item']), o"
+  /usr/libexec/PlistBuddy -c "Print :EnvironmentVariables:HFIMPORT_DISK_IMAGES_AS_CARDS" "$HOME/Library/LaunchAgents/com.au12.hyperfocal-import.inserted.plist"
   launchctl print "gui/$(id -u)/com.au12.hyperfocal-import.inserted" 2>&1 | sed -n '1,12p' || true
 
   # Insert it: the item should open the app on the card.
@@ -441,6 +506,7 @@ if [[ "${AGENT:-}" == "1" ]]; then
   sleep 1
   hdiutil detach "$MOUNT" -force >/dev/null 2>&1 || true
   MOUNT=""
+  grep "mounted:" "$HOME/Library/Logs/Hyperfocal Import/import.log" | tail -5 || true
   [[ -n "$opened" ]] || { echo "The app wasn't opened by the background item within 30 seconds."; exit 1; }
   echo "::endgroup::"
 fi

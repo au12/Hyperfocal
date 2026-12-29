@@ -379,6 +379,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(400, {"message": ["deviceAssetId should not be empty", "deviceId should not be empty"]})
         if args.immich_version == "4-strict" and device:
             return self.send_json(400, {"message": "Unrecognized key(s) in object: " + ", ".join(device)})
+        if fields.get("isFavorite", "true") not in ("true", "false"):
+            return self.send_json(400, {"message": ["isFavorite must be a boolean value"]})
         name, data = files["assetData"]
         sha1 = hashlib.sha1(data).hexdigest()
         sent = self.headers.get("x-immich-checksum")

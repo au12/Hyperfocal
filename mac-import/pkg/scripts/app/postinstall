@@ -1,0 +1,41 @@
+#!/bin/bash
+# Runs as root after the app is in /Applications. For the person at the screen:
+#  - removes copies the old script installer put in ~/Applications, and Hyperfocal Opener
+#    (the app that did Open in until December 2026), so hyperfocal:// links reach this one;
+#  - points "Open when a card is inserted" at this copy, if it was on;
+#  - registers the app with Launch Services.
+# Settings, saved keys and the import history live elsewhere and are left alone.
+APP="/Applications/Hyperfocal Import.app"
+EXE="$APP/Contents/MacOS/HyperfocalImport"
+LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+LABEL="com.au12.hyperfocal-import.inserted"
+
+bundle_id() { /usr/bin/defaults read "$1/Contents/Info" CFBundleIdentifier 2>/dev/null || true; }
+
+CONSOLE_USER=$(/usr/bin/stat -f %Su /dev/console)
+if [[ -n "$CONSOLE_USER" && "$CONSOLE_USER" != "root" && "$CONSOLE_USER" != "loginwindow" ]]; then
+  CONSOLE_UID=$(/usr/bin/id -u "$CONSOLE_USER")
+  USER_HOME=$(/usr/bin/dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | /usr/bin/awk '{print $2}')
+  as_user() { /bin/launchctl asuser "$CONSOLE_UID" /usr/bin/sudo -u "$CONSOLE_USER" "$@"; }
+
+  if [[ -n "$USER_HOME" ]]; then
+    for old in "$USER_HOME/Applications/Hyperfocal Import.app:com.au12.hyperfocal-import" \
+               "$USER_HOME/Applications/Hyperfocal Opener.app:com.au12.hyperfocal-opener" \
+               "/Applications/Hyperfocal Opener.app:com.au12.hyperfocal-opener"; do
+      path="${old%:*}"; id="${old##*:}"
+      [[ -d "$path" && "$(bundle_id "$path")" == "$id" ]] || continue
+      as_user "$LSREGISTER" -u "$path" >/dev/null 2>&1 || true
+      /bin/rm -rf "$path"
+    done
+
+    agent="$USER_HOME/Library/LaunchAgents/$LABEL.plist"
+    if [[ -f "$agent" ]]; then
+      as_user /usr/bin/plutil -replace ProgramArguments.0 -string "$EXE" "$agent" >/dev/null 2>&1 || true
+      /bin/launchctl bootout "gui/$CONSOLE_UID/$LABEL" >/dev/null 2>&1 || true
+      /bin/launchctl bootstrap "gui/$CONSOLE_UID" "$agent" >/dev/null 2>&1 || true
+    fi
+  fi
+  as_user "$LSREGISTER" -f "$APP" >/dev/null 2>&1 || true
+fi
+"$LSREGISTER" -f "$APP" >/dev/null 2>&1 || true
+exit 0

@@ -12,6 +12,15 @@ struct ExifFields {
     var original: String? = nil
     /// DateTimeDigitized (0x9004).
     var digitized: String? = nil
+    /// The stars it was given in the camera, in an XMP packet written as Canon's are.
+    var stars: Int? = nil
+}
+
+/// The packet Canon's cameras put in every photo (read off an EOS R6 file), with these stars.
+func cameraXMP(_ stars: Int) -> [UInt8] {
+    Array(
+        ("<?xpacket begin='\u{FEFF}' id='W5M0MpCehiHzreSzNTczkc9d'?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\"><xmp:Rating>\(stars)</xmp:Rating></rdf:Description></rdf:RDF></x:xmpmeta>"
+            + String(repeating: " ", count: 400) + "<?xpacket end='w'?>").utf8)
 }
 
 private func u16(_ v: Int, _ little: Bool) -> [UInt8] {
@@ -26,8 +35,8 @@ private func u32(_ v: Int, _ little: Bool) -> [UInt8] {
 
 /// One IFD with ASCII entries and optional pointers (LONG), placed at `at`; returns its
 /// bytes (the IFD followed by the strings that don't fit inline).
-private func ifd(at: Int, ascii: [(Int, String)], pointers: [(Int, Int)], little: Bool) -> [UInt8] {
-    let count = ascii.count + pointers.count
+private func ifd(at: Int, ascii: [(Int, String)], pointers: [(Int, Int)], xmp: [UInt8]? = nil, little: Bool) -> [UInt8] {
+    let count = ascii.count + pointers.count + (xmp == nil ? 0 : 1)
     var table: [UInt8] = u16(count, little)
     var data: [UInt8] = []
     let dataStart = at + 2 + count * 12 + 4
@@ -42,6 +51,11 @@ private func ifd(at: Int, ascii: [(Int, String)], pointers: [(Int, Int)], little
             if data.count % 2 == 1 { data.append(0) }
         }
     }
+    if let xmp = xmp {
+        table += u16(0x02BC, little) + u16(1, little) + u32(xmp.count, little) + u32(dataStart + data.count, little)
+        data += xmp
+        if data.count % 2 == 1 { data.append(0) }
+    }
     for (tag, target) in pointers {
         table += u16(tag, little) + u16(4, little) + u32(1, little) + u32(target, little)
     }
@@ -51,6 +65,7 @@ private func ifd(at: Int, ascii: [(Int, String)], pointers: [(Int, Int)], little
 
 /// A TIFF: IFD0 with maker, model and DateTime, and an Exif IFD with the capture times.
 func tiffBytes(_ f: ExifFields, little: Bool = true, magic: Int = 42, padding: Int = 0) -> [UInt8] {
+    let xmp = f.stars.map { cameraXMP($0) }
     var ascii0: [(Int, String)] = []
     if let v = f.make { ascii0.append((0x010F, v)) }
     if let v = f.model { ascii0.append((0x0110, v)) }
@@ -60,9 +75,9 @@ func tiffBytes(_ f: ExifFields, little: Bool = true, magic: Int = 42, padding: I
     if let v = f.digitized { asciiExif.append((0x9004, v)) }
     let header: [UInt8] = (little ? [0x49, 0x49] : [0x4D, 0x4D]) + u16(magic, little) + u32(8, little)
     // Lay IFD0 out once to learn its size, then again with the Exif IFD's real position.
-    let probe = ifd(at: 8, ascii: ascii0, pointers: asciiExif.isEmpty ? [] : [(0x8769, 0)], little: little)
+    let probe = ifd(at: 8, ascii: ascii0, pointers: asciiExif.isEmpty ? [] : [(0x8769, 0)], xmp: xmp, little: little)
     let exifAt = 8 + probe.count
-    let first = ifd(at: 8, ascii: ascii0, pointers: asciiExif.isEmpty ? [] : [(0x8769, exifAt)], little: little)
+    let first = ifd(at: 8, ascii: ascii0, pointers: asciiExif.isEmpty ? [] : [(0x8769, exifAt)], xmp: xmp, little: little)
     let exif = asciiExif.isEmpty ? [] : ifd(at: exifAt, ascii: asciiExif, pointers: [], little: little)
     return header + first + exif + filler(padding)
 }
@@ -94,9 +109,15 @@ func jpegBytes(_ f: ExifFields?, padding: Int = 256) -> [UInt8] {
     // JFIF header first, as cameras and phones write it.
     out += [0xFF, 0xE0, 0x00, 0x10] + Array("JFIF".utf8) + [0, 1, 1, 0, 0, 1, 0, 1, 0, 0]
     if let f = f {
-        let tiff = tiffBytes(f)
+        var fields = f
+        fields.stars = nil  // a JPEG has them in a segment of its own, after the EXIF
+        let tiff = tiffBytes(fields)
         let len = 2 + 6 + tiff.count
         out += [0xFF, 0xE1, UInt8(len >> 8), UInt8(len & 255)] + Array("Exif".utf8) + [0, 0] + tiff
+        if let stars = f.stars {
+            let packet = Array("http://ns.adobe.com/xap/1.0/\0".utf8) + cameraXMP(stars)
+            out += [0xFF, 0xE1, UInt8((packet.count + 2) >> 8), UInt8((packet.count + 2) & 255)] + packet
+        }
     }
     out += [0xFF, 0xDB, 0x00, 0x04, 0x00, 0x01]
     out += [0xFF, 0xDA, 0x00, 0x02] + filler(padding).map { $0 == 0xFF ? 0xFE : $0 } + [0xFF, 0xD9]
@@ -119,7 +140,9 @@ func cr3Bytes(_ f: ExifFields, padding: Int = 256) -> [UInt8] {
     // A 64-bit box size for the image data, as real files over 4 GB use.
     let payload = filler(padding)
     let mdat = u32(1, false) + Array("mdat".utf8) + u32(0, false) + u32(16 + payload.count, false) + payload
-    return ftyp + moov + mdat
+    let xmpID: [UInt8] = [0xBE, 0x7A, 0xCF, 0xCB, 0x97, 0xA9, 0x42, 0xE8, 0x9C, 0x71, 0x99, 0x94, 0x91, 0xE3, 0xAF, 0xAC]
+    let xmp = f.stars.map { box("uuid", xmpID + cameraXMP($0)) } ?? []
+    return ftyp + moov + xmp + mdat
 }
 
 func rafBytes(_ f: ExifFields, padding: Int = 256) -> [UInt8] {

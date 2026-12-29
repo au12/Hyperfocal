@@ -20,6 +20,9 @@ enum Theme {
     static let surface = Color(hex: 0x121318)
     static let surface2 = Color(hex: 0x1A1C22)
     static let surface3 = Color(hex: 0x23262E)
+    /// Inside a field: what can be typed in or changed stands out from the card it is on.
+    static let field = Color(hex: 0x262A33)
+    static let fieldBorder = Color.white.opacity(0.24)
     static let border = Color.white.opacity(0.07)
     static let borderStrong = Color.white.opacity(0.13)
 

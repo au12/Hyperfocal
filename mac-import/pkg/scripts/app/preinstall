@@ -1,0 +1,15 @@
+#!/bin/bash
+# Runs as root before the app is put in /Applications. In the Installer window, macOS has
+# already asked any open copy to quit (Distribution.xml's must-close); this covers
+# `installer` from Terminal. The app quits on SIGTERM unless an import is under way, and
+# then the install stops rather than cut the import off.
+if /usr/bin/pgrep -x HyperfocalImport >/dev/null 2>&1; then
+  /usr/bin/pkill -TERM -x HyperfocalImport 2>/dev/null || true
+  for _ in $(/usr/bin/seq 100); do /usr/bin/pgrep -x HyperfocalImport >/dev/null 2>&1 || break; /bin/sleep 0.1; done
+  if /usr/bin/pgrep -x HyperfocalImport >/dev/null 2>&1; then
+    echo "Hyperfocal Import is importing. Let it finish (or stop it), quit it, then install again." >&2
+    exit 1
+  fi
+fi
+/usr/bin/pkill -x HyperfocalOpener 2>/dev/null || true
+exit 0

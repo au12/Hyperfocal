@@ -39,8 +39,13 @@ let toolHelp = """
       --hyperfocal-folder FOLDER
                            Where the library is inside Hyperfocal's photo folder, when Hyperfocal looks at a folder above it.
       --read-back          Read every copy back over the network, even when Hyperfocal could check it on the server.
-      --hold               Import to this Mac and deliver later.
-      --hold-if-unreachable, --hold-if-slow
+      --no-sidecars        Leave RAW photos' sidecars (.xmp, .dop) behind instead of copying them with their photos.
+      --favorites STARS    Pictures rated in the camera with at least this many stars (1 to 5) become favorites in Immich. 0: none do.
+      --favorite-protected Pictures protected in the camera become favorites in Immich.
+      --hold               Hold everything on this Mac, to deliver later.
+      --hold-raw           Upload the pictures now, and hold the RAW photos on this Mac.
+      --hold-if-unreachable, --hold-if-slow, --hold-raw-if-slow
+                           Hold what is left (or only the RAW photos) when a server can't be reached, or is slow.
       --hold-folder FOLDER Where held photos wait.
       --copies N, --uploads N
                            How many RAW files are copied, and pictures uploaded, at once (1 to 8).
@@ -75,9 +80,9 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
     var flags: Set<String> = []
     let valued: Set<String> = [
         "--library", "--immich", "--immich-key", "--hyperfocal", "--hyperfocal-password", "--hold-folder", "--state", "--slow-rate", "--slow-after",
-        "--slow-left", "--now", "--zone", "--copies", "--uploads", "--reconnect", "--asleep-file", "--hyperfocal-folder",
+        "--slow-left", "--now", "--zone", "--copies", "--uploads", "--reconnect", "--asleep-file", "--hyperfocal-folder", "--favorites",
     ]
-    let plain: Set<String> = ["--hold", "--hold-if-unreachable", "--hold-if-slow", "--include-gone", "--delete", "--read-back"]
+    let plain: Set<String> = ["--hold", "--hold-raw", "--hold-if-unreachable", "--hold-if-slow", "--hold-raw-if-slow", "--include-gone", "--delete", "--read-back", "--no-sidecars", "--favorite-protected"]
     while !args.isEmpty {
         let a = args.removeFirst()
         switch a {
@@ -126,7 +131,18 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
     if let u = options["--immich"] { settings.immichURL = u }
     if let u = options["--hyperfocal"] { settings.hyperfocalURL = u }
     if let f = options["--hold-folder"] { settings.holdFolder = f }
-    if flags.contains("--hold") { settings.holdAlways = true }
+    if flags.contains("--hold-raw") { settings.holdByDefault = .raw }
+    if flags.contains("--hold") { settings.holdByDefault = .all }
+    if flags.contains("--no-sidecars") { settings.copySidecars = false }
+    if flags.contains("--favorite-protected") { settings.favoriteProtected = true }
+    if let v = options["--favorites"] {
+        guard let stars = Int(v), (0...5).contains(stars) else {
+            out("--favorites needs a number of stars from 1 to 5, or 0 for none.")
+            return 2
+        }
+        settings.favoriteFromStars = stars > 0
+        settings.favoriteStars = max(stars, 1)
+    }
     let zone = options["--zone"].flatMap { TimeZone(identifier: $0) } ?? .current
     let now = options["--now"].flatMap { Double($0) }.map { Date(timeIntervalSince1970: $0) } ?? Date()
     let ledger = Ledger(path: ledgerPath(state))
@@ -153,7 +169,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
 
     func engineOptions() -> EngineOptions {
         var o = settings.engineOptions(home: platform.home)
-        o.offerHold = flags.contains("--hold-if-unreachable") || flags.contains("--hold-if-slow")
+        o.offerHold = !flags.isDisjoint(with: ["--hold-if-unreachable", "--hold-if-slow", "--hold-raw-if-slow"])
         o.includeGone = flags.contains("--include-gone")
         o.zone = zone
         if let v = options["--slow-rate"].flatMap({ Double($0) }) { o.slowBytesPerSecond = v }
@@ -182,8 +198,9 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
     func hooks() -> EngineHooks {
         var h = EngineHooks(library: library)
         h.log = { logLines.append($0) }
-        h.slowServer = { _, _ in flags.contains("--hold-if-slow") }
-        h.unreachable = { _, _, canHold in canHold && flags.contains("--hold-if-unreachable") ? .hold : .stop }
+        h.slowServer = { _ in flags.contains("--hold-if-slow") ? .all : (flags.contains("--hold-raw-if-slow") ? .raw : .none) }
+        // (Without Immich the RAW photos still go to the library.)
+        h.unreachable = { what, _, canHold in canHold && flags.contains("--hold-if-unreachable") ? .hold : (what == theImmich ? .skip : .stop) }
         return h
     }
 
@@ -192,7 +209,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
         for (k, v) in summary.counts { counts[k.rawValue] = v }
         var object: [String: Any] = [
             "results": zip(items, summary.results).map { item, r in
-                ["rel": item.file.rel, "name": item.file.name, "outcome": r.outcome.rawValue, "detail": r.detail, "verified": r.verified] as [String: Any]
+                ["rel": item.file.rel, "name": item.file.name, "outcome": r.outcome.rawValue, "detail": r.detail, "verified": r.verified, "favorite": r.favorite] as [String: Any]
             },
             "counts": counts,
             "folders": Dictionary(uniqueKeysWithValues: summary.folders.map { ($0.folder, $0.count) }),
@@ -204,6 +221,8 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
         if let s = summary.speeds { object["speeds"] = s }
         object["checkedOnServer"] = summary.checkedOnServer
         object["readBack"] = summary.readBack
+        object["sidecars"] = summary.sidecars
+        object["favorites"] = summary.favorites
         if let p = summary.rescanProblem { object["rescanProblem"] = p }
         for (k, v) in extra { object[k] = v }
         return jsonString(object)
@@ -213,7 +232,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
     case "--plan", "--import":
         let scan: (listing: SourceListing, items: [Item])
         do {
-            scan = try scanSource(root: source, rules: settings.rules, now: now, zone: zone)
+            scan = try scanSource(root: source, rules: settings.rules, now: now, zone: zone, sidecars: settings.copySidecars)
         } catch {
             out(jsonString(["error": "\(error)"]))
             return 1
@@ -221,7 +240,7 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
         if command == "--plan" {
             var root: String? = nil
             var libraryNote = ""
-            if !settings.holdAlways {
+            if settings.holdByDefault == .none {
                 do { root = try library() } catch { libraryNote = "\(error)" }
             }
             let plan = planImport(
@@ -237,6 +256,8 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
                 return [
                     "rel": item.file.rel, "name": item.file.name, "kind": item.file.kind.rawValue, "size": item.file.size, "camera": item.meta.camera ?? "",
                     "filed": item.filed.time.exif, "filedBy": item.filed.source.rawValue, "folder": folder, "plan": what, "detail": detail,
+                    "sidecars": item.sidecars.map { $0.name }, "stars": item.stars ?? 0, "protected": item.protected,
+                    "favorite": p == .upload && item.isFavorite(by: settings.favorites),
                 ]
             }
             var object: [String: Any] = ["source": scan.listing.root, "scanned": scan.listing.scanned, "files": files, "counts": counts]
@@ -251,11 +272,13 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
         var extra: [String: Any] = [:]
         if flags.contains("--delete") {
             let d = deleteFromCard(summary.deletable)
+            let cars = deleteFromCard(summary.deletableSidecars)
             extra["deleted"] = d.deleted
+            extra["deletedSidecars"] = cars.deleted
             extra["notDeleted"] = d.failed.map { ["name": $0.name, "why": $0.why] }
         }
         out(report(scan.items, summary, extra: extra))
-        return summary.stopped || summary.count(.failed) > 0 ? 1 : 0
+        return summary.stopped || summary.problem != nil || summary.count(.failed) > 0 ? 1 : 0
 
     case "--immich-check":
         // What the app's Test button for Immich does.
@@ -303,13 +326,13 @@ func runTool(_ arguments: [String], platform: ToolPlatform, environment: [String
         }
 
     default:  // --deliver
-        let items = deliveryItems(ledger: ledger, zone: zone) { logLines.append($0) }
+        let items = deliveryItems(ledger: ledger, zone: zone, sidecars: settings.copySidecars) { logLines.append($0) }
         var o = engineOptions()
-        o.holdAlways = false
+        o.hold = .none
         o.offerHold = false
         let engine = ImportEngine(items: items, options: o, ledger: ledger, immich: makeImmich(), hyperfocal: makeHyperfocal(), hooks: hooks())
         let summary = engine.run()
         out(report(items, summary, extra: ["stillHeld": ledger.held.count]))
-        return summary.stopped || summary.count(.failed) > 0 ? 1 : 0
+        return summary.stopped || summary.problem != nil || summary.count(.failed) > 0 ? 1 : 0
     }
 }

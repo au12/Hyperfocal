@@ -63,11 +63,7 @@ enum LibraryMount {
     }
 
     /// "10.0.10.5:445" without its port.
-    static func hostOnly(_ server: String) -> String {
-        if server.hasPrefix("["), let end = server.firstIndex(of: "]") { return String(server[server.index(after: server.startIndex)..<end]) }
-        let parts = server.split(separator: ":")
-        return parts.count == 2 ? String(parts[0]) : server
-    }
+    static func hostOnly(_ server: String) -> String { LibraryAddress.hostOnly(server) }
 
     // MARK: Making sure the library is there
 
@@ -99,7 +95,18 @@ enum LibraryMount {
             guard let source = parseShareSource(v.from), source.share.lowercased() == share.lowercased() else { continue }
             let candidate = joinPath(v.on, sub)
             guard sameServer(hostOnly(source.server), server) || candidate == expected else { continue }
-            if isAlive(candidate) { return candidate }
+            if isAlive(candidate) {
+                // Mounted by a Bonjour name while the settings give the server's address:
+                // that was fifteen times slower on Adam's network. Connect it again by
+                // address, unless something has a file open on it.
+                guard isBonjourName(source.server), !isBonjourName(server), !server.isEmpty else { return candidate }
+                if !gentlyUnmount(v.on) {
+                    log("The share is connected by its Bonjour name (\(source.server)), which can be much slower than by address, and is in use, so it stays as it is.")
+                    return candidate
+                }
+                log("The share was connected by its Bonjour name (\(source.server)). Connecting it again by its address, \(server).")
+                break
+            }
             log("The share at \(v.on) isn't answering. Disconnecting it to connect again.")
             unmount(v.on)
         }
@@ -222,6 +229,23 @@ enum LibraryMount {
             }
         }
         throw ImportError(kind: .destination, message: "Couldn't connect \(shown): \(describe(status, silent: silent)).", code: status > 0 ? status : ENOTCONN)
+    }
+
+    /// Disconnects a share that answers, only if nothing has a file open on it. True when it was disconnected.
+    static func gentlyUnmount(_ point: String) -> Bool {
+        let done = DispatchSemaphore(value: 0)
+        let box = ResultBox<Bool>()
+        FileManager.default.unmountVolume(at: URL(fileURLWithPath: point), options: [.withoutUI]) { error in
+            box.value = error == nil
+            done.signal()
+        }
+        return done.wait(timeout: .now() + 12) == .success && box.value == true
+    }
+
+    /// The server a library folder's share is mounted from ("Tower._smb._tcp.local"), when it is on a share.
+    static func mountedFrom(_ path: String) -> String? {
+        guard let v = volume(of: path), v.type == "smbfs" else { return nil }
+        return parseShareSource(v.from)?.server
     }
 
     /// Disconnects a share that no longer answers, so it can be mounted afresh at the same place.

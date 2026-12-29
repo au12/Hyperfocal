@@ -1,15 +1,17 @@
 #!/bin/bash
-# Installs Hyperfocal Import into ~/Applications and makes it the app that opens photos
-# from Hyperfocal (Open in). Hyperfocal Opener, the separate app that did the opening
-# until December 2026, is removed; what it was allowed carries over.
+# Installs Hyperfocal Import into /Applications (~/Applications if that isn't writable)
+# and makes it the app that opens photos from Hyperfocal (Open in). Hyperfocal Opener,
+# the separate app that did the opening until December 2026, is removed; what it was
+# allowed carries over.
 #
-# Works from a git checkout (builds from source) or from the release zip, which holds
-# the built app next to this script.
+# Most people want the installer instead (get.sh downloads and opens it). This script is
+# for a git checkout (builds from source) or the release zip, which holds the built app
+# next to this script.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 NAME="Hyperfocal Import.app"
-DEST_DIR="$HOME/Applications"
+if [[ -w /Applications ]]; then DEST_DIR="/Applications"; else DEST_DIR="$HOME/Applications"; fi
 DEST="$DEST_DIR/$NAME"
 
 if [[ -d "$NAME" && ! -d "Sources" ]]; then
@@ -22,7 +24,10 @@ fi
 # A copy that is running is asked to quit. It does so by itself unless an import is
 # under way. (Version 1.0 would be cut off mid-import by the request, so it isn't sent one.)
 if pgrep -x HyperfocalImport >/dev/null 2>&1; then
-  running="$("$DEST/Contents/MacOS/HyperfocalImport" --version 2>/dev/null || true)"
+  running=""
+  for copy in "/Applications/$NAME" "$HOME/Applications/$NAME"; do
+    if [[ -z "$running" ]]; then running="$("$copy/Contents/MacOS/HyperfocalImport" --version 2>/dev/null || true)"; fi
+  done
   if [[ -n "$running" && "$running" != 1.0.* ]]; then
     pkill -TERM -x HyperfocalImport 2>/dev/null || true
     for _ in $(seq 50); do pgrep -x HyperfocalImport >/dev/null 2>&1 || break; sleep 0.1; done
@@ -33,12 +38,21 @@ if pgrep -x HyperfocalImport >/dev/null 2>&1; then
   fi
 fi
 
+LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+
 mkdir -p "$DEST_DIR"
-rm -rf "${DEST:?}"
+# A copy the installer package put there is owned by root.
+rm -rf "${DEST:?}" 2>/dev/null || sudo rm -rf "${DEST:?}"
 ditto "$SRC" "$DEST"
 xattr -dr com.apple.quarantine "$DEST" 2>/dev/null || true
 
-LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+# One copy only, so that links from Hyperfocal reach this one.
+for other in "/Applications/$NAME" "$HOME/Applications/$NAME"; do
+  [[ "$other" != "$DEST" && -d "$other" ]] || continue
+  [[ "$(defaults read "$other/Contents/Info" CFBundleIdentifier 2>/dev/null || true)" == "com.au12.hyperfocal-import" ]] || continue
+  "$LSREGISTER" -u "$other" >/dev/null 2>&1 || true
+  rm -rf "${other:?}" 2>/dev/null || sudo rm -rf "${other:?}"
+done
 
 # Hyperfocal Opener is part of this app now. Remove it, so that links from Hyperfocal
 # come here; the folders and apps it was allowed are taken over when this app starts.
@@ -66,7 +80,7 @@ MSG
 fi
 cat <<MSG
 
-To import cards: open it from ~/Applications (or: open "$DEST").
+To import cards: open it from $DEST_DIR (or: open "$DEST").
 The first time, Settings opens: choose your library folder and enter Immich's
 address and API key.
 

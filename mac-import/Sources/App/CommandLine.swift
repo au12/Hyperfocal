@@ -5,6 +5,7 @@
 //   --library-check [--state FOLDER] [--no-ui]
 //                                     connect the library as set up (mounting its share) and try writing to it
 //   --open-on-insert on|off|status    the background item that opens the app when a card goes in
+//   --inserted --dry-run              what that item would do about each mounted volume, and why
 //   --check LINK [--state FOLDER]     what a hyperfocal:// link (Open in) would do; opens nothing
 //   --apps [PHOTO]                    the apps Open in finds, and the names each answers to
 
@@ -24,9 +25,10 @@ func runCommandLine(_ arguments: [String]) -> Int32 {
 
                 On a Mac, also:
                   --volumes            The cards and removable volumes the app sees.
-                  --library-check      Connect the library as set up (mounting its share) and try writing to it. --no-ui: never ask for a password.
+                  --library-check      Connect the library as set up (mounting its share), try writing to it, and how fast. --no-ui: never ask for a password.
                   --open-on-insert on|off|status
                                        The background item that opens the app when a card goes in.
+                  --inserted --dry-run What that item would do about each mounted volume right now, and why.
                   --check LINK         What a hyperfocal:// link from Hyperfocal's Open in would do. Opens nothing.
                   --apps [PHOTO]       The apps Open in finds, and the names each answers to.
             """)
@@ -50,7 +52,10 @@ func runCommandLine(_ arguments: [String]) -> Int32 {
     if arguments.first == "--volumes" {
         emit(
             Volumes.list().map { v in
-                ["path": v.path, "name": v.name, "capacity": v.capacity, "card": v.isCard, "readOnly": v.readOnly] as [String: Any]
+                [
+                    "path": v.path, "name": v.name, "capacity": v.capacity, "card": v.isCard, "readOnly": v.readOnly, "device": v.device ?? NSNull(),
+                    "diskImage": v.isDiskImage, "physical": v.isPhysical, "appeared": v.appeared.map { ISO8601DateFormatter().string(from: $0) } ?? NSNull(),
+                ] as [String: Any]
             })
         return 0
     }
@@ -93,6 +98,10 @@ func runCommandLine(_ arguments: [String]) -> Int32 {
             let path = try LibraryMount.ensure(settings, allowUI: ui) { notes.append($0) }
             try LibraryMount.checkWritable(path)
             var object: [String: Any] = ["library": path, "writable": true, "notes": notes]
+            if let rate = try? measureWriteSpeed(in: path) {
+                object["writeMBps"] = (rate / 1e5).rounded() / 10
+                if let advice = writeSpeedAdvice(bytesPerSecond: rate, mountedFrom: LibraryMount.mountedFrom(path)) { object["advice"] = advice }
+            }
             if let v = LibraryMount.volume(of: path) {
                 object["volume"] = ["type": v.type, "on": v.on, "from": v.from]
             }

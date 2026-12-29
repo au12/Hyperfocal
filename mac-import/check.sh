@@ -359,7 +359,7 @@ picture_card 3 400000
 start_server --break-answers 1000
 tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --uploads 1
 check "
-assert rc == 1 and o['stopped'] and 'Immich' in o['problem'], o
+assert rc == 1 and not o['stopped'] and 'Immich' in o['problem'], o
 assert immich['calls']['upload'] == 4 and len(immich['assets']) == 0, ('four tries at the first picture, then the question', immich['calls'])
 assert counts == {'imported': 1, 'skipped': 3}, counts
 "
@@ -630,6 +630,43 @@ check "assert rc == 0 and o['ok'] and o['checksCopies'] is False and \"doesn't c
 stop_server
 echo "::endgroup::"
 
+echo "::group::JPEGs go first, and only the RAW files held"
+new_world
+start_server
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret
+check "
+assert rc == 0 and counts == {'imported': 4, 'uploaded': 2, 'ignored': 2}, counts
+said = [line.split()[0] for line in o['log'] if line.startswith(('uploaded ', 'imported '))]
+assert said == ['uploaded'] * 2 + ['imported'] * 4, said
+"
+stop_server
+new_world
+start_server
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --hold-raw
+check "
+assert rc == 0 and counts == {'held': 4, 'uploaded': 2, 'ignored': 2} and lib == [] and hold == $RAW_FILES, (counts, lib, hold)
+assert all(r['verified'] == (r['outcome'] == 'uploaded') for r in o['results']), 'only what is in Immich may be deleted from the card'
+"
+tool --deliver --library "$LIB" --immich "$URL" --immich-key secret
+check "assert rc == 0 and counts == {'imported': 4} and hold == [] and lib == $RAW_FILES, (counts, hold, lib)"
+stop_server
+# Slow while the pictures go up: the RAW file is held, and every picture still goes to Immich.
+picture_card 6 4000000
+start_server --upload-delay 0.2
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --hold-raw-if-slow --slow-rate 1e15 --slow-after 0 --slow-left 0 --uploads 2
+check "
+assert rc == 0 and counts == {'held': 1, 'uploaded': 6} and lib == [] and len(immich['assets']) == 6, (counts, lib, o['log'])
+"
+stop_server
+picture_card 6 4000000
+start_server --upload-delay 0.2
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --hold-if-slow --slow-rate 1e15 --slow-after 0 --slow-left 0 --uploads 2
+check "
+assert rc == 0 and counts['held'] >= 2 and counts['held'] + counts['uploaded'] == 7 and lib == [], (counts, lib)
+"
+stop_server
+echo "::endgroup::"
+
 echo "::group::servers that can't be reached: stop, or hold on this Mac and deliver later"
 new_world
 tool --import "$T/card" --library "$T/Photo/Missing" --immich "http://127.0.0.1:9" --immich-key secret
@@ -639,7 +676,7 @@ assert counts == {'skipped': 6, 'ignored': 2} and lib == [] and hold == [], (cou
 "
 tool --import "$T/card" --library "$LIB" --immich "http://127.0.0.1:9" --immich-key secret
 check "
-assert rc == 1 and o['stopped'] and 'Immich' in o['problem'], o
+assert rc == 1 and not o['stopped'] and 'Immich' in o['problem'], o
 assert counts == {'imported': 4, 'skipped': 2, 'ignored': 2}, counts   # the RAW files still went
 "
 new_world
@@ -681,6 +718,94 @@ check "assert o['counts'] == {'held': 6, 'ignored': 2}, o['counts']"
 tool --deliver --library "$LIB" --immich "$URL" --immich-key secret
 check "assert rc == 0 and counts == {'imported': 4, 'uploaded': 2} and hold == [] and lib == $RAW_FILES, (counts, hold, lib)"
 stop_server
+echo "::endgroup::"
+
+echo "::group::sidecars (.xmp, .dop) go with their photos"
+new_world
+echo -n "dxo edits" > "$T/card/DCIM/100CANON/IMG_0001.CR3.dop"
+echo -n "lightroom" > "$T/card/DCIM/100CANON/IMG_0001.xmp"
+echo -n "orphan" > "$T/card/DCIM/100CANON/IMG_0099.xmp"
+tool --plan "$T/card" --library "$LIB"
+check "
+plan = {f['name']: f for f in o['files']}
+assert plan['IMG_0001.CR3']['sidecars'] == ['IMG_0001.CR3.dop', 'IMG_0001.xmp'], plan['IMG_0001.CR3']
+assert 'IMG_0001.CR3.dop' not in plan and plan['IMG_0099.xmp']['plan'] == 'ignored', 'a sidecar is part of its photo; one without a photo stays'
+"
+tool --import "$T/card" --library "$LIB" --delete
+check "
+assert rc == 0 and counts.get('imported') == 4 and o['sidecars'] == 2, (counts, o['sidecars'])
+assert '2026/1205/IMG_0001.CR3.dop' in lib and '2026/1205/IMG_0001.xmp' in lib, lib
+assert open(os.path.join(T, 'Photo/Library/2026/1205/IMG_0001.CR3.dop')).read() == 'dxo edits'
+assert o['deleted'] == 4 and o['deletedSidecars'] == 2, (o['deleted'], o['deletedSidecars'])
+assert 'DCIM/100CANON/IMG_0099.xmp' in plain and not any(p.endswith(('IMG_0001.CR3.dop', 'IMG_0001.xmp')) for p in plain), plain
+"
+echo "— with --no-sidecars they stay behind"
+new_world
+echo -n "dxo" > "$T/card/DCIM/100CANON/IMG_0002.CR3.dop"
+tool --import "$T/card" --library "$LIB" --no-sidecars
+check "assert rc == 0 and o['sidecars'] == 0 and not any(p.endswith('.dop') for p in lib), lib"
+echo "— held, edited while held, then delivered"
+new_world
+echo -n "dxo" > "$T/card/DCIM/100CANON/IMG_0003.CR3.dop"
+tool --import "$T/card" --library "$LIB" --hold
+check "assert rc == 0 and '2026/1206/IMG_0003.CR3.dop' in hold, hold"
+echo -n "edited later" > "$T/hold/2026/1206/IMG_0003.xmp"
+tool --deliver --library "$LIB"
+check "
+assert rc == 0 and counts.get('imported') == 4 and o['sidecars'] == 2, (counts, o['sidecars'])
+assert '2026/1206/IMG_0003.CR3.dop' in lib and '2026/1206/IMG_0003.xmp' in lib and not any(p.startswith('2026/') for p in hold), (lib, hold)
+"
+echo "::endgroup::"
+
+echo "::group::pictures rated in the camera become favorites in Immich"
+# (On the card IMG_0001 has three stars, and R0000001 has none.)
+for version in 3 4 4-strict; do
+  new_world
+  start_server --immich-version "$version"
+  tool --plan "$T/card" --library "$LIB" --immich "$URL" --favorites 3
+  check "assert {f['name']: f['favorite'] for f in o['files'] if f['plan'] == 'upload'} == {'IMG_0001.JPG': True, 'R0000001.JPG': False}, o['files']"
+  tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --favorites 3
+  check "
+assert rc == 0 and counts == {'imported': 4, 'uploaded': 2, 'ignored': 2} and o['favorites'] == 1, ('$version', counts, o)
+assert {a['name']: a['fields'].get('isFavorite') for a in immich['assets']} == {'IMG_0001.JPG': 'true', 'R0000001.JPG': None}, immich['assets']
+assert by('DCIM/100CANON/IMG_0001.JPG', 'favorite') is True and by('DCIM/100RICOH/R0000001.JPG', 'favorite') is False
+assert any('1 picture uploaded as a favorite in Immich (3 stars and up)' in l for l in o['log']), o['log']
+"
+  stop_server
+done
+echo "— four stars asked for, or none: no favorites"
+for least in 4 0; do
+  new_world
+  start_server
+  tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --favorites "$least"
+  check "assert rc == 0 and o['favorites'] == 0 and len(immich['assets']) == 2 and not any('isFavorite' in a['fields'] for a in immich['assets']), immich['assets']"
+  stop_server
+done
+echo "— the setting made in the app; held first, then delivered"
+new_world
+start_server
+mkdir -p "$T/state"
+echo '{"favoriteFromStars": true, "favoriteStars": 2}' > "$T/state/settings.json"
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --hold
+check "assert rc == 0 and counts['held'] == 6 and immich['assets'] == [], counts"
+tool --deliver --library "$LIB" --immich "$URL" --immich-key secret
+check "assert rc == 0 and o['favorites'] == 1 and [a['name'] for a in immich['assets'] if a['fields'].get('isFavorite') == 'true'] == ['IMG_0001.JPG'], (o, immich['assets'])"
+stop_server
+echo "— protected in the camera, a GR III's pair and an R6's picture with too few stars; and the card can still be cleared"
+lock() { if [[ "$(uname)" == Darwin ]]; then chflags uchg "$@"; else chmod a-w "$@"; fi; }
+new_world
+start_server
+lock "$T/card/DCIM/100RICOH/R0000001.DNG" "$T/card/DCIM/100RICOH/R0000001.JPG" "$T/card/DCIM/100CANON/IMG_0001.JPG"
+tool --import "$T/card" --library "$LIB" --immich "$URL" --immich-key secret --favorites 5 --favorite-protected --delete
+check "
+assert rc == 0 and o['favorites'] == 2 and sorted(a['name'] for a in immich['assets'] if a['fields'].get('isFavorite') == 'true') == ['IMG_0001.JPG', 'R0000001.JPG'], (o, immich['assets'])
+assert any('(5 stars, or protected in the camera)' in l for l in o['log']), o['log']
+assert o['deleted'] == 6 and o['notDeleted'] == [], o
+"
+stop_server
+new_world
+tool --plan "$T/card" --favorites 6
+check "assert rc == 2 and '1 to 5' in o, o"
 echo "::endgroup::"
 
 echo "::group::settings made in the app apply to the command line"

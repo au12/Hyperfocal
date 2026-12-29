@@ -4,8 +4,8 @@
 # replaced). Photos are never touched. If photos are still held on this Mac for the
 # server, they stay where they are, and so does the record of them.
 set -euo pipefail
-DEST="$HOME/Applications/Hyperfocal Import.app"
-OPENER="$HOME/Applications/Hyperfocal Opener.app"
+APPS=("/Applications/Hyperfocal Import.app" "$HOME/Applications/Hyperfocal Import.app"
+      "/Applications/Hyperfocal Opener.app" "$HOME/Applications/Hyperfocal Opener.app")
 STATE="$HOME/Library/Application Support/Hyperfocal Import"
 LABEL="com.au12.hyperfocal-import.inserted"
 AGENT="$HOME/Library/LaunchAgents/$LABEL.plist"
@@ -18,10 +18,15 @@ pkill -x HyperfocalOpener 2>/dev/null || true
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 rm -f "$AGENT"
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
-for app in "$DEST" "$OPENER"; do
+for app in "${APPS[@]}"; do
   [[ -d "$app" ]] || continue
   "$LSREGISTER" -u "$app" >/dev/null 2>&1 || true
-  rm -rf "${app:?}"
+  # The installer package's copy in /Applications is owned by root: sudo asks for your password.
+  rm -rf "${app:?}" 2>/dev/null || sudo rm -rf "${app:?}"
+done
+# Forget the installer package's receipts, if it was installed that way.
+for receipt in com.au12.hyperfocal-import.app com.au12.hyperfocal-import.launch; do
+  if pkgutil --pkg-info "$receipt" >/dev/null 2>&1; then sudo pkgutil --forget "$receipt" >/dev/null || true; fi
 done
 security delete-generic-password -s com.au12.hyperfocal-import -a immich-api-key >/dev/null 2>&1 || true
 security delete-generic-password -s com.au12.hyperfocal-import -a hyperfocal-password >/dev/null 2>&1 || true
