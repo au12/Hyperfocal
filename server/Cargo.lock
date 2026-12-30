@@ -194,7 +194,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -670,9 +670,9 @@ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 
 [[package]]
 name = "flashraw"
-version = "0.7.0"
+version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95f3b6ae098b2e99e4863646f5422b3aa5ca9d2f5441644537c6132351978a80"
+checksum = "665190b0e6b6132a9f0a4df19041a58184d9d9e2e01e2b6b9bb8a3c429204d1c"
 dependencies = [
  "flashraw-camera-db",
  "flashraw-codecs",
@@ -684,9 +684,9 @@ dependencies = [
 
 [[package]]
 name = "flashraw-camera-db"
-version = "0.7.0"
+version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29cb3ebcdeab3053156060fefd1c061a0efb07efadc3b27e36b91a4277f3e04b"
+checksum = "63b7ebb99f970081cd7313fb3a1d280c1453954e16f124f48bc7fb3e609699a3"
 dependencies = [
  "serde",
  "serde_json",
@@ -694,9 +694,9 @@ dependencies = [
 
 [[package]]
 name = "flashraw-codecs"
-version = "0.7.0"
+version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af5036045c076a0bdc03f18c3403367adaa25e9a35225c5f39514ee3c2121a9d"
+checksum = "59dc6549a6ceb8b07b0eeb6a62e5cb1e69a7c89de3ba7cae17353e66075873c8"
 dependencies = [
  "flashraw-core",
  "rayon",
@@ -707,9 +707,9 @@ dependencies = [
 
 [[package]]
 name = "flashraw-core"
-version = "0.7.0"
+version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a1059608a9f1ccecaf983ec0fda260411e5e04dceac7982641afff94dacdd94"
+checksum = "3f1ed449f191c9efe1d2c3ca2297c75facad5d99bd3c13c69e6841b59306d9f0"
 dependencies = [
  "libc",
  "rayon",
@@ -718,9 +718,9 @@ dependencies = [
 
 [[package]]
 name = "flashraw-formats"
-version = "0.7.0"
+version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb61476b0f85b9bc279b137e74b9631d5a6b25fcfa25da6fa3331b88a3d28be6"
+checksum = "23b53bd8cf7d5bceba41157d7b49d5832cbc61c9ba28046098e8c46b78c2b2f4"
 dependencies = [
  "flashraw-camera-db",
  "flashraw-codecs",
